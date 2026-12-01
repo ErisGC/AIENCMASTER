@@ -5,6 +5,8 @@ import { AdminSecurityModule } from "../admin-security/admin-security.module";
 import { Church } from "../churches/church.entity";
 import { CloudinaryModule } from "../cloudinary/cloudinary.module";
 import { AdminMembersService } from "./admin-members.service";
+import { ChatController } from "./chat.controller";
+import { ChatHub, ChatService } from "./chat.service";
 import { FeedService } from "./feed.service";
 import { MemberAuthGuard, MemberAuthService } from "./member-auth";
 import {
@@ -61,6 +63,7 @@ import { MembersService } from "./members.service";
     MemberMeController,
     MemberCommunityController,
     AdminMembersController,
+    ChatController,
   ],
   providers: [
     MemberAuthService,
@@ -70,6 +73,8 @@ import { MembersService } from "./members.service";
     FcmService,
     MemberNotificationsService,
     AdminMembersService,
+    ChatHub,
+    ChatService,
   ],
   exports: [
     MemberNotificationsService,

@@ -177,6 +177,8 @@ export interface NotifyInput {
   data?: Record<string, string>;
   /** Puede atravesar el horario de silencio (si la persona lo permite). */
   urgent?: boolean;
+  /** false = solo push, sin fila en la bandeja (los mensajes del chat). */
+  inbox?: boolean;
 }
 
 /** A quién va: personas concretas, una iglesia o toda la asociación. */
@@ -252,7 +254,7 @@ export class MemberNotificationsService {
       });
       if (d.push) conPush.push({ id: m.id, preview: prefs.showPreview });
     }
-    for (let i = 0; i < filas.length; i += 500) {
+    for (let i = 0; i < filas.length && input.inbox !== false; i += 500) {
       await this.inbox.insert(filas.slice(i, i + 500));
     }
 

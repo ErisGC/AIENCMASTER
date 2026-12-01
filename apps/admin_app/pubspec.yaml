@@ -69,6 +69,13 @@ dependencies:
   # Ubicación actual del dispositivo (botón "Usar mi ubicación").
   geolocator: ^13.0.2
 
+  # Cifrado de punta a punta del chat (modo feligrés): X25519, Ed25519,
+  # HKDF, HMAC y AES-GCM. Licencia Apache 2.0. El protocolo (X3DH + Double
+  # Ratchet) sigue las especificaciones públicas de Signal.
+  cryptography: ^2.9.0
+  # Identificador de cada mensaje, generado en el teléfono (envío inmediato).
+  uuid: ^4.6.0
+
   # Recordatorios de eventos en el teléfono (modo feligrés), sin servidor.
   # 22.x es la última compatible con Flutter 3.41.
   flutter_local_notifications: ^22.3.3
@@ -92,6 +99,8 @@ dependencies:
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
 

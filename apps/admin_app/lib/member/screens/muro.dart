@@ -216,7 +216,7 @@ class _FranjaUrgentes extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 112,
+            height: 132,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -559,7 +559,7 @@ class _PostCardState extends State<PostCard> {
                     if (p.esOracion)
                       _Accion(
                         icon: p.iPrayed ? Icons.volunteer_activism : Icons.volunteer_activism_outlined,
-                        texto: p.iPrayed ? 'Orando' : 'Estoy orando',
+                        texto: p.iPrayed ? 'Orando' : 'Orar',
                         cuenta: p.prayerCount,
                         activo: p.iPrayed,
                         color: GemPalette.amethyst,

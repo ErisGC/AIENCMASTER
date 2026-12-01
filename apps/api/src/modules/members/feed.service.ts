@@ -178,7 +178,7 @@ export class FeedService {
   /** Peticiones urgentes aprobadas de los últimos 7 días (franja de arriba). */
   async urgent(viewer: Viewer) {
     const rows: FilaPost[] = await this.db.query(
-      `${SELECT_POST} WHERE ${VISIBLE} AND p.kind = 'PRAYER' AND p."urgentStatus" = 'APPROVED'
+      `${SELECT_POST} WHERE ${VISIBLE} AND p.kind = 'PRAYER' AND p."urgentStatus" = 'APPROVED' AND p."hiddenAt" IS NULL
          AND p."urgentDecidedAt" > now() - interval '7 days'
        ORDER BY p."urgentDecidedAt" DESC LIMIT 10`,
       [viewer.memberId, viewer.churchId],
@@ -462,13 +462,15 @@ export class FeedService {
     memberId: string,
     on: boolean,
   ) {
-    const res: Array<unknown> = on
-      ? await this.db.query(
-          `INSERT INTO ${tabla} ("postId", "memberId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1`,
+    const res = on
+      ? await filas<{ x: number }>(
+          this.db,
+          `INSERT INTO ${tabla} ("postId", "memberId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1 AS x`,
           [postId, memberId],
         )
-      : await this.db.query(
-          `DELETE FROM ${tabla} WHERE "postId" = $1 AND "memberId" = $2 RETURNING 1`,
+      : await filas<{ x: number }>(
+          this.db,
+          `DELETE FROM ${tabla} WHERE "postId" = $1 AND "memberId" = $2 RETURNING 1 AS x`,
           [postId, memberId],
         );
     const cambio = res.length ? (on ? 1 : -1) : 0;
