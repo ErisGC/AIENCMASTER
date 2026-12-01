@@ -103,6 +103,24 @@ class MemberApi {
   Future<T> delete<T>(String path, [Object? body]) =>
       _run(() => _dio.delete(path, data: body));
 
+  /// Respuesta en flujo (Server-Sent Events del chat). Sin límite corto de
+  /// recepción: el servidor manda un latido cada 25 s.
+  Future<Response<ResponseBody>> stream(String path, {CancelToken? cancel}) => _dio.get<ResponseBody>(
+        path,
+        cancelToken: cancel,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(minutes: 2),
+          headers: {'Accept': 'text/event-stream'},
+        ),
+      );
+
+  /// Descarga de bytes (archivos cifrados del chat, desde la nube).
+  Future<List<int>> bytes(String url) async {
+    final r = await Dio().get<List<int>>(url, options: Options(responseType: ResponseType.bytes));
+    return r.data ?? const [];
+  }
+
   /// Subida de formulario con archivos (publicaciones con fotos, foto de perfil).
   Future<T> upload<T>(
     String path,
