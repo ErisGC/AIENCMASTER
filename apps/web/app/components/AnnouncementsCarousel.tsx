@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 
-import { Announcement } from '@/app/lib/announcements';
+import { Announcement, firmaDe } from '@/app/lib/announcements';
 import { formatDateTime } from '@/app/lib/formatDate';
 
 import { NuevoBadge } from './NuevoBadge';
@@ -80,7 +80,7 @@ export function AnnouncementsCarousel({ announcements }: Props) {
               <span className={styles.badge}>Comunicado</span>
               <NuevoBadge fecha={current.createdAt} />
               <p className={styles.meta}>
-                {current.author} · {formatDateTime(current.createdAt)}
+                {firmaDe(current)} · {formatDateTime(current.createdAt)}
               </p>
             </div>
 

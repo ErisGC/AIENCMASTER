@@ -29,7 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/announcements', label: 'Anuncios' },
   { href: '/events', label: 'Eventos' },
   { href: '/churches', label: 'Iglesias' },
-  { href: '/info', label: 'Información' },
+  { href: '/quienes-somos', label: 'Quiénes somos' },
 ];
 
 export function PublicShell({ children }: { children: React.ReactNode }) {

@@ -479,3 +479,8 @@
     grid-template-columns: 1fr;
   }
 }
+
+.metaFirma {
+  font-weight: 600;
+}
+

@@ -23,6 +23,7 @@ export function EditAnnouncementPageClient() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [author, setAuthor] = useState('');
+  const [authorPosition, setAuthorPosition] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -37,6 +38,7 @@ export function EditAnnouncementPageClient() {
         setTitle(data.title);
         setDescription(data.description);
         setAuthor(data.author);
+        setAuthorPosition(data.authorPosition ?? '');
         setLoadError(null);
       } catch (err) {
         if (!mounted) return;
@@ -66,8 +68,9 @@ export function EditAnnouncementPageClient() {
     const trimmedTitle = title.trim();
     const trimmedDescription = description.trim();
     const trimmedAuthor = author.trim();
+    const trimmedPosition = authorPosition.trim();
 
-    if (!trimmedTitle || !trimmedDescription || !trimmedAuthor) {
+    if (!trimmedTitle || !trimmedDescription || !trimmedAuthor || !trimmedPosition) {
       setFormError('Todos los campos son obligatorios.');
       return;
     }
@@ -93,6 +96,7 @@ export function EditAnnouncementPageClient() {
         title: trimmedTitle,
         description: trimmedDescription,
         author: trimmedAuthor,
+        authorPosition: trimmedPosition,
       });
       router.push('/admin/announcements?ok=guardado');
       router.refresh();
@@ -131,6 +135,13 @@ export function EditAnnouncementPageClient() {
           <p>Modifica la información del anuncio</p>
         </header>
 
+        <p className={styles.guia}>
+          Publica solo información general: eventos, directrices de alcance
+          general y avisos. No publiques circulares internas, actas, procesos
+          disciplinarios ni datos de miembros. Si el anuncio también se envía
+          por correo o por Drive, usa exactamente el mismo texto.
+        </p>
+
         <div className={styles.field}>
           <label htmlFor="edit-title">Título</label>
           <input
@@ -155,13 +166,25 @@ export function EditAnnouncementPageClient() {
         </div>
 
         <div className={styles.field}>
-          <label htmlFor="edit-author">Autor</label>
+          <label htmlFor="edit-author">Quién firma</label>
           <input
             id="edit-author"
             value={author}
             maxLength={AUTHOR_MAX}
             required
             onChange={(e) => setAuthor(e.target.value)}
+          />
+        </div>
+
+        <div className={styles.field}>
+          <label htmlFor="edit-author-position">Cargo de quien firma</label>
+          <input
+            id="edit-author-position"
+            value={authorPosition}
+            maxLength={AUTHOR_MAX}
+            placeholder="Ej: Representante legal"
+            required
+            onChange={(e) => setAuthorPosition(e.target.value)}
           />
         </div>
 

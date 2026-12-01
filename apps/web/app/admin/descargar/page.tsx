@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 
+import { requireActiveAdminSession } from '@/app/lib/server-admin-session';
+
 import { DownloadClient } from './DownloadClient';
 import styles from './page.module.css';
 
@@ -12,7 +14,10 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function DescargarPage() {
+export default async function DescargarPage() {
+  // El panel no bloquea solo: cada página pide la sesión en el servidor.
+  await requireActiveAdminSession();
+
   return (
     <main className={styles.page}>
       <section className={styles.card}>

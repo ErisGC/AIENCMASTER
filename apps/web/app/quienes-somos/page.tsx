@@ -2,22 +2,102 @@ import type { Metadata } from 'next';
 import styles from './page.module.css';
 
 export const metadata: Metadata = {
-  title: 'Información — AIENC',
+  title: 'Quiénes somos — AIENC',
   description:
-    'Historia, objetivos y credo de la Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia.',
+    'Datos legales, canales oficiales, historia, objetivos y credo de la Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia – AIENC.',
 };
 
-export default function InfoPage() {
+/**
+ * Datos institucionales. Deben coincidir letra por letra con el RUT, el
+ * certificado de existencia y representación y la solicitud a Google: si
+ * cambia alguno, se cambia aquí y en esos documentos a la vez.
+ */
+const CORREO = 'aienc.iglesias@gmail.com';
+const TELEFONO = '300 802 5144';
+const TELEFONO_E164 = '+573008025144';
+
+const DATOS: Array<[string, React.ReactNode]> = [
+  ['Nombre legal', 'Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia – AIENC'],
+  ['NIT', '900.418.642-9'],
+  [
+    'Personería jurídica especial',
+    'Resolución No. 6252 del 20 de diciembre de 2010, Ministerio del Interior',
+  ],
+  [
+    'Sede administrativa',
+    'Calle 6D # 19-60, barrio Los Músicos, Valledupar, Cesar (compartida con la Iglesia Asociada El Shaddai)',
+  ],
+  ['Correo oficial', <a key="correo" href={`mailto:${CORREO}`}>{CORREO}</a>],
+  [
+    'Teléfono',
+    <span key="tel">
+      <a href={`tel:${TELEFONO_E164}`}>{TELEFONO}</a> (llamadas y WhatsApp; lo atiende la
+      Secretaría General)
+    </span>,
+  ],
+  ['Representante legal', 'Obed Ely Gutierrez Arias'],
+];
+
+export default function QuienesSomosPage() {
   return (
     <main className={styles.container}>
       {/* ─── Hero ─── */}
       <header className={styles.header} data-reveal>
-        <h1 className={styles.title}>Información institucional</h1>
+        <h1 className={styles.title}>Quiénes somos</h1>
         <p className={styles.subtitle}>
-          Historia, objetivos, credo y datos de contacto de la Iglesia
-          Asociación de Iglesias Evangélicas del Norte de Colombia.
+          Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia –
+          AIENC. Aquí están sus datos legales, sus canales oficiales, su
+          historia y su credo.
         </p>
       </header>
+
+      {/* ─── Declaración de objetivos ─── */}
+      <section className={styles.card}>
+        <div className={styles.sectionLabel}>Declaración de objetivos</div>
+        <blockquote className={styles.declaracion}>
+          Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia
+          (AIENC) tiene como misión proclamar las Sagradas Escrituras, formar
+          líderes y acompañar personas y comunidades en su edificación integral
+          —mediante enseñanza, cobertura institucional y fortalecimiento de la fe
+          cristiana— para el adelanto del pueblo colombiano en lo físico,
+          espiritual y moral, con sujeción a la ley y las buenas costumbres.
+        </blockquote>
+      </section>
+
+      {/* ─── Datos legales ─── */}
+      <section className={styles.card} id="datos-legales">
+        <div className={styles.sectionLabel}>Información institucional</div>
+        <h2 className={styles.cardTitle}>Datos legales</h2>
+        <dl className={styles.datos}>
+          {DATOS.map(([dato, valor]) => (
+            <div key={dato} className={styles.datoFila}>
+              <dt>{dato}</dt>
+              <dd>{valor}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      {/* ─── Canales oficiales ─── */}
+      <section className={`${styles.card} ${styles.canales}`} id="canales-oficiales">
+        <div className={styles.sectionLabel}>Canales oficiales</div>
+        <h2 className={styles.cardTitle}>Canales oficiales de la AIENC</h2>
+        <div className={styles.prose}>
+          <p>
+            El correo oficial de la AIENC es{' '}
+            <a href={`mailto:${CORREO}`}>{CORREO}</a>. Las solicitudes,
+            respuestas y notificaciones formales se tramitan únicamente por este
+            canal, y la AIENC no reconoce como formales las comunicaciones
+            enviadas por otros medios. Para información general puede
+            comunicarse al <a href={`tel:${TELEFONO_E164}`}>{TELEFONO}</a>, por
+            llamada o{' '}
+            <a href={`https://wa.me/${TELEFONO_E164.slice(1)}`} target="_blank" rel="noopener noreferrer">
+              WhatsApp
+            </a>
+            ; las solicitudes formales se envían al correo oficial.
+          </p>
+        </div>
+      </section>
 
       {/* ─── Historia ─── */}
       <section className={styles.card}>
@@ -77,7 +157,7 @@ export default function InfoPage() {
               N.° 6252 del 20 de diciembre a la Iglesia Asociación de Iglesias
               Evangélicas del Norte de Colombia AIENC, bajo el Nit.
               900.418.642-9, siendo representante legal el pastor presidente{' '}
-              <strong>Obed Ely Gutiérrez Arias</strong>.
+              <strong>Obed Ely Gutierrez Arias</strong>.
             </p>
           </div>
 
@@ -226,59 +306,6 @@ export default function InfoPage() {
         </div>
       </section>
 
-      {/* ─── Contacto / Datos rápidos ─── */}
-      <section className={styles.grid}>
-        <div className={styles.smallCard}>
-          <h3 className={styles.smallTitle}>Datos legales</h3>
-          <ul className={styles.contactList}>
-            <li>
-              <span className={styles.contactLabel}>Razón social:</span>{' '}
-              Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia
-              AIENC
-            </li>
-            <li>
-              <span className={styles.contactLabel}>Nit.:</span>{' '}
-              900.418.642-9
-            </li>
-            <li>
-              <span className={styles.contactLabel}>Personería Jurídica:</span>{' '}
-              Especial N.° 6252 del 20/12/2010 — Ministerio del Interior
-            </li>
-          </ul>
-        </div>
-
-        <div className={styles.smallCard}>
-          <h3 className={styles.smallTitle}>Contacto</h3>
-          <ul className={styles.contactList}>
-            <li>
-              <span className={styles.contactLabel}>Correo:</span>{' '}
-              aienc.iglesias@gmail.com
-            </li>
-            <li>
-              <span className={styles.contactLabel}>Teléfono:</span>{' '}
-              +57 (---) ---
-            </li>
-          </ul>
-        </div>
-
-        <div className={styles.smallCard}>
-          <h3 className={styles.smallTitle}>Ubicación</h3>
-          <p className={styles.text}>
-            Calle 6D # 19-60, barrio Los Músicos
-            <br />
-            Valledupar, Cesar — Colombia
-          </p>
-        </div>
-
-        <div className={styles.smallCard}>
-          <h3 className={styles.smallTitle}>Redes sociales</h3>
-          <ul className={styles.contactList}>
-            <li>Facebook: AIENC</li>
-            <li>Instagram: @aienc</li>
-            <li>YouTube: AIENC</li>
-          </ul>
-        </div>
-      </section>
     </main>
   );
 }

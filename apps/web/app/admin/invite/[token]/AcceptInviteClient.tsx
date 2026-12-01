@@ -11,6 +11,7 @@ import {
 } from '@/app/lib/admin-invitations';
 import { useIsMobileDevice } from '@/app/lib/useIsMobileDevice';
 import styles from '../../auth.module.css';
+import { problemaContrasena } from '@/app/lib/contrasena';
 
 interface Props {
   token: string;
@@ -62,8 +63,9 @@ export function AcceptInviteClient({ token }: Props) {
     e.preventDefault();
     if (submitting) return;
 
-    if (password.length < 8 || password.length > 128) {
-      setError('La contraseña debe tener entre 8 y 128 caracteres.');
+    const problema = problemaContrasena(password);
+    if (problema) {
+      setError(problema);
       return;
     }
     if (password !== confirm) {
@@ -208,13 +210,14 @@ export function AcceptInviteClient({ token }: Props) {
           <div className={styles.field}>
             <label>Nueva contraseña</label>
             <span className={styles.hint}>
-              Mínimo 8 caracteres. Combina letras, números y símbolos.
+              Mínimo 10 caracteres, con letras y números (mejor si agregas
+              símbolos).
               Memorízala bien — no se puede recuperar sin el administrador.
             </span>
             <input
               type="password"
               value={password}
-              minLength={8}
+              minLength={10}
               maxLength={128}
               required
               autoComplete="new-password"
@@ -228,7 +231,7 @@ export function AcceptInviteClient({ token }: Props) {
             <input
               type="password"
               value={confirm}
-              minLength={8}
+              minLength={10}
               maxLength={128}
               required
               autoComplete="new-password"

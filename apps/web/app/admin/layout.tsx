@@ -305,6 +305,12 @@ export default function AdminLayout({
           >
             Mi perfil
           </Link>
+          <Link
+            href="/admin/descargar"
+            className={isActive('/admin/descargar') ? styles.navActive : ''}
+          >
+            App Android
+          </Link>
           {canSeeSecurity && (
             <Link
               href="/admin/stats"

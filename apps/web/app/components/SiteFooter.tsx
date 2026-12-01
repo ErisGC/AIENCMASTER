@@ -5,8 +5,8 @@ import styles from './SiteFooter.module.css';
 
 /**
  * Footer institucional tipo directorio. Sólo presentacional: enlaces internos
- * a rutas que ya existen + datos de contacto en texto (los mismos que muestra
- * /info). No captura datos ni agrega funciones.
+ * y los datos de contacto oficiales, los mismos de /quienes-somos (si cambian,
+ * se cambian en los dos lugares).
  */
 export function SiteFooter() {
   // Se calcula, no se escribe: el año fijo dejaba el pie desactualizado.
@@ -29,8 +29,8 @@ export function SiteFooter() {
             <span className={styles.brandName}>AIENC</span>
           </div>
           <p className={styles.brandText}>
-            Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia.
-            Portal institucional con anuncios e información oficial.
+            Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia –
+            AIENC. Portal institucional con anuncios e información oficial.
           </p>
         </div>
 
@@ -48,37 +48,51 @@ export function SiteFooter() {
           <Link href="/churches" className={styles.link}>
             Iglesias
           </Link>
-          <Link href="/info" className={styles.link}>
-            Información
+          <Link href="/quienes-somos" className={styles.link}>
+            Quiénes somos
           </Link>
         </nav>
 
         <div className={styles.col}>
           <h4 className={styles.colTitle}>Contacto</h4>
+          <span className={styles.line}>Calle 6D # 19-60, barrio Los Músicos</span>
           <span className={styles.line}>Valledupar, Cesar — Colombia</span>
-          <span className={styles.line}>Calle 6D # 19-60, Los Músicos</span>
           <a href="mailto:aienc.iglesias@gmail.com" className={styles.link}>
             aienc.iglesias@gmail.com
           </a>
+          <a href="tel:+573008025144" className={styles.link}>
+            300 802 5144 (llamadas y WhatsApp)
+          </a>
+          <Link href="/quienes-somos#canales-oficiales" className={styles.link}>
+            Canales oficiales
+          </Link>
         </div>
 
         <div className={styles.col}>
           <h4 className={styles.colTitle}>Institucional</h4>
-          <span className={styles.line}>Nit. 900.418.642-9</span>
-          <span className={styles.line}>Personería Jurídica 6252/2010</span>
+          <span className={styles.line}>NIT 900.418.642-9</span>
+          <span className={styles.line}>
+            Personería jurídica especial: Resolución No. 6252 del 20 de
+            diciembre de 2010, Ministerio del Interior
+          </span>
+          <Link href="/politica-de-datos" className={styles.link}>
+            Política de tratamiento de datos
+          </Link>
           <Link href="/admin" className={styles.link}>
             Administración
-          </Link>
-          <Link href="/descargar" className={styles.link}>
-            App para administradores
           </Link>
         </div>
       </div>
 
       <div className={styles.bottom}>
-        <span className={styles.copy}>
-          © {year} AIENC. Información oficial y verificada.
-        </span>
+        <p className={styles.copy}>
+          © {year} AIENC. Información oficial y verificada.{' '}
+          <span className={styles.aviso}>
+            Contamos las visitas de forma anónima para saber qué se consulta;
+            no usamos cookies de publicidad. Más en la{' '}
+            <Link href="/politica-de-datos#estadisticas">política de datos</Link>.
+          </span>
+        </p>
       </div>
     </footer>
   );

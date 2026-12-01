@@ -14,6 +14,8 @@ export interface Announcement {
   title: string;
   description: string;
   author: string;
+  /** Cargo de quien firma. Los anuncios viejos pueden no tenerlo. */
+  authorPosition?: string | null;
   createdAt: string;
 }
 
@@ -47,3 +49,9 @@ export function getAnnouncementsPage(limit: number, offset: number) {
 export function getAnnouncementById(id: string) {
   return fetchAnnouncements<AnnouncementDetail>(`/announcements/${id}`);
 }
+
+/** "Nombre, Cargo" de quien firma; solo el nombre si no tiene cargo. */
+export function firmaDe(a: Pick<Announcement, 'author' | 'authorPosition'>): string {
+  return a.authorPosition ? `${a.author}, ${a.authorPosition}` : a.author;
+}
+

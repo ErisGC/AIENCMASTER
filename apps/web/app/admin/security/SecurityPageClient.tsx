@@ -24,6 +24,7 @@ import {
 import { formatDateTimeWithSeconds } from '@/app/lib/formatDate';
 import { actionTypeLabel, roleShortLabel } from '@/app/lib/i18n';
 import styles from './page.module.css';
+import { problemaContrasena, REGLA_CONTRASENA } from '@/app/lib/contrasena';
 
 /** Estado del equipo en palabras (antes se mostraba el código: APPROVED...). */
 function estadoLabel(status: string) {
@@ -310,8 +311,9 @@ export function SecurityPageClient() {
 
   async function submitResetPassword() {
     if (!resetTarget) return;
-    if (resetValue.length < 8) {
-      setModalError('La contraseña debe tener al menos 8 caracteres.');
+    const problema = problemaContrasena(resetValue);
+    if (problema) {
+      setModalError(problema);
       return;
     }
     if (resetValue !== resetConfirm) {
@@ -523,6 +525,10 @@ export function SecurityPageClient() {
               type="password"
               value={createPassword}
               onChange={(e) => setCreatePassword(e.target.value)}
+              minLength={10}
+              maxLength={128}
+              placeholder={REGLA_CONTRASENA}
+              autoComplete="new-password"
               required
             />
           </div>
@@ -721,10 +727,10 @@ export function SecurityPageClient() {
             <input
               className={styles.modalInput}
               type="password"
-              placeholder="Nueva contraseña (mín. 8)"
+              placeholder="Nueva contraseña (mín. 10, letras y números)"
               value={resetValue}
               maxLength={128}
-              minLength={8}
+              minLength={10}
               onChange={(e) => setResetValue(e.target.value)}
               autoFocus
               autoComplete="new-password"

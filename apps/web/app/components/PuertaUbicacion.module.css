@@ -66,6 +66,12 @@
   color: var(--text-muted);
 }
 
+.enlace {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .error {
   margin: 0;
   font-size: 0.88rem;

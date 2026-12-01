@@ -523,3 +523,20 @@
   margin-top: 0;
 }
 
+/* Casillas con explicación (sede, ficha reducida). */
+.check {
+  flex-direction: row !important;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.check input {
+  width: 18px;
+  height: 18px;
+  margin-top: 0.15rem;
+  flex: none;
+}
+

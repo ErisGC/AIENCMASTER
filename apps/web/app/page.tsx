@@ -70,7 +70,7 @@ export default async function HomePage() {
             <Link href="/announcements" className={styles.primaryAction}>
               Ver anuncios
             </Link>
-            <Link href="/info" className={styles.secondaryAction}>
+            <Link href="/quienes-somos" className={styles.secondaryAction}>
               Conócenos
             </Link>
           </div>
@@ -99,7 +99,7 @@ export default async function HomePage() {
                 oficiales y la información institucional verificada por su
                 administración.
               </p>
-              <Link href="/info" className={styles.textLink}>
+              <Link href="/quienes-somos" className={styles.textLink}>
                 Conoce nuestra historia →
               </Link>
             </div>

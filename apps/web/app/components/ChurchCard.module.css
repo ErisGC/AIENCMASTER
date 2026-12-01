@@ -182,3 +182,16 @@
     align-items: flex-start;
   }
 }
+
+.sede {
+  display: inline-flex;
+  width: fit-content;
+  margin: 0.1rem 0 0.3rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+

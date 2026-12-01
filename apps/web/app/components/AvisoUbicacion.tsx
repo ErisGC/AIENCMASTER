@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
 import { anunciosAbiertos, cerrarAnuncios } from '@/app/lib/zona-cookie';
@@ -159,7 +160,10 @@ export function AvisoUbicacion() {
           Sin compartir tu ubicación no puedes ver los anuncios
         </p>
         <p id="aviso-zona-texto" className={styles.texto}>
-          {TEXTO_SIN_ZONA[estado.motivo]}
+          {TEXTO_SIN_ZONA[estado.motivo]}{' '}
+          <Link href="/politica-de-datos#estadisticas" className={styles.enlace}>
+            Política de datos
+          </Link>
         </p>
         {error && (
           <p className={styles.error} role="alert">
@@ -204,7 +208,10 @@ export function AvisoUbicacion() {
       <p className={styles.texto}>
         Para ver los anuncios te pedimos la zona aproximada desde donde nos visitas (unos 10 km a la
         redonda). No guardamos tu nombre, tu dirección ni tu ubicación exacta. Si prefieres no
-        compartirla, el resto del portal lo puedes seguir viendo.
+        compartirla, el resto del portal lo puedes seguir viendo.{' '}
+        <Link href="/politica-de-datos#estadisticas" className={styles.enlace}>
+          Política de datos
+        </Link>
       </p>
       {error && (
         <p className={styles.error} role="alert">

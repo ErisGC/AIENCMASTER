@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 
 import { abrirAnuncios } from '@/app/lib/zona-cookie';
@@ -116,7 +117,10 @@ export function PuertaUbicacion({ que }: { que: keyof typeof TITULOS }) {
           <p className={styles.texto}>
             Los anuncios solo se abren para quienes comparten desde qué zona nos visitan. Guardamos
             únicamente la zona aproximada (unos 10 km a la redonda), nunca tu ubicación exacta, tu
-            nombre ni tu dirección.
+            nombre ni tu dirección.{' '}
+            <Link href="/politica-de-datos#estadisticas" className={styles.enlace}>
+              Política de datos
+            </Link>
           </p>
 
           {fase === 'pregunta' && (

@@ -47,6 +47,8 @@ export function EditChurchClient({
     initialChurch.avgAttendance != null ? String(initialChurch.avgAttendance) : '',
   );
   const [isActive, setIsActive] = useState<boolean>(!!initialChurch.isActive);
+  const [isHeadquarters, setIsHeadquarters] = useState<boolean>(!!initialChurch.isHeadquarters);
+  const [limitedProfile, setLimitedProfile] = useState<boolean>(!!initialChurch.limitedProfile);
 
   const initialPoint: PickedPoint | null = useMemo(() => {
     if (initialChurch.mapsLat != null && initialChurch.mapsLng != null) {
@@ -152,6 +154,12 @@ export function EditChurchClient({
     }
 
     form.append('isActive', isActive ? 'true' : 'false');
+    // Sede y ficha reducida: solo quien gestiona todas las iglesias (la API
+    // se los ignora al resto).
+    if (canToggle) {
+      form.append('isHeadquarters', isHeadquarters ? 'true' : 'false');
+      form.append('limitedProfile', limitedProfile ? 'true' : 'false');
+    }
 
     if (point) {
       form.append('mapsLat', String(point.lat));
@@ -177,6 +185,8 @@ export function EditChurchClient({
       setAddress(updated.address ?? '');
       setAvgAttendance(updated.avgAttendance != null ? String(updated.avgAttendance) : '');
       setIsActive(!!updated.isActive);
+      setIsHeadquarters(!!updated.isHeadquarters);
+      setLimitedProfile(!!updated.limitedProfile);
 
       if (updated.mapsLat != null && updated.mapsLng != null) {
         const lat = Number(Number(updated.mapsLat).toFixed(7));
@@ -356,6 +366,9 @@ export function EditChurchClient({
             <div className={`${styles.field} ${styles.full}`}>
               <label>Dirección (opcional)</label>
               <input value={address} onChange={(e) => setAddress(e.target.value)} />
+              <small className={styles.help}>
+                Publícala solo si la iglesia está de acuerdo.
+              </small>
             </div>
 
             <div className={styles.field}>
@@ -368,6 +381,34 @@ export function EditChurchClient({
               />
             </div>
 
+            {canToggle && (
+              <>
+                <label className={`${styles.field} ${styles.full} ${styles.check}`}>
+                  <input
+                    type="checkbox"
+                    checked={isHeadquarters}
+                    onChange={(e) => setIsHeadquarters(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Sede de la AIENC.</strong> La iglesia comparte la
+                    dirección con la sede administrativa; su ficha lo indica.
+                  </span>
+                </label>
+
+                <label className={`${styles.field} ${styles.full} ${styles.check}`}>
+                  <input
+                    type="checkbox"
+                    checked={limitedProfile}
+                    onChange={(e) => setLimitedProfile(e.target.checked)}
+                  />
+                  <span>
+                    <strong>Ficha reducida.</strong> Mientras la iglesia está en
+                    proceso, el público ve solo el nombre y la ciudad, con los
+                    canales oficiales de la AIENC como contacto.
+                  </span>
+                </label>
+              </>
+            )}
           </div>
 
           <div className={styles.meta}>
@@ -537,7 +578,9 @@ export function EditChurchClient({
 
           <div className={styles.saveRow}>
             <p className={styles.help}>
-              Las imágenes elegidas se suben al guardar.
+              Las imágenes elegidas se suben al guardar. Si una foto muestra
+              personas, súbela solo con su autorización (con menores de edad, la
+              de sus padres o acudientes).
             </p>
             <button
               type="button"

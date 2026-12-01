@@ -23,7 +23,7 @@ export function ChurchCard({ church }: { church: Church }) {
   const inner = (
     <>
       <div className={styles.media}>
-        {church.mainImageUrl ? (
+        {church.mainImageUrl && !church.limitedProfile ? (
           <Image
             src={church.mainImageUrl}
             alt={church.name}
@@ -54,8 +54,11 @@ export function ChurchCard({ church }: { church: Church }) {
       <div className={styles.body}>
         <div className={styles.copy}>
           <h3 className={styles.name}>{church.name}</h3>
+          {church.isHeadquarters && <span className={styles.sede}>Sede de la AIENC</span>}
           <p className={styles.address}>
-            {church.address ?? 'Sin dirección pública registrada.'}
+            {church.limitedProfile
+              ? 'Contacto por los canales oficiales de la AIENC.'
+              : (church.address ?? 'Sin dirección pública registrada.')}
           </p>
         </div>
 

@@ -40,6 +40,10 @@ export type Church = {
 
   /* Estado */
   isActive: boolean;
+  /** Sede administrativa de la AIENC. */
+  isHeadquarters?: boolean;
+  /** Ficha reducida: solo nombre y ciudad, con los canales oficiales de la AIENC. */
+  limitedProfile?: boolean;
 
   /* Timestamps */
   createdAt: string;

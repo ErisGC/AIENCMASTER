@@ -31,8 +31,7 @@
 
 /* ─── Cards ─── */
 
-.card,
-.smallCard {
+.card {
   border-radius: 26px;
   border: 1px solid var(--border-soft);
   background: var(--gradient-surface);
@@ -60,16 +59,6 @@
   margin: 0 0 0.75rem;
   font-size: clamp(1.25rem, 2.2vw, 1.6rem);
   line-height: 1.3;
-}
-
-.smallTitle {
-  margin: 0 0 0.6rem;
-  font-size: 1rem;
-}
-
-.text {
-  color: var(--text-muted);
-  line-height: 1.6;
 }
 
 /* ─── Prose (historia) ─── */
@@ -293,41 +282,63 @@
   border-top: 1px solid color-mix(in srgb, var(--accent, #2563eb) 12%, transparent);
 }
 
-/* ─── Grid (contacto / datos) ─── */
+/* ─── Declaración de objetivos ─── */
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
+.declaracion {
+  margin: 0;
+  padding: 0.2rem 0 0.2rem 1.1rem;
+  border-left: 3px solid var(--accent, #2563eb);
+  font-size: clamp(1.02rem, 1.6vw, 1.15rem);
+  line-height: 1.75;
+  color: var(--text-primary, inherit);
 }
 
-.smallCard {
-  padding: 1.2rem;
-}
+/* ─── Datos legales ─── */
 
-.contactList {
-  list-style: none;
-  padding: 0;
+.datos {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  color: var(--text-muted);
-  line-height: 1.55;
 }
 
-.contactLabel {
+.datoFila {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.datoFila:first-child {
+  border-top: none;
+  padding-top: 0.2rem;
+}
+
+.datoFila dt {
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-primary, inherit);
+}
+
+.datoFila dd {
+  margin: 0;
+  color: var(--text-muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.datoFila a,
+.prose a {
+  color: var(--accent, #2563eb);
+  font-weight: 600;
+}
+
+.canales {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border-soft));
 }
 
 /* ─── Responsive ─── */
 
 @media (max-width: 860px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
-
   .credoGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -370,5 +381,12 @@
     width: 1.5rem;
     height: 1.5rem;
     font-size: 0.72rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .datoFila {
+    grid-template-columns: 1fr;
+    gap: 0.2rem;
   }
 }

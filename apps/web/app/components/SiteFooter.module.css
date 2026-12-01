@@ -97,6 +97,7 @@
   margin: 0 auto;
   padding: 1.1rem 0;
   font-size: 0.82rem;
+  line-height: 1.5;
   color: var(--text-soft);
 }
 
@@ -117,3 +118,22 @@
     grid-template-columns: 1fr;
   }
 }
+
+.aviso {
+  display: block;
+  margin-top: 0.3rem;
+}
+
+.aviso a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* En el teléfono el botón flotante de soporte no tapa el aviso final. */
+@media (max-width: 640px) {
+  .copy {
+    padding-bottom: 5.5rem;
+  }
+}
+

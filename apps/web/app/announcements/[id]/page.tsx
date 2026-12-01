@@ -6,6 +6,7 @@ import { cache } from 'react';
 import {
   AnnouncementAttachment,
   AnnouncementDetail,
+  firmaDe,
   getAnnouncementById,
 } from '@/app/lib/announcements';
 import { NuevoBadge } from '@/app/components/NuevoBadge';
@@ -110,7 +111,9 @@ export default async function AnnouncementPage({ params }: Props) {
               <circle cx="12" cy="8" r="3.4" />
               <path d="M5 19a7 7 0 0 1 14 0" />
             </svg>
-            {announcement.author}
+            <span>
+              <span className={styles.metaFirma}>Firma:</span> {firmaDe(announcement)}
+            </span>
           </span>
           <span className={styles.metaDivider} aria-hidden />
           <span className={styles.metaDate}>

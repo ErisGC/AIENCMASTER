@@ -21,6 +21,8 @@ export type Church = {
   avgAttendance?: number | null;
 
   isActive: boolean;
+  isHeadquarters?: boolean;
+  limitedProfile?: boolean;
 
   createdAt: string;
   updatedAt: string;

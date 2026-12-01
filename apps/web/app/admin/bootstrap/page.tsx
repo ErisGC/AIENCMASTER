@@ -142,17 +142,17 @@ export default function AdminBootstrapPage() {
             <div className={styles.field}>
               <label>Contraseña</label>
               <span className={styles.hint}>
-                Mínimo 8 caracteres. Usa una combinación de letras,
-                números y símbolos para mayor seguridad. Memorízala bien.
+                Mínimo 10 caracteres, con letras y números (mejor si
+                agregas símbolos). Memorízala bien.
               </span>
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
-                minLength={8}
+                minLength={10}
                 maxLength={128}
-                placeholder="Mínimo 8 caracteres"
+                placeholder="Mínimo 10 caracteres"
                 autoComplete="new-password"
               />
             </div>

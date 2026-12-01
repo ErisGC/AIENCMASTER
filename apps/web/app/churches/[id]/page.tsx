@@ -105,6 +105,49 @@ export default async function ChurchDetailPage({ params }: ChurchPageProps) {
 
   const directors = church.directors ?? [];
 
+  // Ficha reducida (iglesia en proceso ante la Junta o la Asamblea): solo el
+  // nombre y la ciudad, con los canales oficiales de la AIENC como contacto.
+  if (church.limitedProfile) {
+    return (
+      <main className={styles.page}>
+        <div className={styles.shell}>
+          <Link href="/churches" className={styles.backLink}>
+            Volver a iglesias
+          </Link>
+
+          <section className={styles.hero}>
+            <div className={styles.heroFallback} aria-hidden="true" />
+            <div className={styles.heroOverlay} />
+            <div className={styles.heroInner}>
+              <div className={styles.avatar}>
+                <div className={styles.avatarFallback} aria-hidden="true" />
+              </div>
+              <div className={styles.heroText}>
+                <p className={styles.eyebrow}>Iglesia asociada</p>
+                <h1 className={styles.title}>{church.name}</h1>
+                <p className={styles.subtitle}>{church.city}</p>
+              </div>
+            </div>
+          </section>
+
+          <section className={styles.card}>
+            <h2 className={styles.cardTitle}>Contacto</h2>
+            <p className={styles.reducidaTexto}>
+              Para comunicarse con esta iglesia, escriba a los canales oficiales
+              de la AIENC: el correo{' '}
+              <a href="mailto:aienc.iglesias@gmail.com">aienc.iglesias@gmail.com</a>{' '}
+              o el teléfono <a href="tel:+573008025144">300 802 5144</a> (llamadas
+              y WhatsApp).
+            </p>
+            <Link href="/quienes-somos#canales-oficiales" className={styles.reducidaEnlace}>
+              Ver los canales oficiales
+            </Link>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className={styles.page}>
       <div className={styles.shell}>
@@ -146,6 +189,9 @@ export default async function ChurchDetailPage({ params }: ChurchPageProps) {
             <div className={styles.heroText}>
               <p className={styles.eyebrow}>Iglesia asociada</p>
               <h1 className={styles.title}>{church.name}</h1>
+              {church.isHeadquarters && (
+                <span className={styles.sedeBadge}>Sede de la AIENC</span>
+              )}
               <p className={styles.subtitle}>{church.city}</p>
 
               <div className={styles.heroMeta}>

@@ -15,6 +15,7 @@ export function NewAnnouncementPageClient() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [author, setAuthor] = useState('');
+  const [authorPosition, setAuthorPosition] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -49,7 +50,8 @@ export function NewAnnouncementPageClient() {
     const form = new FormData();
     form.append('title', title);
     form.append('description', description);
-    form.append('author', author);
+    form.append('author', author.trim());
+    form.append('authorPosition', authorPosition.trim());
 
     filesRef.current.forEach((file) => {
       form.append('files', file);
@@ -77,6 +79,13 @@ export function NewAnnouncementPageClient() {
           <p>Publica información oficial con archivos adjuntos</p>
         </header>
 
+        <p className={styles.guia}>
+          Publica solo información general: eventos, directrices de alcance
+          general y avisos. No publiques circulares internas, actas, procesos
+          disciplinarios ni datos de miembros. Si el anuncio también se envía
+          por correo o por Drive, usa exactamente el mismo texto.
+        </p>
+
         <div className={styles.field}>
           <label>Título</label>
           <input value={title} onChange={(e) => setTitle(e.target.value)} required />
@@ -93,12 +102,33 @@ export function NewAnnouncementPageClient() {
         </div>
 
         <div className={styles.field}>
-          <label>Autor</label>
-          <input value={author} onChange={(e) => setAuthor(e.target.value)} required />
+          <label>Quién firma</label>
+          <input
+            value={author}
+            onChange={(e) => setAuthor(e.target.value)}
+            placeholder="Nombre completo"
+            maxLength={120}
+            required
+          />
+        </div>
+
+        <div className={styles.field}>
+          <label>Cargo de quien firma</label>
+          <input
+            value={authorPosition}
+            onChange={(e) => setAuthorPosition(e.target.value)}
+            placeholder="Ej: Representante legal"
+            maxLength={120}
+            required
+          />
         </div>
 
         <div className={`${styles.field} ${styles.attachments}`}>
           <label>Archivos adjuntos (opcional)</label>
+          <small className={styles.guiaCorta}>
+            Si una foto muestra personas, súbela solo con su autorización (con
+            menores de edad, la de sus padres o acudientes).
+          </small>
 
           <input
             ref={fileInputRef}

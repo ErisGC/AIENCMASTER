@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 
-import { Announcement } from '@/app/lib/announcements';
+import { Announcement, firmaDe } from '@/app/lib/announcements';
 import { API_BASE_URL } from '@/app/lib/api';
 import { NuevoBadge } from '@/app/components/NuevoBadge';
 import { formatDateTime } from '@/app/lib/formatDate';
@@ -238,7 +238,7 @@ export function AnnouncementsList({ initialItems, pageSize }: Props) {
                 </p>
 
                 <footer className={styles.footer}>
-                  <span>{announcement.author}</span>
+                  <span>{firmaDe(announcement)}</span>
                   <span className={styles.readMore}>Abrir detalle</span>
                 </footer>
               </article>

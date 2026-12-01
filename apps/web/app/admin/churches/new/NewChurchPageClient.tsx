@@ -30,6 +30,8 @@ export function NewChurchPageClient() {
   const [address, setAddress] = useState('');
   const [avgAttendance, setAvgAttendance] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [isHeadquarters, setIsHeadquarters] = useState(false);
+  const [limitedProfile, setLimitedProfile] = useState(false);
   const [point, setPoint] = useState<PickedPoint | null>(null);
   const [mainFile, setMainFile] = useState<File | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
@@ -109,6 +111,8 @@ export function NewChurchPageClient() {
     if (address.trim()) form.append('address', address.trim());
     if (avgAttendance.trim()) form.append('avgAttendance', String(Number(avgAttendance)));
     form.append('isActive', isActive ? 'true' : 'false');
+    form.append('isHeadquarters', isHeadquarters ? 'true' : 'false');
+    form.append('limitedProfile', limitedProfile ? 'true' : 'false');
 
     if (point) {
       form.append('mapsLat', String(point.lat));
@@ -156,6 +160,9 @@ export function NewChurchPageClient() {
           <div className={`${styles.field} ${styles.full}`}>
             <label>Dirección (opcional)</label>
             <input value={address} onChange={(e) => setAddress(e.target.value)} />
+            <small className={styles.help}>
+              Publícala solo si la iglesia está de acuerdo.
+            </small>
           </div>
 
           <div className={styles.field}>
@@ -178,6 +185,31 @@ export function NewChurchPageClient() {
               <option value="0">Inactiva</option>
             </select>
           </div>
+
+          <label className={`${styles.field} ${styles.full} ${styles.check}`}>
+            <input
+              type="checkbox"
+              checked={isHeadquarters}
+              onChange={(e) => setIsHeadquarters(e.target.checked)}
+            />
+            <span>
+              <strong>Sede de la AIENC.</strong> La iglesia comparte la dirección
+              con la sede administrativa; su ficha lo indica.
+            </span>
+          </label>
+
+          <label className={`${styles.field} ${styles.full} ${styles.check}`}>
+            <input
+              type="checkbox"
+              checked={limitedProfile}
+              onChange={(e) => setLimitedProfile(e.target.checked)}
+            />
+            <span>
+              <strong>Ficha reducida.</strong> Mientras la iglesia está en
+              proceso, el público ve solo el nombre y la ciudad, con los canales
+              oficiales de la AIENC como contacto.
+            </span>
+          </label>
         </div>
 
         <section className={styles.section}>
@@ -311,6 +343,8 @@ export function NewChurchPageClient() {
 
           <p className={styles.help}>
             La imagen principal se usa en tarjetas. La portada se usa en la página de detalle.
+            Si una foto muestra personas, súbela solo con su autorización (con
+            menores de edad, la de sus padres o acudientes).
           </p>
         </section>
 

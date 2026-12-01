@@ -89,10 +89,8 @@ function vistaDe(path: string): [string, string?] | null {
       return id ? (UUID.test(id) ? ['iglesia', id] : null) : ['iglesias'];
     case 'events':
       return ['eventos'];
-    case 'info':
+    case 'quienes-somos':
       return ['info'];
-    case 'descargar':
-      return ['descargar'];
     default:
       return null;
   }

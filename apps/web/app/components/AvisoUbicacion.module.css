@@ -26,6 +26,12 @@
   color: var(--text-muted);
 }
 
+.enlace {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .acciones {
   display: flex;
   flex-wrap: wrap;

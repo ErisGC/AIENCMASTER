@@ -78,7 +78,7 @@ export function adminCreateAnnouncement(form: FormData) {
 
 export function adminUpdateAnnouncement(
   id: string,
-  dto: Pick<Announcement, 'title' | 'description' | 'author'>,
+  dto: Pick<Announcement, 'title' | 'description' | 'author' | 'authorPosition'>,
 ) {
   return adminAnnouncementsReq<AnnouncementDetail>(
     `/admin/announcements/${id}`,
