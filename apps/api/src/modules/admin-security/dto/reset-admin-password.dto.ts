@@ -1,8 +1,6 @@
-import { IsString, MaxLength, MinLength } from "class-validator";
+import { ContrasenaFuerte } from "./contrasena-fuerte";
 
 export class ResetAdminPasswordDto {
-  @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @ContrasenaFuerte()
   password!: string;
 }

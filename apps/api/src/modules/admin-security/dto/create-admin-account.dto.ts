@@ -10,6 +10,7 @@ import {
 } from "class-validator";
 
 import { AdminRole } from "../enums/admin-role.enum";
+import { ContrasenaFuerte } from "./contrasena-fuerte";
 
 export class CreateAdminAccountDto {
   @IsString()
@@ -21,9 +22,7 @@ export class CreateAdminAccountDto {
   })
   username!: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @ContrasenaFuerte()
   password!: string;
 
   @IsString()

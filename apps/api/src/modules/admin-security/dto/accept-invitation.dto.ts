@@ -1,4 +1,5 @@
 import { IsNotEmpty, IsString, MaxLength, MinLength } from "class-validator";
+import { ContrasenaFuerte } from "./contrasena-fuerte";
 
 export class AcceptInvitationDto {
   @IsString()
@@ -7,8 +8,6 @@ export class AcceptInvitationDto {
   @MaxLength(200)
   token!: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @ContrasenaFuerte()
   password!: string;
 }

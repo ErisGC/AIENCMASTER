@@ -1,4 +1,5 @@
-import { IsNotEmpty, IsString, MaxLength, MinLength } from "class-validator";
+import { IsNotEmpty, IsString, MaxLength } from "class-validator";
+import { ContrasenaFuerte } from "./contrasena-fuerte";
 
 export class BootstrapRootDto {
   @IsString()
@@ -11,9 +12,7 @@ export class BootstrapRootDto {
   @MaxLength(50)
   username!: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @ContrasenaFuerte()
   password!: string;
 
   @IsString()

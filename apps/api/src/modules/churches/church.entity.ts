@@ -70,6 +70,18 @@ export class Church {
   @Column({ default: true })
   isActive!: boolean;
 
+  /** Sede administrativa de la AIENC (comparte la dirección con esta iglesia). */
+  @Column({ default: false })
+  isHeadquarters!: boolean;
+
+  /**
+   * Ficha reducida: mientras la iglesia está en proceso ante la Junta o la
+   * Asamblea, el público solo ve el nombre y la ciudad, con los canales
+   * oficiales de la AIENC como contacto. Nada de datos sin confirmar.
+   */
+  @Column({ default: false })
+  limitedProfile!: boolean;
+
   /* ─────────── Timestamps ─────────── */
 
   @CreateDateColumn()

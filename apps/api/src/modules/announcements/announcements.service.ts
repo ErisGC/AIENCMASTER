@@ -22,6 +22,11 @@ type IncomingFile = {
   buffer: Buffer;
 };
 
+/** Cargo vacío o con solo espacios = sin cargo. */
+function limpiarCargo(v: string | null | undefined): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
 @Injectable()
 export class AnnouncementsService {
   constructor(
@@ -85,6 +90,8 @@ export class AnnouncementsService {
 
   async update(id: string, dto: UpdateAnnouncementDto) {
     const entity = await this.findOneById(id);
+    if (dto.authorPosition !== undefined)
+      dto.authorPosition = limpiarCargo(dto.authorPosition);
     Object.assign(entity, dto);
     return this.repo.save(entity);
   }
@@ -125,6 +132,7 @@ export class AnnouncementsService {
   /* ─────────────── Mutations ─────────────── */
 
   async createWithFiles(dto: CreateAnnouncementDto, files: IncomingFile[]) {
+    dto.authorPosition = limpiarCargo(dto.authorPosition);
     // 0) Crear anuncio sin adjuntos (todavía no persistimos definitivo)
     const uploadedResults: Array<{
       file: IncomingFile;

@@ -22,6 +22,10 @@ export class Announcement {
   @Column()
   author!: string;
 
+  /** Cargo de quien firma (p. ej. "Representante legal"). */
+  @Column({ type: "text", nullable: true })
+  authorPosition?: string | null;
+
   @CreateDateColumn()
   createdAt!: Date;
 

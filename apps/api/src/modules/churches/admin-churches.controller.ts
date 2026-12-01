@@ -141,6 +141,11 @@ export class AdminChurchesController {
     const active = toBool(rawFields.isActive);
     if (active !== undefined) payload.isActive = active;
 
+    const sede = toBool(rawFields.isHeadquarters);
+    if (sede !== undefined) payload.isHeadquarters = sede;
+    const reducida = toBool(rawFields.limitedProfile);
+    if (reducida !== undefined) payload.limitedProfile = reducida;
+
     const dto = await validateDto(CreateChurchDto, payload);
     if (files.mainImage) validateChurchImage(files.mainImage);
     if (files.coverImage) validateChurchImage(files.coverImage);
@@ -172,12 +177,11 @@ export class AdminChurchesController {
     // Autorización: o eres gestor global de iglesias, o tienes el permiso
     // por-iglesia EDIT_CHURCH_INFO sobre ESTA iglesia. Sin esto, cualquier
     // admin autenticado podía editar cualquier iglesia (IDOR).
-    if (
-      !this.permissions.hasGlobalPermission(
-        actor.account,
-        GlobalPermission.MANAGE_CHURCHES,
-      )
-    ) {
+    const gestorGlobal = this.permissions.hasGlobalPermission(
+      actor.account,
+      GlobalPermission.MANAGE_CHURCHES,
+    );
+    if (!gestorGlobal) {
       await this.permissions.assertChurchPermission(
         actor.account,
         id,
@@ -234,6 +238,17 @@ export class AdminChurchesController {
 
     const active = toBool(rawFields.isActive);
     if (active !== undefined) payload.isActive = active;
+
+    // Sede y ficha reducida son decisiones de la Junta o la Asamblea: solo
+    // las marca quien gestiona todas las iglesias. Al resto se le ignoran.
+    delete payload.isHeadquarters;
+    delete payload.limitedProfile;
+    if (gestorGlobal) {
+      const sede = toBool(rawFields.isHeadquarters);
+      if (sede !== undefined) payload.isHeadquarters = sede;
+      const reducida = toBool(rawFields.limitedProfile);
+      if (reducida !== undefined) payload.limitedProfile = reducida;
+    }
 
     const dto = await validateDto(UpdateChurchDto, payload);
     if (files.mainImage) validateChurchImage(files.mainImage);

@@ -73,4 +73,14 @@ export class CreateChurchDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  // Estos dos solo los puede cambiar quien gestiona todas las iglesias
+  // (el controlador los descarta para el resto).
+  @IsOptional()
+  @IsBoolean()
+  isHeadquarters?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  limitedProfile?: boolean;
 }

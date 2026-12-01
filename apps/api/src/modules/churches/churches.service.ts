@@ -22,6 +22,24 @@ type IncomingFile = {
  * de verdad de lo que sale al público, así ningún endpoint filtra de más.
  */
 function toPublicChurch(church: Church) {
+  if (church.limitedProfile) {
+    return {
+      id: church.id,
+      name: church.name,
+      city: church.city,
+      address: null,
+      mapsLat: null,
+      mapsLng: null,
+      mapsUrl: null,
+      mainImageUrl: null,
+      coverImageUrl: null,
+      isHeadquarters: church.isHeadquarters,
+      limitedProfile: true,
+      isActive: church.isActive,
+      createdAt: church.createdAt,
+      updatedAt: church.updatedAt,
+    };
+  }
   return {
     id: church.id,
     name: church.name,
@@ -32,6 +50,8 @@ function toPublicChurch(church: Church) {
     mapsUrl: church.mapsUrl ?? null,
     mainImageUrl: church.mainImageUrl ?? null,
     coverImageUrl: church.coverImageUrl ?? null,
+    isHeadquarters: church.isHeadquarters,
+    limitedProfile: false,
     isActive: church.isActive,
     createdAt: church.createdAt,
     updatedAt: church.updatedAt,
@@ -77,7 +97,10 @@ export class ChurchesService {
       throw new NotFoundException("Church not found");
     }
 
-    const directors = await this.directorsService.findPublicByChurch(id);
+    // Con la ficha reducida tampoco salen los directivos (teléfonos, correos).
+    const directors = entity.limitedProfile
+      ? []
+      : await this.directorsService.findPublicByChurch(id);
 
     return { ...toPublicChurch(entity), directors };
   }
