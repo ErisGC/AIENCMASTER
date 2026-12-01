@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'member_api.dart';
 import 'member_models.dart';
+import 'recordatorios.dart';
+import 'muro_almacen.dart';
 
 enum MemberPhase { loading, signedOut, pending, mustChangePassword, active }
 
@@ -21,6 +23,16 @@ class MemberSession extends ChangeNotifier {
   MemberPhase phase = MemberPhase.loading;
   Yo? yo;
 
+  /// Lo último que dijo el servidor de la cuenta, tal cual (con los cambios
+  /// locales que todavía se están guardando). Es lo que se guarda en el
+  /// teléfono y lo que se parcha al editar, para no perder campos que el
+  /// modelo no conozca.
+  Map<String, dynamic>? _yoJson;
+
+  /// El [Yo] que corresponde a [_yoJson]. Si alguien cambió [yo] por otro
+  /// camino, el JSON ya no sirve y se reconstruye desde [yo].
+  Yo? _yoDelJson;
+
   /// Notificaciones sin leer (para la campanita).
   int unread = 0;
   Timer? _sondeo;
@@ -28,32 +40,72 @@ class MemberSession extends ChangeNotifier {
   /// Lo que hay que limpiar al cerrar sesión (el chat cifrado).
   Future<void> Function()? alCerrar;
 
+  /// La persona entró con su contraseña en esta apertura de la app (no se
+  /// restauró una sesión guardada). El bloqueo del modo hermano no se pide
+  /// justo después de escribir la contraseña.
+  bool entroConClave = false;
+
+  /// Foto elegida que todavía se está subiendo: se muestra el archivo del
+  /// teléfono mientras el servidor no confirme la nueva.
+  String? fotoLocal;
+
+  /// Arranque. Si hay una cuenta guardada en el teléfono se entra con ella de
+  /// inmediato y se confirma con el servidor por detrás: la app abre sin
+  /// esperar a la red. Sin nada guardado, sí se espera la respuesta.
   Future<void> bootstrap() async {
     if (!api.hasToken) {
       _poner(MemberPhase.signedOut);
       return;
     }
+    final guardado = await _leerYoGuardado();
+    if (guardado != null) {
+      try {
+        _ponerYoJson(guardado);
+        unawaited(_confirmarArranque());
+        return;
+      } catch (_) {
+        // Lo guardado no se pudo leer: se espera al servidor.
+      }
+    }
     try {
       await refresh();
     } on MemberApiException catch (e) {
-      if (e.status == 401 || e.status == 403 && e.code != 'MEMBER_PENDING') {
+      if (_sesionRechazada(e)) {
         await _cerrarLocal();
         return;
       }
-      // Sin conexión: se entra con lo último que se supo de la cuenta.
-      final guardado = await _leerYoGuardado();
-      if (guardado != null) {
-        _ponerYo(guardado);
-      } else {
-        _poner(MemberPhase.signedOut);
-      }
+      _poner(MemberPhase.signedOut);
+    } catch (_) {
+      _poner(MemberPhase.signedOut);
     }
   }
 
+  /// Se confirma la cuenta con el servidor después de entrar con lo guardado.
+  /// Si la sesión ya no sirve se cierra; sin red se sigue con lo guardado.
+  Future<void> _confirmarArranque() async {
+    try {
+      await refresh();
+    } on MemberApiException catch (e) {
+      if (_sesionRechazada(e)) await _cerrarLocal();
+    } catch (_) {
+      // Sin conexión: se sigue con lo último que se supo.
+    }
+  }
+
+  static bool _sesionRechazada(MemberApiException e) =>
+      e.status == 401 || e.status == 403 && e.code != 'MEMBER_PENDING';
+
   Future<void> refresh() async {
     final j = await api.get<Map<String, dynamic>>('/m/me');
-    _ponerYo(Yo.fromJson(j));
+    _ponerYoJson(j);
     unawaited(_guardarYo(j));
+  }
+
+  void _ponerYoJson(Map<String, dynamic> j) {
+    final y = Yo.fromJson(j);
+    _yoJson = _copia(j);
+    _yoDelJson = y;
+    _ponerYo(y);
   }
 
   void _ponerYo(Yo y) {
@@ -64,7 +116,8 @@ class MemberSession extends ChangeNotifier {
       _ => MemberPhase.active,
     });
     if (phase == MemberPhase.active) {
-      _arrancarSondeo();
+      // Un refresco no reinicia el sondeo que ya corre (se ahorra un pedido).
+      if (_sondeo == null || !_sondeo!.isActive) _arrancarSondeo();
     } else {
       _sondeo?.cancel();
     }
@@ -112,8 +165,9 @@ class MemberSession extends ChangeNotifier {
 
   Future<void> _entrar(Map<String, dynamic> r) async {
     await api.setToken(r['token'] as String);
+    entroConClave = true;
     final j = (r['member'] as Map).cast<String, dynamic>();
-    _ponerYo(Yo.fromJson(j));
+    _ponerYoJson(j);
     unawaited(_guardarYo(j));
   }
 
@@ -122,16 +176,24 @@ class MemberSession extends ChangeNotifier {
       'currentPassword': actual,
       'newPassword': nueva,
     });
+    entroConClave = true;
     await refresh();
   }
 
+  /// Cierra la sesión. En el teléfono se cierra al instante; el aviso al
+  /// servidor (que revoca la sesión) sale primero y termina por detrás, así
+  /// la persona no espera a la red para salir.
   Future<void> logout() async {
-    try {
-      await api.post<void>('/m/auth/logout');
-    } catch (_) {
-      // Aunque no haya conexión, en el teléfono se cierra igual.
-    }
+    // El pedido lleva su propio token: así sale bien aunque el del teléfono
+    // se borre enseguida, y la persona no espera al servidor para salir.
+    final token = api.tokenActual;
+    final revocar = token == null
+        ? Future<void>.value()
+        : api.postConToken<void>('/m/auth/logout', token).catchError((Object _) {
+            // Sin conexión: la sesión vence sola en el servidor.
+          });
     await _cerrarLocal();
+    unawaited(revocar);
   }
 
   Future<void> deleteAccount(String password) async {
@@ -144,8 +206,19 @@ class MemberSession extends ChangeNotifier {
     try {
       await alCerrar?.call();
     } catch (_) {}
+    // Los recordatorios de eventos son de esta cuenta: no deben sonarle a
+    // quien entre después en el mismo teléfono.
+    try {
+      await Recordatorios.quitarTodos();
+    } catch (_) {}
     await api.setToken(null);
     yo = null;
+    // Lo que el muro tenía en memoria era de esta cuenta.
+    MuroAlmacen.I.limpiar();
+    _yoJson = null;
+    _yoDelJson = null;
+    fotoLocal = null;
+    entroConClave = false;
     unread = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -153,6 +226,79 @@ class MemberSession extends ChangeNotifier {
     } catch (_) {}
     _poner(MemberPhase.signedOut);
   }
+
+  /* ───────────── Cambios locales mientras el servidor confirma ───────────── */
+
+  /// La cuenta como JSON (copia), con los cambios locales aplicados.
+  Map<String, dynamic>? get yoJson {
+    final y = yo;
+    if (y == null) return null;
+    if (_yoJson == null || !identical(_yoDelJson, y)) {
+      _yoJson = _jsonDe(y);
+      _yoDelJson = y;
+    }
+    return _copia(_yoJson!);
+  }
+
+  /// Cambia datos de la cuenta en pantalla al instante (antes de que el
+  /// servidor confirme) y los deja guardados en el teléfono. Devuelve cómo
+  /// estaban esos mismos campos, para deshacer si el servidor no acepta.
+  Map<String, dynamic> aplicarLocal(Map<String, dynamic> cambios) {
+    final actual = yoJson;
+    if (actual == null) return const {};
+    final antes = <String, dynamic>{
+      for (final k in cambios.keys) k: _copiaValor(actual[k]),
+    };
+    actual.addAll(_copia(cambios));
+    final y = Yo.fromJson(actual);
+    _yoJson = actual;
+    _yoDelJson = y;
+    yo = y;
+    notifyListeners();
+    unawaited(_guardarYo(actual));
+    return antes;
+  }
+
+  /// Deshace un cambio local, pero solo en los campos que siguen como los
+  /// dejó ese cambio: si la persona volvió a editarlos después, gana lo nuevo.
+  void deshacerLocal(Map<String, dynamic> cambios, Map<String, dynamic> antes) {
+    final actual = yoJson;
+    if (actual == null) return;
+    final volver = <String, dynamic>{};
+    for (final k in cambios.keys) {
+      if (!antes.containsKey(k)) continue;
+      if (jsonEncode(actual[k]) == jsonEncode(cambios[k])) volver[k] = antes[k];
+    }
+    if (volver.isNotEmpty) aplicarLocal(volver);
+  }
+
+  /// Muestra (o deja de mostrar) la foto elegida mientras se sube.
+  void ponerFotoLocal(String? ruta) {
+    if (fotoLocal == ruta) return;
+    fotoLocal = ruta;
+    notifyListeners();
+  }
+
+  static Map<String, dynamic> _copia(Map<String, dynamic> m) =>
+      (jsonDecode(jsonEncode(m)) as Map).cast<String, dynamic>();
+
+  static Object? _copiaValor(Object? v) => v == null ? null : jsonDecode(jsonEncode(v));
+
+  static Map<String, dynamic> _jsonDe(Yo y) => {
+        'id': y.id,
+        'displayName': y.displayName,
+        'email': y.email,
+        'phone': y.phone,
+        'bio': y.bio,
+        'photoUrl': y.photoUrl,
+        'birthday': y.birthday,
+        'churchId': y.churchId,
+        'churchName': y.churchName,
+        'status': y.status,
+        'mustChangePassword': y.mustChangePassword,
+        'privacy': y.privacy.toJson(),
+        'notificationPrefs': y.prefs.toJson(),
+      };
 
   /* ───────────── Notificaciones sin leer ───────────── */
 
@@ -177,6 +323,7 @@ class MemberSession extends ChangeNotifier {
   }
 
   void setUnread(int n) {
+    if (n == unread) return;
     unread = n;
     notifyListeners();
   }
@@ -190,14 +337,43 @@ class MemberSession extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<Yo?> _leerYoGuardado() async {
+  Future<Map<String, dynamic>?> _leerYoGuardado() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final s = prefs.getString(_kYo);
-      return s == null ? null : Yo.fromJson(jsonDecode(s) as Map<String, dynamic>);
+      if (s == null) return null;
+      final j = (jsonDecode(s) as Map).cast<String, dynamic>();
+      Yo.fromJson(j);
+      return j;
     } catch (_) {
       return null;
     }
+  }
+
+  /* ───────────── Pruebas ───────────── */
+
+  /// Entra con una cuenta sin pasar por el servidor ni arrancar el sondeo.
+  @visibleForTesting
+  void fijarParaPrueba(Map<String, dynamic> j, {bool conClave = false}) {
+    final y = Yo.fromJson(j);
+    _yoJson = _copia(j);
+    _yoDelJson = y;
+    yo = y;
+    entroConClave = conClave;
+    fotoLocal = null;
+    phase = switch (y.status) {
+      'PENDING' => MemberPhase.pending,
+      _ when y.mustChangePassword => MemberPhase.mustChangePassword,
+      _ => MemberPhase.active,
+    };
+    notifyListeners();
+  }
+
+  /// Detiene el sondeo de no leídas (las pruebas no admiten relojes vivos).
+  @visibleForTesting
+  void pararSondeo() {
+    _sondeo?.cancel();
+    _sondeo = null;
   }
 
   @override

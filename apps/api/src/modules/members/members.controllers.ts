@@ -51,6 +51,7 @@ import {
   CreatePostDto,
   HidePostDto,
   LoginMemberDto,
+  NewUpdateDto,
   PasswordDto,
   PushTokenDto,
   ReadNotificationsDto,
@@ -77,7 +78,6 @@ export class MemberAuthController {
   constructor(
     private readonly auth: MemberAuthService,
     private readonly members: MembersService,
-    private readonly notifications: MemberNotificationsService,
     private readonly rateLimit: AdminRateLimitService,
     @InjectRepository(Church) private readonly churches: Repository<Church>,
   ) {}
@@ -161,7 +161,7 @@ export class MemberAuthController {
   @UseGuards(MemberAuthGuard)
   @AllowPendingMember()
   async logout(@CurrentMember() ctx: MemberContext) {
-    await this.notifications.removeTokensOfSession(ctx.session.id);
+    // Cierra la sesión, borra sus tokens de push y corta su canal del chat.
     await this.auth.logout(ctx.session.id);
   }
 }
@@ -237,6 +237,34 @@ export class MemberMeController {
       dto.newPassword,
       ctx.session.id,
     );
+  }
+
+  /* ─────────── Sesiones abiertas (teléfonos donde entré) ─────────── */
+
+  @Get("sessions")
+  @AllowPendingMember()
+  sessions(@CurrentMember() ctx: MemberContext) {
+    return this.auth.listSessions(ctx.member.id, ctx.session.id);
+  }
+
+  /** Cierra los demás teléfonos (este sigue abierto). */
+  @Post("sessions/revoke-others")
+  @HttpCode(200)
+  @AllowPendingMember()
+  async revokeOthers(@CurrentMember() ctx: MemberContext) {
+    return {
+      revoked: await this.auth.revokeAll(ctx.member.id, ctx.session.id),
+    };
+  }
+
+  @Delete("sessions/:id")
+  @AllowPendingMember()
+  async revokeSession(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.auth.revokeSession(ctx.member.id, id);
+    return { ok: true };
   }
 
   /** Borrar la cuenta (exigido por Apple y Google). */
@@ -362,6 +390,22 @@ export class MemberCommunityController {
     return this.members.listBlocked(viewerOf(ctx));
   }
 
+  /** Silenciar en el muro (no es bloquear: el chat y el perfil siguen). */
+  @Put("members/:id/mute")
+  mute(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.members.mute(ctx.member.id, id);
+  }
+
+  @Delete("members/:id/mute")
+  unmute(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.members.unmute(ctx.member.id, id);
+  }
+
+  @Get("mutes")
+  mutes(@CurrentMember() ctx: MemberContext) {
+    return this.members.listMuted(viewerOf(ctx));
+  }
+
   @Get("feed")
   feedList(
     @CurrentMember() ctx: MemberContext,
@@ -410,6 +454,7 @@ export class MemberCommunityController {
         campos.requestUrgent === "true" || campos.requestUrgent === true,
     });
     return this.feed.create(ctx.member, {
+      id: dto.id,
       kind: dto.kind,
       body: dto.body,
       visibility: dto.visibility,
@@ -446,9 +491,9 @@ export class MemberCommunityController {
   addUpdate(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
-    @Body() dto: BodyDto,
+    @Body() dto: NewUpdateDto,
   ) {
-    return this.feed.addUpdate(ctx.member, id, dto.body);
+    return this.feed.addUpdate(ctx.member, id, dto.body, dto.id);
   }
 
   @Put("posts/:id/pray")
@@ -477,7 +522,7 @@ export class MemberCommunityController {
     @Param("id", uuid) id: string,
     @Body() dto: CommentDto,
   ) {
-    return this.feed.comment(ctx.member, id, dto.body);
+    return this.feed.comment(ctx.member, id, dto.body, dto.id);
   }
 
   @Delete("comments/:id")

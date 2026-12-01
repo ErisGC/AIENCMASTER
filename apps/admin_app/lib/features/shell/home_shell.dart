@@ -6,12 +6,14 @@ import 'package:showcaseview/showcaseview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/models/domain.dart';
 import '../../core/services/update_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/coach_card.dart';
+import '../../core/widgets/fluidez.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../announcements/announcements_screen.dart';
 import '../churches/churches_screen.dart';
@@ -197,8 +199,11 @@ class _HomeShellState extends State<HomeShell>
   void _irA(int i) {
     if (i == _idx) return;
     setState(() => _idx = i);
-    if (!(MediaQuery.maybeOf(context)?.disableAnimations ?? false)) {
+    // Respeta "Reducir animaciones" de la app además del ajuste del teléfono.
+    if (animacionesActivas(context)) {
       _tabFade.forward(from: 0.35);
+    } else {
+      _tabFade.value = 1;
     }
   }
 
@@ -460,7 +465,10 @@ class _HomeShellState extends State<HomeShell>
                 foregroundColor: Colors.white,
                 icon: const Icon(Icons.add),
                 label: const Text('Nuevo informe'),
-                onPressed: () => context.push('/reports/new'),
+                onPressed: () {
+                  Ajustes.I.tocar();
+                  context.push('/reports/new');
+                },
               )
             : null,
       ),

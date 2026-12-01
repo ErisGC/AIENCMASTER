@@ -5,13 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../core/api/api_client.dart';
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/services/stats_service.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+
+/// Rango que se vio la última vez.
+const _kDias = 'aienc_estadisticas_dias';
 
 /// Estadísticas de uso para la cuenta principal: cómo se usa el portal
 /// público (visitas, descargas, audios) y cuánto se trabaja en el panel.
@@ -39,17 +45,49 @@ class _StatsScreenState extends State<StatsScreen> {
 
   int _dias = 30;
   StatsReport? _datos;
+
+  /// Rango al que corresponden [_datos].
+  int? _diasMostrados;
   bool _cargando = true;
+  bool _sinRed = false;
   String? _error;
+  int _cargaVigente = 0;
   final _num = NumberFormat.decimalPattern('es');
 
   @override
   void initState() {
     super.initState();
+    _iniciar();
+  }
+
+  Future<void> _iniciar() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final d = p.getInt(_kDias);
+      if (d != null && _rangos.containsKey(d)) _dias = d;
+    } catch (_) {
+      // Sin preferencias: los últimos 30 días.
+    }
+    if (mounted) _cargar();
+  }
+
+  void _elegirRango(int dias) {
+    if (_dias == dias) return;
+    Ajustes.I.tocar();
+    setState(() => _dias = dias);
+    SharedPreferences.getInstance()
+        .then((p) => p.setInt(_kDias, dias))
+        .catchError((_) => false);
     _cargar();
   }
 
+  /// Abre con lo último que se vio de ese rango y se pone al día por detrás,
+  /// con el indicador de la esquina. Antes, cambiar de rango rápido podía
+  /// dejar en pantalla la respuesta de un rango anterior.
   Future<void> _cargar() async {
+    final mia = ++_cargaVigente;
+    final dias = _dias;
+    final habiaDatos = _datos != null;
     setState(() {
       _cargando = true;
       _error = null;
@@ -57,13 +95,61 @@ class _StatsScreenState extends State<StatsScreen> {
     try {
       final hoy = DateTime.now();
       final hasta = DateTime(hoy.year, hoy.month, hoy.day);
-      final desde = hasta.subtract(Duration(days: _dias - 1));
-      final d = await Locator.stats.get(from: desde, to: hasta);
-      if (mounted) setState(() => _datos = d);
+      final desde = hasta.subtract(Duration(days: dias - 1));
+      final pedido = Locator.stats.get(
+        from: desde,
+        to: hasta,
+        enCache: (d) {
+          if (!mounted || mia != _cargaVigente || _diasMostrados == dias) {
+            return;
+          }
+          setState(() {
+            _datos = d;
+            _diasMostrados = dias;
+          });
+        },
+      );
+      final d = habiaDatos
+          ? await Sincronia.I.seguir(pedido, silencioso: true)
+          : await pedido;
+      if (!mounted || mia != _cargaVigente) return;
+      setState(() {
+        _datos = d;
+        _diasMostrados = dias;
+        _sinRed = false;
+      });
     } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
+      if (!mounted || mia != _cargaVigente) return;
+      final mostrado = _diasMostrados;
+      if (mostrado == dias) {
+        // Se sigue viendo lo último que se supo de este rango.
+        setState(() => _sinRed = Sincronia.esDeRed(e));
+        if (!Sincronia.esDeRed(e)) {
+          Sincronia.I.avisarFallo(
+            'No se pudieron actualizar las estadísticas',
+            e,
+            accion: 'Reintentar',
+            alAccion: _cargar,
+          );
+        }
+      } else if (mostrado != null) {
+        // El rango nuevo no llegó: se vuelve al que se estaba viendo, en vez
+        // de dejar sus cifras bajo otro rango.
+        setState(() => _dias = mostrado);
+        SharedPreferences.getInstance()
+            .then((p) => p.setInt(_kDias, mostrado))
+            .catchError((_) => false);
+        Sincronia.I.avisarFallo(
+          'No se pudo cargar ese rango',
+          e,
+          accion: 'Reintentar',
+          alAccion: () => _elegirRango(dias),
+        );
+      } else {
+        setState(() => _error = Sincronia.motivoDe(e));
+      }
     } finally {
-      if (mounted) setState(() => _cargando = false);
+      if (mounted && mia == _cargaVigente) setState(() => _cargando = false);
     }
   }
 
@@ -91,28 +177,36 @@ class _StatsScreenState extends State<StatsScreen> {
                   ChoiceChip(
                     label: Text(e.value),
                     selected: _dias == e.key,
-                    onSelected: (_) {
-                      if (_dias == e.key) return;
-                      setState(() => _dias = e.key);
-                      _cargar();
-                    },
+                    onSelected: (_) => _elegirRango(e.key),
                   ),
               ],
             ),
+            if (_sinRed && d != null) const AvisoSinConexion(),
             const SizedBox(height: 14),
             if (_error != null) ...[
               GemErrorBanner(message: _error!),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _cargar,
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Reintentar'),
+                ),
+              ),
               const SizedBox(height: 12),
             ],
             if (d == null && _cargando)
-              const Padding(
-                padding: EdgeInsets.all(40),
-                child: Center(child: CircularProgressIndicator()),
+              const SizedBox(
+                height: 420,
+                child: Esqueleto(filas: 5, conAvatar: false, alto: 80),
               ),
             if (d != null)
               AnimatedOpacity(
-                opacity: _cargando ? 0.55 : 1,
-                duration: const Duration(milliseconds: 160),
+                // Atenuado solo mientras llega otro rango que no estaba en el
+                // teléfono; un refresco del mismo no cambia nada a la vista.
+                opacity: _cargando && _diasMostrados != _dias ? 0.55 : 1,
+                duration: duracionSuave(context, 160),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: _contenido(d),
@@ -181,7 +275,10 @@ class _StatsScreenState extends State<StatsScreen> {
           'Zonas con más visitas',
           d.lugares
               .take(8)
-              .map((l) => StatsRow(titulo: l.nombre, detalle: '', total: l.personas))
+              .map(
+                (l) =>
+                    StatsRow(titulo: l.nombre, detalle: '', total: l.personas),
+              )
               .toList(),
         ),
       ],
@@ -572,6 +669,10 @@ class _MapaZonasState extends State<_MapaZonas> {
   bool _colombia = true;
   bool _listo = false;
 
+  /// Con ahorro de datos, el mapa (que baja imágenes de OpenStreetMap) se
+  /// carga solo si se pide.
+  late bool _cargarMapa = !Ajustes.I.ahorroDatos;
+
   void _encuadrar() {
     if (!_listo) return;
     final puntos = widget.lugares.map((l) => LatLng(l.lat, l.lon)).toList();
@@ -647,61 +748,91 @@ class _MapaZonasState extends State<_MapaZonas> {
             ],
           ),
           const SizedBox(height: 10),
-          Text(
-            'Con dos dedos mueves y acercas el mapa.',
-            style: TextStyle(color: GemPalette.textMuted, fontSize: 11.5),
-          ),
-          const SizedBox(height: 6),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: SizedBox(
-              height: 280,
-              child: FlutterMap(
-                mapController: _mapa,
-                options: MapOptions(
-                  initialCameraFit: CameraFit.bounds(
-                    bounds: _colombiaCaja,
-                    padding: const EdgeInsets.all(8),
-                  ),
-                  // Con un dedo se desplaza la pantalla; con dos se mueve y
-                  // acerca el mapa. Así no se arrastra sin querer al bajar.
-                  interactionOptions: const InteractionOptions(
-                    flags:
-                        InteractiveFlag.pinchZoom |
-                        InteractiveFlag.pinchMove |
-                        InteractiveFlag.doubleTapZoom,
-                  ),
-                  onMapReady: () {
-                    _listo = true;
-                    _encuadrar();
-                  },
-                ),
+          if (!_cargarMapa)
+            Container(
+              height: 120,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: GemPalette.chip,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: GemPalette.borderSoft),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'co.aienc.admin',
-                    maxZoom: 19,
+                  Text(
+                    'El ahorro de datos está activo.',
+                    style: TextStyle(
+                      color: GemPalette.textMuted,
+                      fontSize: 12.5,
+                    ),
                   ),
-                  CircleLayer(
-                    circles: [
-                      for (final l in widget.lugares)
-                        CircleMarker(
-                          point: LatLng(l.lat, l.lon),
-                          radius: 7 + 17 * math.sqrt(l.personas / max),
-                          color: GemPalette.sapphire.withValues(alpha: 0.45),
-                          borderColor: const Color(0xFF1D4F8C),
-                          borderStrokeWidth: 1.5,
-                        ),
-                    ],
-                  ),
-                  const SimpleAttributionWidget(
-                    source: Text('OpenStreetMap'),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _cargarMapa = true),
+                    icon: const Icon(Icons.map_outlined, size: 18),
+                    label: const Text('Ver el mapa'),
                   ),
                 ],
               ),
+            )
+          else ...[
+            Text(
+              'Con dos dedos mueves y acercas el mapa.',
+              style: TextStyle(color: GemPalette.textMuted, fontSize: 11.5),
             ),
-          ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: SizedBox(
+                height: 280,
+                child: FlutterMap(
+                  mapController: _mapa,
+                  options: MapOptions(
+                    initialCameraFit: CameraFit.bounds(
+                      bounds: _colombiaCaja,
+                      padding: const EdgeInsets.all(8),
+                    ),
+                    // Con un dedo se desplaza la pantalla; con dos se mueve y
+                    // acerca el mapa. Así no se arrastra sin querer al bajar.
+                    interactionOptions: const InteractionOptions(
+                      flags:
+                          InteractiveFlag.pinchZoom |
+                          InteractiveFlag.pinchMove |
+                          InteractiveFlag.doubleTapZoom,
+                    ),
+                    onMapReady: () {
+                      _listo = true;
+                      _encuadrar();
+                    },
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'co.aienc.admin',
+                      maxZoom: 19,
+                    ),
+                    CircleLayer(
+                      circles: [
+                        for (final l in widget.lugares)
+                          CircleMarker(
+                            point: LatLng(l.lat, l.lon),
+                            radius: 7 + 17 * math.sqrt(l.personas / max),
+                            color: GemPalette.sapphire.withValues(alpha: 0.45),
+                            borderColor: const Color(0xFF1D4F8C),
+                            borderStrokeWidth: 1.5,
+                          ),
+                      ],
+                    ),
+                    const SimpleAttributionWidget(
+                      source: Text('OpenStreetMap'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

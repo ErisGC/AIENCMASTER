@@ -1,26 +1,36 @@
-import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
-import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'estudios_almacen.dart';
+import 'lista_viva.dart';
 
 const _maxAudioBytes = 25 * 1024 * 1024;
 
 /// Gestión de estudios/mensajes en audio de una iglesia (subir, listar, borrar).
+///
+/// Subir no deja a nadie esperando: el estudio aparece enseguida como
+/// "Subiendo…", el formulario queda libre y la subida sigue aunque se salga
+/// de la pantalla. Si el servidor no la acepta, "Revisar" devuelve lo escrito
+/// y el audio elegido al formulario.
 class StudiesScreen extends StatefulWidget {
   final String churchId;
   final String churchName;
+
+  /// Lo que quedó de una subida que no se aceptó, para revisarlo.
+  final BorradorEstudio? borrador;
   const StudiesScreen({
     super.key,
     required this.churchId,
     required this.churchName,
+    this.borrador,
   });
 
   @override
@@ -33,44 +43,52 @@ class _StudiesScreenState extends State<StudiesScreen> {
   final _outlineCtrl = TextEditingController();
 
   PlatformFile? _audio;
-  List<ChurchStudy> _items = [];
-  bool _loading = true;
-  bool _submitting = false;
   String? _error;
+
+  late final ListaViva<ChurchStudy> _lista = Estudios.de(widget.churchId);
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _lista.addListener(_cambio);
+    Estudios.registrarFormulario(widget.churchId, _recibirBorrador);
+    final b = widget.borrador;
+    if (b != null) _ponerBorrador(b);
+    _lista.refrescar();
   }
 
   @override
   void dispose() {
+    _lista.removeListener(_cambio);
+    Estudios.soltarFormulario(widget.churchId, _recibirBorrador);
     _teacherCtrl.dispose();
     _topicCtrl.dispose();
     _outlineCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      _items = await Locator.studies.list(widget.churchId);
-    } catch (e) {
-      _error = userMessageFor(e);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
+  void _cambio() {
+    if (mounted) setState(() {});
+  }
+
+  void _recibirBorrador(BorradorEstudio b) {
+    if (!mounted) return;
+    setState(() => _ponerBorrador(b));
+  }
+
+  void _ponerBorrador(BorradorEstudio b) {
+    _teacherCtrl.text = b.ensenador;
+    _topicCtrl.text = b.tema;
+    _outlineCtrl.text = b.bosquejo;
+    _audio = b.audio;
+    _error = null;
   }
 
   Future<void> _pickAudio() async {
     try {
       final res = await FilePicker.platform.pickFiles(type: FileType.audio);
       final file = res?.files.single;
-      if (file == null) return;
+      if (file == null || !mounted) return;
       if (file.size > _maxAudioBytes) {
         setState(() => _error = 'El audio supera el máximo de 25 MB.');
         return;
@@ -80,12 +98,13 @@ class _StudiesScreenState extends State<StudiesScreen> {
         _error = null;
       });
     } catch (_) {
-      setState(() => _error = 'No se pudo abrir el selector de audio.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo abrir el selector de audio.');
+      }
     }
   }
 
-  Future<void> _submit() async {
-    if (_submitting) return;
+  void _submit() {
     final teacher = _teacherCtrl.text.trim();
     final topic = _topicCtrl.text.trim();
     if (teacher.isEmpty || topic.isEmpty) {
@@ -97,64 +116,24 @@ class _StudiesScreenState extends State<StudiesScreen> {
       setState(() => _error = 'Selecciona el archivo de audio.');
       return;
     }
+    final b = BorradorEstudio(
+      churchId: widget.churchId,
+      churchName: widget.churchName,
+      ensenador: teacher,
+      tema: topic,
+      bosquejo: _outlineCtrl.text,
+      audio: audio,
+    );
+    // El formulario queda libre enseguida; la lista ya muestra la subida.
+    _teacherCtrl.clear();
+    _topicCtrl.clear();
+    _outlineCtrl.clear();
     setState(() {
-      _submitting = true;
+      _audio = null;
       _error = null;
     });
-    try {
-      final mp = await MultipartFile.fromFile(
-        audio.path!,
-        filename: audio.name,
-      );
-      await Locator.studies.create(
-        widget.churchId,
-        teacherName: teacher,
-        topic: topic,
-        outline: _outlineCtrl.text,
-        audio: mp,
-      );
-      _teacherCtrl.clear();
-      _topicCtrl.clear();
-      _outlineCtrl.clear();
-      setState(() => _audio = null);
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Estudio subido.')),
-        );
-      }
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  Future<void> _delete(ChurchStudy s) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Eliminar estudio'),
-        content: Text('¿Eliminar "${s.topic}"? No se puede deshacer.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await Locator.studies.delete(widget.churchId, s.id);
-      await _load();
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    }
+    FocusScope.of(context).unfocus();
+    subirEstudio(b, nav: Navigator.of(context));
   }
 
   Future<void> _openAudio(ChurchStudy s) async {
@@ -166,46 +145,94 @@ class _StudiesScreenState extends State<StudiesScreen> {
     final df = DateFormat('d MMM yyyy', 'es');
     return Scaffold(
       appBar: GemAppBar(title: const Text('Estudios en audio')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      widget.churchName,
-                      style: TextStyle(
-                        color: GemPalette.textMuted,
-                        fontSize: 12.5,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildForm(),
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      GemErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 18),
-                    Text('Publicados (${_items.length})',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 8),
-                    if (_items.isEmpty)
-                      Padding(
-                        padding: EdgeInsets.symmetric(vertical: 18),
-                        child: Text(
-                          'Aún no hay estudios. Sube el primero arriba.',
-                          style: TextStyle(color: GemPalette.textMuted),
-                        ),
-                      )
-                    else
-                      ..._items.map((s) => _buildItem(s, df)),
-                  ],
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: _lista.refrescar,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  widget.churchName,
+                  style: TextStyle(
+                    color: GemPalette.textMuted,
+                    fontSize: 12.5,
+                  ),
                 ),
-              ),
+                const SizedBox(height: 12),
+                // El formulario no depende de la carga: se puede llenar
+                // mientras llega la lista.
+                _buildForm(),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  GemErrorBanner(message: _error!),
+                ],
+                const SizedBox(height: 18),
+                ..._buildLista(df),
+              ],
             ),
+          ),
+        ),
+      ),
     );
+  }
+
+  List<Widget> _buildLista(DateFormat df) {
+    final lista = _lista;
+    if (!lista.tieneDatos) {
+      final e = lista.error;
+      if (e != null && !lista.cargando) {
+        return [
+          GemErrorBanner(message: Sincronia.motivoDe(e)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Reintentar'),
+              onPressed: lista.refrescar,
+            ),
+          ),
+        ];
+      }
+      return [
+        const SizedBox(
+          height: 220,
+          child: Esqueleto(filas: 3, conAvatar: false, padding: EdgeInsets.zero),
+        ),
+      ];
+    }
+    final items = lista.items;
+    return [
+      if (lista.sinConexion) ...[
+        const AvisoSinConexion(),
+        const SizedBox(height: 8),
+      ],
+      Text('Publicados (${lista.visibles})',
+          style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: 8),
+      if (items.isEmpty)
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Text(
+            'Aún no hay estudios. Sube el primero arriba.',
+            style: TextStyle(color: GemPalette.textMuted),
+          ),
+        )
+      else
+        for (final s in items)
+          KeyedSubtree(
+            key: ValueKey<String>(lista.claveDe(s.id)),
+            child: MarcaPendiente(
+              pendiente: lista.pendiente(s.id),
+              borrando: lista.borrando(s.id),
+              child: lista.esNuevo(s.id)
+                  ? AparecerSuave(child: _buildItem(s, df))
+                  : _buildItem(s, df),
+            ),
+          ),
+    ];
   }
 
   Widget _buildForm() {
@@ -262,7 +289,6 @@ class _StudiesScreenState extends State<StudiesScreen> {
           const SizedBox(height: 14),
           GemPrimaryButton(
             label: 'Subir estudio',
-            loading: _submitting,
             onPressed: _submit,
           ),
         ],
@@ -271,6 +297,11 @@ class _StudiesScreenState extends State<StudiesScreen> {
   }
 
   Widget _buildItem(ChurchStudy s, DateFormat df) {
+    final pendiente = _lista.pendiente(s.id);
+    final subiendo = _lista.esNuevo(s.id);
+    final fecha = subiendo
+        ? '  ·  Subiendo…'
+        : (s.createdAt != null ? '  ·  ${df.format(s.createdAt!)}' : '');
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: GemCard(
@@ -282,8 +313,7 @@ class _StudiesScreenState extends State<StudiesScreen> {
                     fontWeight: FontWeight.w700, fontSize: 15)),
             const SizedBox(height: 2),
             Text(
-              s.teacherName +
-                  (s.createdAt != null ? '  ·  ${df.format(s.createdAt!)}' : ''),
+              s.teacherName + fecha,
               style:
                   TextStyle(color: GemPalette.textMuted, fontSize: 12),
             ),
@@ -299,18 +329,26 @@ class _StudiesScreenState extends State<StudiesScreen> {
             const SizedBox(height: 8),
             Row(
               children: [
+                // Mientras sube aún no hay audio que escuchar ni id que
+                // borrar en el servidor.
                 TextButton.icon(
                   icon: const Icon(Icons.play_circle_outline, size: 18),
                   label: const Text('Escuchar'),
-                  onPressed: () => _openAudio(s),
+                  onPressed: subiendo || s.audioUrl.isEmpty
+                      ? null
+                      : () => _openAudio(s),
                 ),
                 const Spacer(),
                 TextButton.icon(
                   icon: Icon(Icons.delete_outline,
-                      size: 18, color: GemPalette.danger),
+                      size: 18, color: pendiente ? null : GemPalette.danger),
                   label: Text('Eliminar',
-                      style: TextStyle(color: GemPalette.danger)),
-                  onPressed: () => _delete(s),
+                      style: TextStyle(
+                          color: pendiente ? null : GemPalette.danger)),
+                  onPressed: pendiente
+                      ? null
+                      : () => eliminarEstudio(context, s,
+                          churchId: widget.churchId),
                 ),
               ],
             ),

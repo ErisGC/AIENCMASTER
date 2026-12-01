@@ -1,19 +1,36 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../core/api/api_client.dart';
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/utils/montos.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'informes_en_curso.dart';
 
+// Lo que se usó la última vez, para no elegirlo de nuevo cada mes.
+const _kUltimoTipo = 'aienc_nuevo_informe_tipo';
+const _kUltimoModo = 'aienc_nuevo_informe_documento';
+const _kUltimaIglesia = 'aienc_nuevo_informe_iglesia';
+
+/// Formulario de un informe nuevo.
+///
+/// Al tocar Guardar se cierra enseguida: el informe aparece en la lista como
+/// "Guardando…" y se confirma por detrás (ver [InformesEnCurso]). Si el
+/// servidor lo rechaza, "Revisar" vuelve a abrir este formulario con
+/// [borrador], así que nada de lo escrito se pierde.
 class NewReportScreen extends StatefulWidget {
-  const NewReportScreen({super.key});
+  const NewReportScreen({super.key, this.borrador});
+
+  /// Lo que se había escrito antes (al volver de un rechazo).
+  final BorradorInforme? borrador;
 
   @override
   State<NewReportScreen> createState() => _NewReportScreenState();
@@ -49,7 +66,9 @@ class _NewReportScreenState extends State<NewReportScreen> {
   final _notes = TextEditingController();
   DateTime? _periodStart;
   DateTime? _periodEnd;
-  bool _submitting = false;
+
+  /// Ya se tocó Guardar: el formulario se está cerrando (evita el doble toque).
+  bool _enviado = false;
   String? _error;
 
   // type-specific
@@ -114,13 +133,22 @@ class _NewReportScreenState extends State<NewReportScreen> {
     }
   }
 
+  /// Calidad de la foto según los ajustes: con ahorro de datos, más liviana
+  /// (sigue siendo legible un recibo); en alta, más nítida.
+  ({int calidad, double ancho}) get _calidadFoto {
+    if (Ajustes.I.ahorroDatos) return (calidad: 70, ancho: 1600);
+    if (Ajustes.I.calidadFotos == 'alta') return (calidad: 92, ancho: 3200);
+    return (calidad: 80, ancho: 2400);
+  }
+
   /// Foto del soporte (recibo, factura, planilla) con la cámara.
   Future<void> _tomarFoto() async {
     try {
+      final q = _calidadFoto;
       final foto = await ImagePicker().pickImage(
         source: ImageSource.camera,
-        imageQuality: 80,
-        maxWidth: 2400,
+        imageQuality: q.calidad,
+        maxWidth: q.ancho,
       );
       if (foto == null) return;
       final nombre =
@@ -132,17 +160,166 @@ class _NewReportScreenState extends State<NewReportScreen> {
     }
   }
 
+  bool get _esPrincipal => Locator.authState.account?.isRoot ?? false;
+
   @override
   void initState() {
     super.initState();
     _churchId = Locator.authState.activeChurchId;
+    final b = widget.borrador;
+    if (b != null) {
+      _restaurar(b);
+      _tocado = true;
+    } else {
+      _recordarUltimo();
+    }
     _vigilarCambios();
-    if (Locator.authState.account?.isRoot ?? false) {
-      Locator.churches.list().then((l) {
-        if (mounted) setState(() => _churches = l);
+    if (_esPrincipal) _cargarIglesias();
+  }
+
+  /// Las iglesias salen al instante de la memoria del teléfono y se ponen al
+  /// día por detrás. Antes un fallo aquí quedaba sin atender.
+  void _cargarIglesias() {
+    void poner(List<Church> l, {bool delServidor = false}) {
+      if (!mounted) return;
+      setState(() {
+        _churches = l;
+        // La que se recordaba ya no existe: que la elija de nuevo.
+        if (delServidor &&
+            _churchId != null &&
+            !l.any((c) => c.id == _churchId)) {
+          _churchId = null;
+        }
       });
     }
+
+    Locator.churches
+        .list(enCache: poner)
+        .then((l) => poner(l, delServidor: true))
+        .catchError((_) {});
   }
+
+  /// Devuelve al formulario lo que se había escrito.
+  void _restaurar(BorradorInforme b) {
+    final c = b.campos;
+    String texto(String k) => c[k] as String? ?? '';
+    _type = b.tipo;
+    _churchId = b.iglesiaId;
+    _title.text = b.titulo;
+    _notes.text = b.notas;
+    _periodStart = b.desde;
+    _periodEnd = b.hasta;
+    _soloDocumento = b.soloDocumento;
+    _totalCop.text = texto('totalCop');
+    _expCat =
+        ExpenseCategory.values
+            .where((e) => e.name == c['expCat'])
+            .firstOrNull ??
+        _expCat;
+    _expDesc.text = texto('expDesc');
+    _scope =
+        AttendanceScope.values.where((e) => e.name == c['scope']).firstOrNull ??
+        _scope;
+    _sessionDate = c['sessionDate'] as DateTime?;
+    _count.text = texto('count');
+    _eventName.text = texto('eventName');
+    _eventAttendees.text = texto('eventAttendees');
+    _eventSummary.text = texto('eventSummary');
+    _reqSubject.text = texto('reqSubject');
+    _reqStatus =
+        RequestStatus.values
+            .where((e) => e.name == c['reqStatus'])
+            .firstOrNull ??
+        _reqStatus;
+    _reqBody.text = texto('reqBody');
+    _freeText.text = texto('freeText');
+    _archivos.addAll(b.archivos);
+  }
+
+  /// Tipo, forma de entrega e iglesia de la última vez.
+  Future<void> _recordarUltimo() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (!mounted || _tocado) return;
+      final tipo = ReportType.values
+          .where((e) => e.name == p.getString(_kUltimoTipo))
+          .firstOrNull;
+      final doc = p.getBool(_kUltimoModo);
+      final iglesia = p.getString(_kUltimaIglesia);
+      final asignadas =
+          Locator.authState.account?.churchAssignments ?? const [];
+      final iglesiaValida =
+          iglesia != null &&
+          (_esPrincipal || asignadas.any((a) => a.churchId == iglesia));
+      setState(() {
+        if (tipo != null) _type = tipo;
+        if (doc != null) _soloDocumento = doc;
+        if (iglesiaValida) _churchId = iglesia;
+      });
+    } catch (_) {
+      // Sin preferencias: valen las de siempre.
+    }
+  }
+
+  Future<void> _guardarUltimo(BorradorInforme b) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kUltimoTipo, b.tipo.name);
+      await p.setBool(_kUltimoModo, b.soloDocumento);
+      await p.setString(_kUltimaIglesia, b.iglesiaId);
+    } catch (_) {
+      // No es grave: la próxima vez se elige de nuevo.
+    }
+  }
+
+  /// Atajos para el período: el mes en curso o el anterior, completos.
+  void _ponerMes(int desplazamiento) {
+    final hoy = DateTime.now();
+    setState(() {
+      _periodStart = DateTime(hoy.year, hoy.month + desplazamiento, 1);
+      _periodEnd = DateTime(hoy.year, hoy.month + desplazamiento + 1, 0);
+    });
+  }
+
+  String? _nombreIglesia(String id) {
+    for (final c in _churches) {
+      if (c.id == id) return c.name;
+    }
+    for (final a
+        in Locator.authState.account?.churchAssignments ??
+            const <ChurchAssignment>[]) {
+      if (a.churchId == id) return a.churchName;
+    }
+    return null;
+  }
+
+  BorradorInforme _borrador() => BorradorInforme(
+    tipo: _type,
+    iglesiaId: _churchId!,
+    iglesiaNombre: _nombreIglesia(_churchId!),
+    titulo: _title.text.trim(),
+    notas: _notes.text.trim(),
+    desde: _periodStart!,
+    hasta: _periodEnd!,
+    soloDocumento: _soloDocumento,
+    datos: _soloDocumento ? const {'documentOnly': true} : _buildData(),
+    campos: {
+      'totalCop': _totalCop.text,
+      'expCat': _expCat.name,
+      'expDesc': _expDesc.text,
+      'scope': _scope.name,
+      'sessionDate': _sessionDate,
+      'count': _count.text,
+      'eventName': _eventName.text,
+      'eventAttendees': _eventAttendees.text,
+      'eventSummary': _eventSummary.text,
+      'reqSubject': _reqSubject.text,
+      'reqStatus': _reqStatus.name,
+      'reqBody': _reqBody.text,
+      'freeText': _freeText.text,
+    },
+    archivos: List.unmodifiable(_archivos),
+  );
 
   @override
   void dispose() {
@@ -272,8 +449,8 @@ class _NewReportScreenState extends State<NewReportScreen> {
     }
   }
 
-  Future<void> _submit() async {
-    if (_submitting) return;
+  void _submit() {
+    if (_enviado) return;
     if (_churchId == null || _churchId!.isEmpty) {
       setState(() => _error = 'Selecciona la iglesia.');
       return;
@@ -314,72 +491,14 @@ class _NewReportScreenState extends State<NewReportScreen> {
       }
     }
 
-    setState(() {
-      _submitting = true;
-      _error = null;
-    });
-
-    Report creado;
-    try {
-      creado = await Locator.reports.create(
-        churchId: _churchId!,
-        type: _type,
-        title: _title.text.trim(),
-        notes: _notes.text.trim().isNotEmpty ? _notes.text.trim() : null,
-        periodStart: _periodStart!,
-        periodEnd: _periodEnd!,
-        data: _soloDocumento ? {'documentOnly': true} : _buildData(),
-      );
-    } on ApiException catch (e) {
-      setState(() {
-        _error = e.message;
-        _submitting = false;
-      });
-      return;
-    } catch (_) {
-      setState(() {
-        _error = 'No se pudo guardar el informe.';
-        _submitting = false;
-      });
-      return;
-    }
-
-    var mensaje = 'Informe creado.';
-    if (_archivos.isNotEmpty) {
-      try {
-        await Locator.reports.uploadDocuments(creado.id, [
-          for (final a in _archivos) (path: a.path, name: a.name),
-        ]);
-        mensaje = _archivos.length == 1
-            ? 'Informe creado con su documento.'
-            : 'Informe creado con ${_archivos.length} documentos.';
-      } catch (e) {
-        final motivo = userMessageFor(e);
-        if (_soloDocumento) {
-          // Sin su documento el informe queda vacío: se retira.
-          try {
-            await Locator.reports.delete(creado.id);
-          } catch (_) {}
-          if (!mounted) return;
-          setState(() {
-            _error =
-                'No se guardó el informe porque el documento no se pudo subir. $motivo';
-            _submitting = false;
-          });
-          return;
-        }
-        mensaje =
-            'El informe se guardó, pero los documentos no se subieron. $motivo '
-            'Puedes adjuntarlos desde el panel web.';
-      }
-    }
-
-    Locator.reports.cambios.value++;
-    if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(mensaje)));
-    context.pop(true);
+    // El formulario se cierra ya. El informe aparece en la lista como
+    // "Guardando…", los documentos se suben por detrás y, si algo falla, el
+    // aviso de abajo trae "Revisar" con todo lo escrito.
+    _enviado = true;
+    final b = _borrador();
+    unawaited(_guardarUltimo(b));
+    unawaited(InformesEnCurso.I.crear(b));
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -421,6 +540,18 @@ class _NewReportScreenState extends State<NewReportScreen> {
                           DropdownMenuItem(
                             value: c.id,
                             child: Text('${c.name} — ${c.city}'),
+                          ),
+                        // La recordada (o la del borrador) mientras llega la
+                        // lista: el menú exige que el valor esté entre las
+                        // opciones.
+                        if (_churchId != null &&
+                            !_churches.any((c) => c.id == _churchId))
+                          DropdownMenuItem(
+                            value: _churchId,
+                            child: Text(
+                              widget.borrador?.iglesiaNombre ??
+                                  'Cargando iglesias…',
+                            ),
                           ),
                       ],
                       onChanged: (v) => setState(() => _churchId = v),
@@ -482,6 +613,22 @@ class _NewReportScreenState extends State<NewReportScreen> {
                                 : 'Período hasta…',
                           ),
                         ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ActionChip(
+                        avatar: const Icon(Icons.event_outlined, size: 16),
+                        label: const Text('Este mes'),
+                        onPressed: () => _ponerMes(0),
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.history, size: 16),
+                        label: const Text('Mes pasado'),
+                        onPressed: () => _ponerMes(-1),
                       ),
                     ],
                   ),
@@ -577,9 +724,8 @@ class _NewReportScreenState extends State<NewReportScreen> {
                           IconButton(
                             tooltip: 'Quitar',
                             icon: const Icon(Icons.close, size: 18),
-                            onPressed: _submitting
-                                ? null
-                                : () => setState(() => _archivos.removeAt(i)),
+                            onPressed: () =>
+                                setState(() => _archivos.removeAt(i)),
                           ),
                         ],
                       ),
@@ -589,12 +735,12 @@ class _NewReportScreenState extends State<NewReportScreen> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _submitting ? null : _elegirArchivos,
+                        onPressed: _elegirArchivos,
                         icon: const Icon(Icons.attach_file, size: 18),
                         label: const Text('Elegir archivo'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _submitting ? null : _tomarFoto,
+                        onPressed: _tomarFoto,
                         icon: const Icon(Icons.photo_camera_outlined, size: 18),
                         label: const Text('Tomar foto'),
                       ),
@@ -610,7 +756,6 @@ class _NewReportScreenState extends State<NewReportScreen> {
                   const SizedBox(height: 16),
                   GemPrimaryButton(
                     label: 'Guardar informe',
-                    loading: _submitting,
                     onPressed: _submit,
                   ),
                 ],

@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/nuevo_chip.dart';
-import 'announcement_edit_screen.dart';
+import '../churches/lista_viva.dart';
+import 'anuncios_almacen.dart';
 
 class AnnouncementsScreen extends StatefulWidget {
   const AnnouncementsScreen({super.key});
@@ -20,12 +22,13 @@ class AnnouncementsScreen extends StatefulWidget {
 class _AnnouncementsScreenState extends State<AnnouncementsScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabs;
-  List<Announcement> _global = [];
-  List<Announcement> _church = [];
-  bool _loadingGlobal = true;
-  bool _loadingChurch = true;
-  String? _error;
   int _tabIndex = 0;
+
+  /// Listas compartidas: los anuncios de "Mi iglesia" son los mismos que se
+  /// ven al abrir esa iglesia desde Iglesias, así que un cambio hecho allá
+  /// aparece aquí sin recargar.
+  late final ListaViva<Announcement> _global = Anuncios.de(null);
+  ListaViva<Announcement>? _church;
 
   @override
   void initState() {
@@ -37,43 +40,33 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
         setState(() => _tabIndex = _tabs.index);
       }
     });
+    final cid = Locator.authState.activeChurchId;
+    // Sin el permiso, el servidor respondería "sin permiso": ni se pide.
+    if (cid != null && _canCreateChurch) _church = Anuncios.de(cid);
+    _global.addListener(_cambio);
+    _church?.addListener(_cambio);
     _load();
   }
 
   @override
   void dispose() {
+    _global.removeListener(_cambio);
+    _church?.removeListener(_cambio);
     _tabs.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loadingGlobal = true;
-      _loadingChurch = true;
-      _error = null;
-    });
-    try {
-      final g = await Locator.announcements.listGlobal();
-      if (mounted) setState(() => _global = g);
-    } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _loadingGlobal = false);
-    }
+  void _cambio() {
+    if (mounted) setState(() {});
+  }
 
-    final churchId = Locator.authState.activeChurchId;
-    if (churchId != null) {
-      try {
-        final c = await Locator.announcements.listForChurch(churchId);
-        if (mounted) setState(() => _church = c);
-      } catch (_) {
-        // sin permisos: dejamos lista vacía silenciosamente
-      } finally {
-        if (mounted) setState(() => _loadingChurch = false);
-      }
-    } else {
-      if (mounted) setState(() => _loadingChurch = false);
-    }
+  /// Las dos listas a la vez (antes iban una detrás de otra). Lo que ya está
+  /// en pantalla se queda mientras llega lo nuevo.
+  Future<void> _load() async {
+    await Future.wait([
+      _global.refrescar(),
+      if (_church != null) _church!.refrescar(),
+    ]);
   }
 
   bool get _canCreateGlobal {
@@ -92,60 +85,12 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
     );
   }
 
-  Future<void> _openEditor({String? churchId, Announcement? existing}) async {
-    final changed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => AnnouncementEditScreen(
-          churchId: churchId,
-          existing: existing,
-        ),
-      ),
+  void _openEditor({String? churchId, Announcement? existing}) {
+    abrirEditorAnuncio(
+      Navigator.of(context),
+      churchId: churchId,
+      existente: existing,
     );
-    if (changed == true) {
-      await _load();
-    }
-  }
-
-  Future<void> _delete(Announcement a, {required bool isGlobal}) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Eliminar anuncio'),
-        content: Text('¿Eliminar el anuncio "${a.title}"? Esta acción no se puede deshacer.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      if (isGlobal) {
-        await Locator.announcements.deleteGlobal(a.id);
-      } else {
-        final cid = Locator.authState.activeChurchId;
-        if (cid == null) return;
-        await Locator.announcements.deleteFromChurch(cid, a.id);
-      }
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Anuncio eliminado.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userMessageFor(e))),
-        );
-      }
-    }
   }
 
   @override
@@ -176,8 +121,8 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
               child: TabBarView(
                 controller: _tabs,
                 children: [
-                  _buildList(_global, _loadingGlobal, isGlobal: true),
-                  _buildList(_church, _loadingChurch, isGlobal: false),
+                  _buildList(_global, isGlobal: true),
+                  _buildList(_church, isGlobal: false),
                 ],
               ),
             ),
@@ -203,48 +148,94 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
     );
   }
 
-  Widget _buildList(List<Announcement> items, bool loading,
-      {required bool isGlobal}) {
-    if (loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null && items.isEmpty) {
-      return GemListMessage(message: _error!, isError: true, onRetry: _load);
-    }
-    if (items.isEmpty) {
+  Widget _buildList(ListaViva<Announcement>? lista, {required bool isGlobal}) {
+    if (lista == null) {
       // Esta pestaña trabaja sobre "mi iglesia". El administrador principal no
       // está asignado a ninguna, así que en vez de dejar la pantalla muda le
       // indicamos dónde se gestionan los anuncios de cada iglesia.
-      final sinIglesia =
-          !isGlobal && Locator.authState.activeChurchId == null;
+      final sinIglesia = Locator.authState.activeChurchId == null;
       return GemListMessage(
         icon: Icons.campaign_outlined,
-        onRetry: _load,
-        message: isGlobal
-            ? 'Aún no hay anuncios globales publicados.'
-            : sinIglesia
-                ? 'Tu cuenta no está asignada a una iglesia concreta.\n\n'
-                    'Para publicar anuncios de una iglesia, entra a '
-                    'Iglesias, ábrela y usa "Anuncios de la iglesia".'
-                : 'Aún no hay anuncios para esta iglesia.',
+        message: sinIglesia
+            ? 'Tu cuenta no está asignada a una iglesia concreta.\n\n'
+                'Para publicar anuncios de una iglesia, entra a '
+                'Iglesias, ábrela y usa "Anuncios de la iglesia".'
+            : 'Tu cuenta no tiene permiso para gestionar los anuncios de '
+                'tu iglesia.',
+      );
+    }
+    if (!lista.tieneDatos) {
+      // Primera vez y sin nada guardado en el teléfono: silueta, o el error
+      // si no hay nada que mostrar.
+      final e = lista.error;
+      if (e != null && !lista.cargando) {
+        return GemListMessage(
+          message: Sincronia.motivoDe(e),
+          isError: true,
+          onRetry: lista.refrescar,
+        );
+      }
+      return const Esqueleto(conAvatar: false, alto: 96);
+    }
+
+    final items = lista.items;
+    if (items.isEmpty) {
+      return Column(
+        children: [
+          if (lista.sinConexion) const AvisoSinConexion(),
+          Expanded(
+            child: GemListMessage(
+              icon: Icons.campaign_outlined,
+              onRetry: lista.refrescar,
+              message: isGlobal
+                  ? 'Aún no hay anuncios globales publicados.'
+                  : 'Aún no hay anuncios para esta iglesia.',
+            ),
+          ),
+        ],
       );
     }
 
     final canManage = isGlobal ? _canCreateGlobal : _canCreateChurch;
+    final churchId = isGlobal ? null : Locator.authState.activeChurchId;
+    final aviso = lista.sinConexion ? 1 : 0;
 
     return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.separated(
+      onRefresh: lista.refrescar,
+      child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
-        itemCount: items.length,
-        itemBuilder: (_, i) => _AnnouncementCard(
-          item: items[i],
-          canManage: canManage,
-          onEdit: () => _openEditor(
-            churchId: isGlobal ? null : Locator.authState.activeChurchId,
-            existing: items[i],
-          ),
-          onDelete: () => _delete(items[i], isGlobal: isGlobal),
-        ),
+        itemCount: items.length + aviso,
+        // Al llegar un anuncio nuevo arriba, las tarjetas de abajo conservan
+        // su estado (no se rehacen ni parpadean).
+        findChildIndexCallback: (key) {
+          if (key is! ValueKey<String>) return null;
+          final i = items.indexWhere((a) => lista.claveDe(a.id) == key.value);
+          return i < 0 ? null : i + aviso;
+        },
+        itemBuilder: (_, i) {
+          if (i < aviso) return const AvisoSinConexion();
+          final a = items[i - aviso];
+          final card = Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _AnnouncementCard(
+              item: a,
+              canManage: canManage,
+              pendiente: lista.pendiente(a.id),
+              nuevo: lista.esNuevo(a.id),
+              onEdit: () => _openEditor(churchId: churchId, existing: a),
+              onDelete: () =>
+                  eliminarAnuncio(context, a, churchId: churchId),
+            ),
+          );
+          return KeyedSubtree(
+            key: ValueKey<String>(lista.claveDe(a.id)),
+            child: MarcaPendiente(
+              pendiente: lista.pendiente(a.id),
+              borrando: lista.borrando(a.id),
+              child: a.esLocal ? AparecerSuave(child: card) : card,
+            ),
+          );
+        },
       ),
     );
   }
@@ -253,11 +244,15 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
 class _AnnouncementCard extends StatelessWidget {
   final Announcement item;
   final bool canManage;
+  final bool pendiente;
+  final bool nuevo;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   const _AnnouncementCard({
     required this.item,
     required this.canManage,
+    required this.pendiente,
+    required this.nuevo,
     required this.onEdit,
     required this.onDelete,
   });
@@ -276,13 +271,24 @@ class _AnnouncementCard extends StatelessWidget {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              NuevoChip(fecha: item.createdAt),
-              const SizedBox(width: 8),
-              Text(
-                DateFormat('d MMM', 'es').format(item.createdAt),
-                style: TextStyle(
-                    color: GemPalette.textMuted, fontSize: 12),
-              ),
+              if (nuevo)
+                Text(
+                  'Publicando…',
+                  style: TextStyle(
+                    color: GemPalette.textMuted,
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                  ),
+                )
+              else ...[
+                NuevoChip(fecha: item.createdAt),
+                const SizedBox(width: 8),
+                Text(
+                  DateFormat('d MMM', 'es').format(item.createdAt),
+                  style: TextStyle(
+                      color: GemPalette.textMuted, fontSize: 12),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 4),
@@ -306,36 +312,7 @@ class _AnnouncementCard extends StatelessWidget {
               runSpacing: 6,
               children: [
                 for (final a in item.attachments)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(100),
-                    onTap: () async {
-                      final url = Uri.tryParse(a.url);
-                      if (url == null) return;
-                      if (!await launchUrl(url,
-                          mode: LaunchMode.externalApplication)) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                                content: Text(
-                                    'No se pudo abrir el adjunto.')),
-                          );
-                        }
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: GemPalette.emerald.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(100),
-                      ),
-                      child: Text(
-                        '📎 ${a.name.isNotEmpty ? a.name : a.format.toUpperCase()}',
-                        style: TextStyle(
-                            color: GemPalette.emerald, fontSize: 12),
-                      ),
-                    ),
-                  ),
+                  _ChipAdjunto(adjunto: a),
               ],
             ),
           ],
@@ -344,24 +321,77 @@ class _AnnouncementCard extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                // Mientras se guarda no se ofrece otro cambio sobre el mismo
+                // anuncio (y uno nuevo aún no tiene id en el servidor).
                 TextButton.icon(
                   icon: const Icon(Icons.edit_outlined, size: 16),
                   label: const Text('Editar'),
-                  onPressed: onEdit,
+                  onPressed: pendiente ? null : onEdit,
                 ),
                 const SizedBox(width: 4),
                 TextButton.icon(
                   icon: Icon(Icons.delete_outline,
-                      size: 16, color: GemPalette.danger),
+                      size: 16,
+                      color: pendiente ? null : GemPalette.danger),
                   label: Text('Eliminar',
-                      style: TextStyle(color: GemPalette.danger)),
-                  onPressed: onDelete,
+                      style: TextStyle(
+                          color: pendiente ? null : GemPalette.danger)),
+                  onPressed: pendiente ? null : onDelete,
                 ),
               ],
             ),
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Adjunto de un anuncio. Mientras se publica es solo el nombre del archivo
+/// del teléfono (todavía no tiene dirección para abrirlo).
+class _ChipAdjunto extends StatelessWidget {
+  const _ChipAdjunto({required this.adjunto});
+
+  final AnnouncementAttachment adjunto;
+
+  @override
+  Widget build(BuildContext context) {
+    final local = adjunto.url.isEmpty;
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: GemPalette.emerald.withValues(alpha: local ? 0.08 : 0.15),
+        borderRadius: BorderRadius.circular(100),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.attach_file, size: 13, color: GemPalette.emerald),
+          const SizedBox(width: 3),
+          Text(
+            adjunto.name.isNotEmpty
+                ? adjunto.name
+                : adjunto.format.toUpperCase(),
+            style: TextStyle(color: GemPalette.emerald, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+    if (local) return chip;
+    return InkWell(
+      borderRadius: BorderRadius.circular(100),
+      onTap: () async {
+        final url = Uri.tryParse(adjunto.url);
+        if (url == null) return;
+        if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('No se pudo abrir el adjunto.')),
+            );
+          }
+        }
+      },
+      child: chip,
     );
   }
 }

@@ -25,6 +25,17 @@ export async function filas<T>(
   return soloFilas<T>(await db.query(sql, params));
 }
 
+/**
+ * ¿Es una violación de unicidad de Postgres (23505)? Pasa cuando dos
+ * reintentos con el mismo id del teléfono llegan a la vez: los dos pasan la
+ * revisión previa y el segundo INSERT choca con la llave primaria.
+ */
+export function esDuplicado(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const x = e as { code?: unknown; driverError?: { code?: unknown } };
+  return x.code === "23505" || x.driverError?.code === "23505";
+}
+
 /** Lo mismo, dentro de una transacción. */
 export async function filasEn<T>(
   m: EntityManager,

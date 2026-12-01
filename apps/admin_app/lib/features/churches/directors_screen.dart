@@ -1,25 +1,36 @@
 import 'dart:io';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../../core/api/api_client.dart';
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/models/domain.dart';
-import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'lista_viva.dart';
+import 'representantes_almacen.dart';
 
 /// Gestión de representantes/directores de una iglesia: crear, editar
 /// (nombre, cargo, celular, correo, foto) y eliminar.
+///
+/// Cada cambio se ve en la lista al instante (con la foto elegida en el
+/// teléfono mientras se sube) y el formulario queda libre para el siguiente.
+/// Si el servidor no acepta, el aviso ofrece "Revisar", que devuelve lo
+/// escrito al formulario.
 class DirectorsScreen extends StatefulWidget {
   final String churchId;
   final String churchName;
+
+  /// Lo que quedó de un guardado que no se aceptó, para revisarlo.
+  final BorradorRepresentante? borrador;
   const DirectorsScreen({
     super.key,
     required this.churchId,
     required this.churchName,
+    this.borrador,
   });
 
   @override
@@ -37,19 +48,25 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
   String? _currentPhotoUrl;
 
   String? _editingId; // null = modo crear
-  List<ChurchDirector> _items = [];
-  bool _loading = true;
-  bool _submitting = false;
   String? _error;
+
+  late final ListaViva<ChurchDirector> _lista =
+      Representantes.de(widget.churchId);
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _lista.addListener(_cambio);
+    Representantes.registrarFormulario(widget.churchId, _recibirBorrador);
+    final b = widget.borrador;
+    if (b != null) _ponerBorrador(b);
+    _lista.refrescar();
   }
 
   @override
   void dispose() {
+    _lista.removeListener(_cambio);
+    Representantes.soltarFormulario(widget.churchId, _recibirBorrador);
     _nameCtrl.dispose();
     _roleCtrl.dispose();
     _phoneCtrl.dispose();
@@ -57,18 +74,25 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      _items = await Locator.directors.list(widget.churchId);
-    } catch (e) {
-      _error = userMessageFor(e);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
+  void _cambio() {
+    if (mounted) setState(() {});
+  }
+
+  /// "Revisar" desde el aviso: lo escrito vuelve al formulario.
+  void _recibirBorrador(BorradorRepresentante b) {
+    if (!mounted) return;
+    setState(() => _ponerBorrador(b));
+  }
+
+  void _ponerBorrador(BorradorRepresentante b) {
+    _editingId = b.editandoId;
+    _nameCtrl.text = b.nombre;
+    _roleCtrl.text = b.cargo;
+    _phoneCtrl.text = b.celular;
+    _emailCtrl.text = b.correo;
+    _newPhoto = b.foto;
+    _currentPhotoUrl = b.fotoActual;
+    _error = null;
   }
 
   void _resetForm() {
@@ -101,127 +125,149 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
         maxWidth: 1200,
         imageQuality: 85,
       );
-      if (picked == null) return;
+      if (picked == null || !mounted) return;
       setState(() => _newPhoto = File(picked.path));
     } catch (_) {
-      setState(() => _error = 'No se pudo abrir el selector de imágenes.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo abrir el selector de imágenes.');
+      }
     }
   }
 
-  Future<void> _submit() async {
-    if (_submitting) return;
+  void _submit() {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _error = 'El nombre es obligatorio.');
       return;
     }
+    final editando = _editingId;
+    // Si mientras tanto alguien lo borró (o se está borrando), no hay qué
+    // editar.
+    if (editando != null && _lista.pendiente(editando)) {
+      setState(() => _error = 'Espera a que termine el cambio anterior.');
+      return;
+    }
+    final b = BorradorRepresentante(
+      churchId: widget.churchId,
+      churchName: widget.churchName,
+      editandoId: editando,
+      nombre: name,
+      cargo: _roleCtrl.text,
+      celular: _phoneCtrl.text,
+      correo: _emailCtrl.text,
+      foto: _newPhoto,
+      fotoActual: _currentPhotoUrl,
+    );
+    // El formulario queda libre enseguida; la lista ya muestra el cambio.
     setState(() {
-      _submitting = true;
+      _resetForm();
       _error = null;
     });
-    try {
-      MultipartFile? photo;
-      if (_newPhoto != null) {
-        photo = await MultipartFile.fromFile(_newPhoto!.path);
-      }
-      if (_editingId == null) {
-        await Locator.directors.create(
-          widget.churchId,
-          displayName: name,
-          role: _roleCtrl.text,
-          phone: _phoneCtrl.text,
-          email: _emailCtrl.text,
-          photo: photo,
-        );
-      } else {
-        await Locator.directors.update(
-          _editingId!,
-          displayName: name,
-          role: _roleCtrl.text,
-          phone: _phoneCtrl.text,
-          email: _emailCtrl.text,
-          photo: photo,
-        );
-      }
-      setState(_resetForm);
-      await _load();
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
+    FocusScope.of(context).unfocus();
+    guardarRepresentante(b, nav: Navigator.of(context));
   }
 
-  Future<void> _delete(ChurchDirector d) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Eliminar representante'),
-        content: Text('¿Eliminar a "${d.displayName}"?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
+  void _delete(ChurchDirector d) {
+    eliminarRepresentante(
+      context,
+      d,
+      churchId: widget.churchId,
+      alAceptar: () {
+        if (mounted && _editingId == d.id) setState(_resetForm);
+      },
     );
-    if (ok != true) return;
-    try {
-      await Locator.directors.delete(d.id);
-      if (_editingId == d.id) setState(_resetForm);
-      await _load();
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: GemAppBar(title: const Text('Representantes')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      widget.churchName,
-                      style: TextStyle(
-                          color: GemPalette.textMuted, fontSize: 12.5),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildForm(),
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      GemErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 18),
-                    Text('Representantes (${_items.length})',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 8),
-                    if (_items.isEmpty)
-                      Padding(
-                        padding: EdgeInsets.symmetric(vertical: 18),
-                        child: Text(
-                          'Aún no hay representantes. Agrega el primero arriba.',
-                          style: TextStyle(color: GemPalette.textMuted),
-                        ),
-                      )
-                    else
-                      ..._items.map(_buildItem),
-                  ],
+      body: SafeArea(
+        child: RefreshIndicator(
+          onRefresh: _lista.refrescar,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  widget.churchName,
+                  style: TextStyle(
+                      color: GemPalette.textMuted, fontSize: 12.5),
                 ),
-              ),
+                const SizedBox(height: 12),
+                // El formulario no depende de la carga: se puede escribir
+                // mientras llega la lista.
+                _buildForm(),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  GemErrorBanner(message: _error!),
+                ],
+                const SizedBox(height: 18),
+                ..._buildLista(),
+              ],
             ),
+          ),
+        ),
+      ),
     );
+  }
+
+  List<Widget> _buildLista() {
+    final lista = _lista;
+    if (!lista.tieneDatos) {
+      final e = lista.error;
+      if (e != null && !lista.cargando) {
+        return [
+          GemErrorBanner(message: Sincronia.motivoDe(e)),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Reintentar'),
+              onPressed: lista.refrescar,
+            ),
+          ),
+        ];
+      }
+      return [
+        const SizedBox(
+          height: 200,
+          child: Esqueleto(filas: 3, padding: EdgeInsets.zero),
+        ),
+      ];
+    }
+    final items = lista.items;
+    return [
+      if (lista.sinConexion) ...[
+        const AvisoSinConexion(),
+        const SizedBox(height: 8),
+      ],
+      Text('Representantes (${lista.visibles})',
+          style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: 8),
+      if (items.isEmpty)
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Text(
+            'Aún no hay representantes. Agrega el primero arriba.',
+            style: TextStyle(color: GemPalette.textMuted),
+          ),
+        )
+      else
+        for (final d in items)
+          KeyedSubtree(
+            key: ValueKey<String>(lista.claveDe(d.id)),
+            child: MarcaPendiente(
+              pendiente: lista.pendiente(d.id),
+              borrando: lista.borrando(d.id),
+              child: lista.esNuevo(d.id)
+                  ? AparecerSuave(child: _buildItem(d))
+                  : _buildItem(d),
+            ),
+          ),
+    ];
   }
 
   Widget _buildForm() {
@@ -281,7 +327,6 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
           const SizedBox(height: 14),
           GemPrimaryButton(
             label: editing ? 'Guardar cambios' : 'Agregar representante',
-            loading: _submitting,
             onPressed: _submit,
           ),
           if (editing)
@@ -297,12 +342,18 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
   Widget _buildItem(ChurchDirector d) {
     final contact =
         [d.phone, d.email].whereType<String>().where((e) => e.isNotEmpty);
+    final pendiente = _lista.pendiente(d.id);
+    final nuevo = _lista.esNuevo(d.id);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: GemCard(
         child: Row(
           children: [
-            _AvatarPreview(file: null, url: d.photoUrl, initial: d.displayName),
+            _AvatarPreview(
+              file: Representantes.fotoLocal(widget.churchId, d.id),
+              url: d.photoUrl,
+              initial: d.displayName,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -319,18 +370,26 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
                     Text(contact.join('  ·  '),
                         style: TextStyle(
                             color: GemPalette.textMuted, fontSize: 12)),
+                  if (nuevo)
+                    Text('Guardando…',
+                        style: TextStyle(
+                            color: GemPalette.textMuted,
+                            fontSize: 11.5,
+                            fontStyle: FontStyle.italic)),
                 ],
               ),
             ),
+            // Mientras se guarda no se ofrece otro cambio sobre la misma
+            // persona (y una nueva aún no tiene id en el servidor).
             IconButton(
               icon: const Icon(Icons.edit_outlined, size: 20),
-              onPressed: () => _startEdit(d),
+              onPressed: pendiente ? null : () => _startEdit(d),
               tooltip: 'Editar',
             ),
             IconButton(
               icon: Icon(Icons.delete_outline,
-                  size: 20, color: GemPalette.danger),
-              onPressed: () => _delete(d),
+                  size: 20, color: pendiente ? null : GemPalette.danger),
+              onPressed: pendiente ? null : () => _delete(d),
               tooltip: 'Eliminar',
             ),
           ],
@@ -352,7 +411,8 @@ class _AvatarPreview extends StatelessWidget {
     if (file != null) {
       img = FileImage(file!);
     } else if (url != null && url!.isNotEmpty) {
-      img = NetworkImage(url!);
+      // Con el ahorro de datos, la versión liviana de Cloudinary.
+      img = NetworkImage(Ajustes.I.foto(url!, ancho: 160));
     }
     return Container(
       width: 52,

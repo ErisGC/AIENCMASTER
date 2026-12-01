@@ -125,6 +125,19 @@ class MemberApi {
   Future<T> post<T>(String path, [Object? body]) =>
       _run(() => _dio.post(path, data: body));
 
+  /// Token de la sesión de este teléfono (para revocarlo al salir).
+  String? get tokenActual => _token;
+
+  /// POST con un token dado, aunque el de la app ya se haya borrado. Sirve
+  /// para cerrar la sesión en el servidor sin hacer esperar a la persona.
+  Future<T> postConToken<T>(String path, String token, [Object? body]) => _run(
+        () => _dio.post(
+          path,
+          data: body,
+          options: Options(headers: {'Authorization': 'Bearer $token'}),
+        ),
+      );
+
   Future<T> put<T>(String path, [Object? body]) =>
       _run(() => _dio.put(path, data: body));
 

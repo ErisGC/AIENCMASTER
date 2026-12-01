@@ -134,3 +134,6 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
+  # Sonidos cortos del chat (al enviar y al recibir con la conversación abierta).
+  assets:
+    - assets/sonidos/

@@ -1,5 +1,8 @@
+import { randomUUID } from "crypto";
+
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -20,7 +23,7 @@ import {
   ReportTarget,
   UrgentStatus,
 } from "./members.entities";
-import { filas } from "./members.db";
+import { esDuplicado, filas } from "./members.db";
 import { cleanText, summaryOf } from "./members.rules";
 import { MembersService, type Viewer } from "./members.service";
 
@@ -116,6 +119,15 @@ function serializar(r: FilaPost, viewerId: string) {
 
 export type FeedFilter = "all" | "prayers" | "posts" | "church";
 
+/**
+ * Quien silencié no sale en el muro ni en urgentes ($1 = yo). No va en
+ * VISIBLE: su publicación tiene que seguir abriendo desde un enlace, un aviso
+ * o su perfil.
+ */
+const SIN_SILENCIADOS = `p."authorId" NOT IN (SELECT "mutedId" FROM member_mutes WHERE "muterId" = $1)`;
+
+const ID_EN_USO = "Ese identificador ya está en uso.";
+
 @Injectable()
 export class FeedService {
   constructor(
@@ -145,6 +157,8 @@ export class FeedService {
     const limit = Math.min(Math.max(opts.limit ?? 20, 1), 50);
     const params: unknown[] = [viewer.memberId, viewer.churchId];
     let where = VISIBLE;
+    // En el perfil de alguien (authorId) se ve todo lo suyo aunque esté silenciado.
+    if (!opts.authorId) where += ` AND ${SIN_SILENCIADOS}`;
     switch (opts.filter) {
       case "prayers":
         where += ` AND p.kind IN ('PRAYER', 'UPDATE')`;
@@ -178,7 +192,7 @@ export class FeedService {
   /** Peticiones urgentes aprobadas de los últimos 7 días (franja de arriba). */
   async urgent(viewer: Viewer) {
     const rows: FilaPost[] = await this.db.query(
-      `${SELECT_POST} WHERE ${VISIBLE} AND p.kind = 'PRAYER' AND p."urgentStatus" = 'APPROVED' AND p."hiddenAt" IS NULL
+      `${SELECT_POST} WHERE ${VISIBLE} AND ${SIN_SILENCIADOS} AND p.kind = 'PRAYER' AND p."urgentStatus" = 'APPROVED' AND p."hiddenAt" IS NULL
          AND p."urgentDecidedAt" > now() - interval '7 days'
        ORDER BY p."urgentDecidedAt" DESC LIMIT 10`,
       [viewer.memberId, viewer.churchId],
@@ -253,9 +267,36 @@ export class FeedService {
 
   /* ───────────────────────── Publicar ───────────────────────── */
 
+  /**
+   * ¿Ya existe una publicación con el id que generó el teléfono? Si es mía y
+   * del mismo tipo es un reintento (true); si es de otra persona, o de otra
+   * cosa, el id no se puede reusar (409).
+   */
+  private async yaPublicada(
+    id: string,
+    authorId: string,
+    esLaMisma: (p: { kind: PostKind; parentId: string | null }) => boolean,
+  ): Promise<boolean> {
+    const [p] = await filas<{
+      authorId: string;
+      kind: PostKind;
+      parentId: string | null;
+    }>(
+      this.db,
+      `SELECT "authorId", kind, "parentId" FROM member_posts WHERE id = $1`,
+      [id],
+    );
+    if (!p) return false;
+    if (p.authorId !== authorId || !esLaMisma(p))
+      throw new ConflictException(ID_EN_USO);
+    return true;
+  }
+
   async create(
     author: Member,
     input: {
+      /** Id que genera el teléfono para que un reintento no duplique nada. */
+      id?: string;
       kind: PostKind.POST | PostKind.PRAYER;
       body: string;
       visibility: PostVisibility;
@@ -263,6 +304,17 @@ export class FeedService {
       images?: Buffer[];
     },
   ) {
+    const yo = { memberId: author.id, churchId: author.churchId };
+    const clientId = input.id?.toLowerCase();
+    const esPublicacion = (p: { kind: PostKind; parentId: string | null }) =>
+      p.kind !== PostKind.UPDATE && p.parentId === null;
+    // Antes de subir fotos: un reintento no debe dejar copias en Cloudinary.
+    if (
+      clientId &&
+      (await this.yaPublicada(clientId, author.id, esPublicacion))
+    )
+      return this.detail(yo, clientId);
+
     const body = cleanText(input.body);
     if (!body && !input.images?.length) {
       throw new BadRequestException("Escribe algo antes de publicar.");
@@ -294,8 +346,12 @@ export class FeedService {
       });
     }
 
-    const post = await this.posts.save(
-      this.posts.create({
+    const id = clientId ?? randomUUID();
+    try {
+      // insert y no save: save con un id dado actualizaría la fila si otra
+      // petición ya la creó, aunque fuera de otra persona.
+      await this.posts.insert({
+        id,
         authorId: author.id,
         churchId: author.churchId,
         kind: input.kind,
@@ -306,16 +362,35 @@ export class FeedService {
         urgentStatus: input.requestUrgent
           ? UrgentStatus.REQUESTED
           : UrgentStatus.NONE,
-      }),
-    );
-    return this.detail(
-      { memberId: author.id, churchId: author.churchId },
-      post.id,
-    );
+      });
+    } catch (e) {
+      if (!clientId || !esDuplicado(e)) throw e;
+      // Dos envíos iguales a la vez: ganó el otro. Las fotos de este sobran.
+      for (const m of media) {
+        await this.cloudinary
+          .delete(m.publicId, "image")
+          .catch(() => undefined);
+      }
+      if (!(await this.yaPublicada(clientId, author.id, esPublicacion)))
+        throw e;
+    }
+    return this.detail(yo, id);
   }
 
   /** "Actualización de: (motivo)": solo quien pidió la oración. */
-  async addUpdate(author: Member, parentId: string, bodyRaw: string) {
+  async addUpdate(
+    author: Member,
+    parentId: string,
+    bodyRaw: string,
+    idRaw?: string,
+  ) {
+    const yo = { memberId: author.id, churchId: author.churchId };
+    const clientId = idRaw?.toLowerCase();
+    const esEsta = (p: { kind: PostKind; parentId: string | null }) =>
+      p.kind === PostKind.UPDATE && p.parentId === parentId.toLowerCase();
+    if (clientId && (await this.yaPublicada(clientId, author.id, esEsta)))
+      return this.detail(yo, clientId);
+
     const parent = await this.posts.findOne({ where: { id: parentId } });
     if (!parent || parent.deletedAt)
       throw new NotFoundException("Esa petición ya no existe.");
@@ -332,19 +407,28 @@ export class FeedService {
     const body = cleanText(bodyRaw);
     if (!body) throw new BadRequestException("Cuenta cómo sigue el motivo.");
 
-    const update = await this.posts.save(
-      this.posts.create({
-        authorId: author.id,
-        churchId: parent.churchId,
-        kind: PostKind.UPDATE,
-        parentId: parent.id,
-        body,
-        visibility: parent.visibility,
-        media: [],
-        urgentStatus: UrgentStatus.NONE,
-      }),
-    );
-    await this.posts.increment({ id: parent.id }, "updateCount", 1);
+    const id = clientId ?? randomUUID();
+    try {
+      // La fila y el contador juntos: un reintento que choca no suma dos veces.
+      await this.db.transaction(async (t) => {
+        await t.insert(MemberPost, {
+          id,
+          authorId: author.id,
+          churchId: parent.churchId,
+          kind: PostKind.UPDATE,
+          parentId: parent.id,
+          body,
+          visibility: parent.visibility,
+          media: [],
+          urgentStatus: UrgentStatus.NONE,
+        });
+        await t.increment(MemberPost, { id: parent.id }, "updateCount", 1);
+      });
+    } catch (e) {
+      if (!clientId || !esDuplicado(e)) throw e;
+      if (!(await this.yaPublicada(clientId, author.id, esEsta))) throw e;
+      return this.detail(yo, id);
+    }
 
     // Avisa a quienes estaban orando por ese motivo.
     const orando: Array<{ memberId: string }> = await this.db.query(
@@ -361,10 +445,7 @@ export class FeedService {
       },
       author.id,
     );
-    return this.detail(
-      { memberId: author.id, churchId: author.churchId },
-      update.id,
-    );
+    return this.detail(yo, id);
   }
 
   async edit(author: Member, id: string, bodyRaw: string) {
@@ -500,17 +581,60 @@ export class FeedService {
     return { postId, ...r };
   }
 
-  async comment(me: Member, postId: string, bodyRaw: string) {
+  /**
+   * Comentario que ya existe con el id del teléfono: el mismo (mío y en la
+   * misma publicación) se devuelve; si no, el id no se puede reusar.
+   */
+  private async comentarioExistente(me: Member, postId: string, id: string) {
+    const c = await this.comments.findOne({ where: { id } });
+    if (!c) return null;
+    if (c.authorId !== me.id || c.postId !== postId.toLowerCase())
+      throw new ConflictException(ID_EN_USO);
+    return this.serializarComentario(me, c);
+  }
+
+  private serializarComentario(me: Member, c: MemberComment) {
+    return {
+      id: c.id,
+      body: c.body,
+      createdAt: c.createdAt,
+      mine: true,
+      author: { id: me.id, displayName: me.displayName, photoUrl: me.photoUrl },
+    };
+  }
+
+  async comment(me: Member, postId: string, bodyRaw: string, idRaw?: string) {
+    const clientId = idRaw?.toLowerCase();
+    if (clientId) {
+      const ya = await this.comentarioExistente(me, postId, clientId);
+      if (ya) return ya;
+    }
     const post = await this.visiblePost(
       { memberId: me.id, churchId: me.churchId },
       postId,
     );
     const body = cleanText(bodyRaw);
     if (!body) throw new BadRequestException("Escribe el comentario.");
-    const c = await this.comments.save(
-      this.comments.create({ postId, authorId: me.id, body, hiddenAt: null }),
-    );
-    await this.posts.increment({ id: postId }, "commentCount", 1);
+    const id = clientId ?? randomUUID();
+    try {
+      // El comentario y el contador juntos, como las actualizaciones.
+      await this.db.transaction(async (t) => {
+        await t.insert(MemberComment, {
+          id,
+          postId,
+          authorId: me.id,
+          body,
+          hiddenAt: null,
+        });
+        await t.increment(MemberPost, { id: postId }, "commentCount", 1);
+      });
+    } catch (e) {
+      if (!clientId || !esDuplicado(e)) throw e;
+      const ya = await this.comentarioExistente(me, postId, clientId);
+      if (ya) return ya;
+      throw e;
+    }
+    const c = await this.comments.findOneByOrFail({ id });
     if (post.authorId !== me.id) {
       this.notifications.notify(
         { memberIds: [post.authorId] },
@@ -522,13 +646,7 @@ export class FeedService {
         },
       );
     }
-    return {
-      id: c.id,
-      body: c.body,
-      createdAt: c.createdAt,
-      mine: true,
-      author: { id: me.id, displayName: me.displayName, photoUrl: me.photoUrl },
-    };
+    return this.serializarComentario(me, c);
   }
 
   /** Borra un comentario: quien lo escribió o el autor de la publicación. */

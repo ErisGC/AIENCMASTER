@@ -1,13 +1,22 @@
 import {
   DEFAULT_NOTIFICATION_PREFS,
+  DEFAULT_PRIVACY,
+  MAX_PINNED_CHATS,
+  MUTE_DURATIONS,
   audienceAllows,
   birthdayDayMonth,
+  canAddToGroup,
   canMemberSeePost,
+  canStartChat,
+  chatRefusedMessage,
   cleanText,
+  contactFlags,
   decideDelivery,
   effectiveNotificationPrefs,
   effectivePrivacy,
+  isMutedNow,
   isQuietNow,
+  muteUntil,
   newJoinCode,
   newTemporaryPassword,
   normalizeJoinCode,
@@ -24,7 +33,44 @@ describe("privacidad", () => {
       email: "NOBODY",
       birthday: true,
       readReceipts: true,
+      messages: "EVERYONE",
+      groupAdd: "EVERYONE",
+      directory: true,
     });
+  });
+
+  it("sin nada guardado da los valores por defecto (todos abiertos)", () => {
+    expect(effectivePrivacy(null)).toEqual(DEFAULT_PRIVACY);
+    expect(effectivePrivacy("basura")).toEqual(DEFAULT_PRIVACY);
+    expect(DEFAULT_PRIVACY.messages).toBe("EVERYONE");
+    expect(DEFAULT_PRIVACY.groupAdd).toBe("EVERYONE");
+    expect(DEFAULT_PRIVACY.directory).toBe(true);
+  });
+
+  it("guarda mensajes, grupos y directorio y descarta valores inválidos", () => {
+    expect(
+      effectivePrivacy({
+        messages: "CHURCH",
+        groupAdd: "NOBODY",
+        directory: false,
+      }),
+    ).toMatchObject({
+      messages: "CHURCH",
+      groupAdd: "NOBODY",
+      directory: false,
+    });
+    const raro = effectivePrivacy({
+      messages: "church",
+      groupAdd: 3,
+      directory: "false",
+      otraCosa: true,
+    });
+    expect(raro).toMatchObject({
+      messages: "EVERYONE",
+      groupAdd: "EVERYONE",
+      directory: true,
+    });
+    expect(raro).not.toHaveProperty("otraCosa");
   });
 
   it("decide quién ve cada dato", () => {
@@ -38,6 +84,111 @@ describe("privacidad", () => {
   it("el cumpleaños nunca muestra el año", () => {
     expect(birthdayDayMonth("1988-03-14")).toBe("03-14");
     expect(birthdayDayMonth(null)).toBeNull();
+  });
+});
+
+describe("quién me escribe y quién me mete a grupos", () => {
+  it("chat nuevo según la privacidad de mensajes", () => {
+    expect(canStartChat({ messages: "EVERYONE" }, false)).toBe(true);
+    expect(canStartChat({ messages: "CHURCH" }, true)).toBe(true);
+    expect(canStartChat({ messages: "CHURCH" }, false)).toBe(false);
+    expect(canStartChat({ messages: "NOBODY" }, true)).toBe(false);
+  });
+
+  it("grupos según la privacidad de grupos", () => {
+    expect(canAddToGroup({ groupAdd: "EVERYONE" }, false)).toBe(true);
+    expect(canAddToGroup({ groupAdd: "CHURCH" }, true)).toBe(true);
+    expect(canAddToGroup({ groupAdd: "CHURCH" }, false)).toBe(false);
+    expect(canAddToGroup({ groupAdd: "NOBODY" }, true)).toBe(false);
+  });
+
+  const base = {
+    isSelf: false,
+    sameChurch: false,
+    active: true,
+    blocked: false,
+    directChat: false,
+    privacy: { messages: "EVERYONE" as const, groupAdd: "EVERYONE" as const },
+  };
+
+  it("lo que ofrece el perfil: escribirle y meterlo a un grupo", () => {
+    expect(contactFlags(base)).toEqual({
+      canMessage: true,
+      canAddToGroup: true,
+    });
+    expect(
+      contactFlags({
+        ...base,
+        privacy: { messages: "CHURCH", groupAdd: "NOBODY" },
+      }),
+    ).toEqual({ canMessage: false, canAddToGroup: false });
+    expect(
+      contactFlags({
+        ...base,
+        sameChurch: true,
+        privacy: { messages: "CHURCH", groupAdd: "CHURCH" },
+      }),
+    ).toEqual({ canMessage: true, canAddToGroup: true });
+  });
+
+  it("un chat que ya existe sigue abierto aunque cierre los mensajes nuevos", () => {
+    expect(
+      contactFlags({
+        ...base,
+        directChat: true,
+        privacy: { messages: "NOBODY", groupAdd: "NOBODY" },
+      }),
+    ).toEqual({ canMessage: true, canAddToGroup: false });
+  });
+
+  it("un bloqueo, una cuenta inactiva o yo mismo: nada", () => {
+    const nada = { canMessage: false, canAddToGroup: false };
+    expect(contactFlags({ ...base, blocked: true, directChat: true })).toEqual(
+      nada,
+    );
+    expect(contactFlags({ ...base, active: false })).toEqual(nada);
+    expect(contactFlags({ ...base, isSelf: true })).toEqual(nada);
+  });
+
+  it("el 403 explica por qué", () => {
+    expect(chatRefusedMessage("CHURCH")).toContain("de su iglesia");
+    expect(chatRefusedMessage("NOBODY")).toBe(
+      "Esta persona no recibe mensajes nuevos.",
+    );
+  });
+});
+
+describe("chats silenciados y fijados", () => {
+  const t = new Date("2026-12-01T12:00:00Z");
+
+  it("8 horas, una semana o siempre", () => {
+    expect(MUTE_DURATIONS).toEqual(["8h", "1w", "always"]);
+    expect(muteUntil("8h", t)?.toISOString()).toBe("2026-12-01T20:00:00.000Z");
+    expect(muteUntil("1w", t)?.toISOString()).toBe("2026-12-08T12:00:00.000Z");
+    expect(muteUntil("always", t)).toBeNull();
+  });
+
+  it("el silencio por un rato vence solo", () => {
+    const hasta = muteUntil("8h", t);
+    expect(isMutedNow(true, hasta, t)).toBe(true);
+    expect(isMutedNow(true, hasta, new Date("2026-12-01T19:59:59Z"))).toBe(
+      true,
+    );
+    expect(isMutedNow(true, hasta, new Date("2026-12-01T20:00:00Z"))).toBe(
+      false,
+    );
+    // Como llega de la base (texto ISO) también sirve.
+    expect(isMutedNow(true, "2026-12-01T13:00:00.000Z", t)).toBe(true);
+  });
+
+  it("siempre es siempre, y apagado es apagado", () => {
+    expect(isMutedNow(true, null, new Date("2099-01-01T00:00:00Z"))).toBe(true);
+    expect(isMutedNow(false, null, t)).toBe(false);
+    expect(isMutedNow(false, muteUntil("1w", t), t)).toBe(false);
+  });
+
+  it("se pueden fijar hasta tres chats", () => {
+    expect(MAX_PINNED_CHATS).toBe(3);
   });
 });
 

@@ -1,16 +1,35 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:showcaseview/showcaseview.dart';
 
-import '../../core/api/api_client.dart';
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/coach_card.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../member/member_session.dart';
-import 'package:go_router/go_router.dart';
+import '../reports/informes_en_curso.dart';
+import 'metricas_pendientes.dart';
+
+/// Rangos rápidos de las métricas. El elegido se recuerda; las fechas a mano
+/// valen solo mientras la app esté abierta.
+enum RangoPanel { mes, anterior, trimestre, anio, fechas }
+
+const _etiquetasRango = {
+  RangoPanel.mes: 'Este mes',
+  RangoPanel.anterior: 'Mes anterior',
+  RangoPanel.trimestre: '3 meses',
+  RangoPanel.anio: 'Este año',
+};
+
+const _kRango = 'aienc_panel_rango';
+const _kOcultar = 'aienc_panel_ocultar_cifras';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
@@ -36,14 +55,40 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
+  late final InformesEnCurso _s = InformesEnCurso.I;
+
+  /// Métricas como las devolvió el servidor (o la memoria del teléfono).
   MetricsTimeline? _metrics;
+
+  /// Rango e iglesia a los que corresponden [_metrics].
+  String? _claveMostrada;
+
+  /// Marca de [InformesEnCurso] con la que se pidieron [_metrics]: lo creado
+  /// o eliminado después se suma al pintar.
+  int _marcaDatos = -1;
+
   bool _loading = true;
+
+  /// Se cambió el rango y lo nuevo no estaba en el teléfono: las cifras
+  /// anteriores se atenúan mientras llega.
+  bool _cambiandoRango = false;
+  bool _sinRed = false;
   String? _error;
+  int _cargaVigente = 0;
+
+  /// Iglesia con la que se pidieron las métricas (cambia si se cambia la
+  /// iglesia activa).
+  String? _iglesia;
+
+  RangoPanel _rango = RangoPanel.mes;
+
+  /// Oculta los montos (por ejemplo, al mostrar el teléfono en una reunión).
+  bool _ocultarCifras = false;
 
   // Por defecto, el mes en curso: del día 1 a hoy. Para comparar meses se
-  // amplía con el calendario de arriba.
-  DateTime _from = DateTime(DateTime.now().year, DateTime.now().month, 1);
-  DateTime _to = DateTime.now();
+  // amplía con los atajos o con el calendario de arriba.
+  late DateTime _from;
+  late DateTime _to;
 
   /// "1 – 11 nov 2026", "20 oct – 11 nov 2026" o con los dos años.
   String get _rangoTexto {
@@ -60,46 +105,211 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _ponerRango(RangoPanel.mes);
+    _iglesia = Locator.authState.activeChurchId;
+    _s.addListener(_alMoverInformes);
     Locator.reports.cambios.addListener(_alCambiar);
+    Locator.authState.addListener(_alCambiarSesion);
+    _iniciar();
   }
 
   @override
   void dispose() {
+    _s.removeListener(_alMoverInformes);
     Locator.reports.cambios.removeListener(_alCambiar);
+    Locator.authState.removeListener(_alCambiarSesion);
     super.dispose();
+  }
+
+  /// Recupera el rango y la preferencia de cifras de la última vez y carga.
+  Future<void> _iniciar() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final r = RangoPanel.values
+          .where((e) => e.name == p.getString(_kRango))
+          .firstOrNull;
+      if (r != null && r != RangoPanel.fechas) _ponerRango(r);
+      _ocultarCifras = p.getBool(_kOcultar) ?? false;
+    } catch (_) {
+      // Sin preferencias: el mes en curso, con las cifras a la vista.
+    }
+    if (mounted) _load();
+  }
+
+  void _ponerRango(RangoPanel r) {
+    final hoy = DateTime.now();
+    final dia = DateTime(hoy.year, hoy.month, hoy.day);
+    _rango = r;
+    switch (r) {
+      case RangoPanel.mes:
+        _from = DateTime(hoy.year, hoy.month, 1);
+        _to = dia;
+      case RangoPanel.anterior:
+        _from = DateTime(hoy.year, hoy.month - 1, 1);
+        _to = DateTime(hoy.year, hoy.month, 0);
+      case RangoPanel.trimestre:
+        _from = DateTime(hoy.year, hoy.month - 2, 1);
+        _to = dia;
+      case RangoPanel.anio:
+        _from = DateTime(hoy.year, 1, 1);
+        _to = dia;
+      case RangoPanel.fechas:
+        break;
+    }
+  }
+
+  Future<void> _guardarPreferencias() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      if (_rango != RangoPanel.fechas) await p.setString(_kRango, _rango.name);
+      await p.setBool(_kOcultar, _ocultarCifras);
+    } catch (_) {
+      // Si no se guarda, vale mientras la app esté abierta.
+    }
+  }
+
+  void _elegirRango(RangoPanel r) {
+    if (r == _rango) return;
+    Ajustes.I.tocar();
+    setState(() => _ponerRango(r));
+    _guardarPreferencias();
+    _load();
+  }
+
+  void _alternarCifras() {
+    Ajustes.I.tocar();
+    setState(() => _ocultarCifras = !_ocultarCifras);
+    _guardarPreferencias();
+  }
+
+  void _alMoverInformes() {
+    if (mounted) setState(() {});
   }
 
   void _alCambiar() {
     if (mounted) _load();
   }
 
+  /// Si cambia la iglesia activa, las métricas son otras.
+  void _alCambiarSesion() {
+    final iglesia = Locator.authState.activeChurchId;
+    if (!mounted || iglesia == _iglesia) return;
+    _iglesia = iglesia;
+    _load();
+  }
+
+  static String _dia(DateTime d) => d.toIso8601String().substring(0, 10);
+
   Future<void> _load() async {
+    final mia = ++_cargaVigente;
+    final iglesia = Locator.authState.activeChurchId;
+    _iglesia = iglesia;
+    final clave = 'panel|${iglesia ?? '*'}|${_dia(_from)}|${_dia(_to)}';
+    final marca = _s.marca;
+    final habiaDatos = _metrics != null;
     setState(() {
       _loading = true;
       _error = null;
+      _cambiandoRango = habiaDatos && _claveMostrada != clave;
     });
     try {
-      final m = await Locator.reports.metrics(
-        churchId: Locator.authState.activeChurchId,
+      final pedido = Locator.reports.metrics(
+        churchId: iglesia,
         fromDate: _from,
         toDate: _to,
+        enCache: (m) {
+          // Un refresco no pisa lo que se ve con algo más viejo.
+          if (!mounted || mia != _cargaVigente || _claveMostrada == clave) {
+            return;
+          }
+          setState(() {
+            _metrics = m;
+            _claveMostrada = clave;
+            _marcaDatos = _s.marcaDeCarga(clave);
+            _cambiandoRango = false;
+          });
+        },
       );
-      setState(() => _metrics = m);
+      final m = habiaDatos
+          ? await Sincronia.I.seguir(pedido, silencioso: true)
+          : await pedido;
+      if (!mounted || mia != _cargaVigente) return;
+      _s.anotarCarga(clave, marca);
+      setState(() {
+        _metrics = m;
+        _claveMostrada = clave;
+        _marcaDatos = marca;
+        _sinRed = false;
+      });
     } catch (e) {
-      setState(() => _error = userMessageFor(e));
+      if (!mounted || mia != _cargaVigente) return;
+      final hayDeEste = _claveMostrada == clave;
+      setState(() {
+        if (hayDeEste) {
+          _sinRed = Sincronia.esDeRed(e);
+        } else {
+          // Las cifras que se veían son de otro rango: no sirven.
+          _metrics = null;
+          _claveMostrada = null;
+          _error = Sincronia.motivoDe(e);
+        }
+      });
+      if (hayDeEste && !Sincronia.esDeRed(e)) {
+        Sincronia.I.avisarFallo(
+          'No se pudieron actualizar las métricas',
+          e,
+          accion: 'Reintentar',
+          alAccion: _load,
+        );
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && mia == _cargaVigente) {
+        setState(() {
+          _loading = false;
+          _cambiandoRango = false;
+        });
+      }
     }
   }
 
   /// Sin datos (cargando o con error) las cifras van como "—": un $0 se
   /// confundía con un período sin ofrendas.
-  String _cifra(String Function() valor) => _metrics == null ? '—' : valor();
+  String _cifra(MetricsTimeline? m, String Function() valor) =>
+      m == null ? '—' : valor();
+
+  String _dinero(MetricsTimeline? m, double v) =>
+      _cifra(m, () => _ocultarCifras ? r'$ •••••' : _formatCop(v));
 
   @override
   Widget build(BuildContext context) {
-    final m = _metrics;
+    final base = _metrics;
+    final movimientos = base == null
+        ? const <MovimientoInforme>[]
+        : _s.movimientos(_marcaDatos);
+    // Lo creado o eliminado aquí se ve en las cifras sin esperar al servidor.
+    final m = base == null
+        ? null
+        : ajustarMetricas(
+            base,
+            movimientos,
+            iglesiaId: _iglesia,
+            desde: _from,
+            hasta: _to,
+          );
+    final porConfirmar = base == null
+        ? 0
+        : _s.creaciones
+              .where(
+                (c) =>
+                    c.creando &&
+                    entraEnMetricas(
+                      c.vista,
+                      iglesiaId: _iglesia,
+                      desde: _from,
+                      hasta: _to,
+                    ),
+              )
+              .length;
     final offerings = m == null
         ? 0.0
         : m.offerings.fold<double>(0, (a, p) => a + p.total);
@@ -110,6 +320,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? 0
         : m.attendance.fold<int>(0, (a, p) => a + p.total.toInt());
     final net = offerings - expenses;
+    final mensual = m == null ? const <_MonthlyRow>[] : _monthlyData(m);
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -117,101 +328,180 @@ class _DashboardScreenState extends State<DashboardScreen> {
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
         children: [
           _buildHeader(context),
+          const SizedBox(height: 8),
+          _atajos(),
+          if (_sinRed && m != null) const AvisoSinConexion(),
           if (_error != null) ...[
             const SizedBox(height: 8),
             GemErrorBanner(message: _error!),
           ],
           const SizedBox(height: 12),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 1.6,
-            children: [
-              KpiTile(
-                label: 'Ofrendas',
-                value: _cifra(() => _formatCop(offerings)),
-                subtitle: 'Total del período',
-                borderGradient: GemPalette.sapphireEmeraldGradient,
-                icon: Icons.savings_outlined,
-              ),
-              KpiTile(
-                label: 'Egresos',
-                value: _cifra(() => _formatCop(expenses)),
-                subtitle: 'Gastos reportados',
-                borderGradient: LinearGradient(
-                  colors: [GemPalette.ruby, GemPalette.topaz],
-                ),
-                icon: Icons.payments_outlined,
-              ),
-              KpiTile(
-                label: 'Balance',
-                value: _cifra(() => _formatCop(net)),
-                subtitle: 'Ofrendas − egresos',
-                borderGradient: LinearGradient(
-                  colors: [GemPalette.topaz, GemPalette.emerald],
-                ),
-                icon: Icons.account_balance_wallet_outlined,
-              ),
-              KpiTile(
-                label: 'Asistencia',
-                value: _cifra(
-                  () => NumberFormat.decimalPattern('es').format(attendance),
-                ),
-                subtitle: 'Suma del período',
-                borderGradient: LinearGradient(
-                  colors: [GemPalette.sapphire, GemPalette.amethyst],
-                ),
-                icon: Icons.group_outlined,
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          GemCard(
+          AnimatedOpacity(
+            opacity: _cambiandoRango ? 0.5 : 1,
+            duration: duracionSuave(context, 160),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Ofrendas vs Egresos por mes',
-                  style: Theme.of(context).textTheme.titleMedium,
+                GridView.count(
+                  crossAxisCount: 2,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  mainAxisSpacing: 12,
+                  crossAxisSpacing: 12,
+                  childAspectRatio: 1.6,
+                  children: [
+                    KpiTile(
+                      label: 'Ofrendas',
+                      value: _dinero(m, offerings),
+                      subtitle: 'Total del período',
+                      borderGradient: GemPalette.sapphireEmeraldGradient,
+                      icon: Icons.savings_outlined,
+                    ),
+                    KpiTile(
+                      label: 'Egresos',
+                      value: _dinero(m, expenses),
+                      subtitle: 'Gastos reportados',
+                      borderGradient: LinearGradient(
+                        colors: [GemPalette.ruby, GemPalette.topaz],
+                      ),
+                      icon: Icons.payments_outlined,
+                    ),
+                    KpiTile(
+                      label: 'Balance',
+                      value: _dinero(m, net),
+                      subtitle: 'Ofrendas − egresos',
+                      borderGradient: LinearGradient(
+                        colors: [GemPalette.topaz, GemPalette.emerald],
+                      ),
+                      icon: Icons.account_balance_wallet_outlined,
+                    ),
+                    KpiTile(
+                      label: 'Asistencia',
+                      value: _cifra(
+                        m,
+                        () => NumberFormat.decimalPattern(
+                          'es',
+                        ).format(attendance),
+                      ),
+                      subtitle: 'Suma del período',
+                      borderGradient: LinearGradient(
+                        colors: [GemPalette.sapphire, GemPalette.amethyst],
+                      ),
+                      icon: Icons.group_outlined,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  height: 220,
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : m == null || _monthlyData(m).isEmpty
-                      ? _emptyChart()
-                      : _buildBarChart(_monthlyData(m)),
+                if (porConfirmar > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 15,
+                        color: GemPalette.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          porConfirmar == 1
+                              ? 'Incluye un informe que se está guardando.'
+                              : 'Incluye $porConfirmar informes que se están guardando.',
+                          style: TextStyle(
+                            color: GemPalette.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 20),
+                GemCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Ofrendas vs Egresos por mes',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 220,
+                        child: m == null
+                            ? _sinGrafico()
+                            : mensual.isEmpty
+                            ? _emptyChart()
+                            : _buildBarChart(mensual),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          GemCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Asistencia mensual',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  height: 200,
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : m == null || _monthlyData(m).isEmpty
-                      ? _emptyChart()
-                      : _buildLineChart(_monthlyData(m)),
+                const SizedBox(height: 16),
+                GemCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Asistencia mensual',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 200,
+                        child: m == null
+                            ? _sinGrafico()
+                            : mensual.isEmpty
+                            ? _emptyChart()
+                            : _buildLineChart(mensual),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  /// Gráfico todavía sin datos: silueta mientras llegan; vacío si fallaron.
+  Widget _sinGrafico() => _loading
+      ? const Esqueleto(filas: 3, conAvatar: false, alto: 60)
+      : _emptyChart();
+
+  /// Atajos de rango y el botón para ocultar los montos.
+  Widget _atajos() {
+    return Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final e in _etiquetasRango.entries)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(e.value),
+                      selected: _rango == e.key,
+                      onSelected: (_) => _elegirRango(e.key),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: _ocultarCifras ? 'Mostrar los montos' : 'Ocultar los montos',
+          icon: Icon(
+            _ocultarCifras
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+          ),
+          onPressed: _alternarCifras,
+        ),
+      ],
     );
   }
 
@@ -254,8 +544,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     'Tu sesión de administración queda guardada para volver.',
                   ),
                   actions: [
-                    TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-                    FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Cambiar')),
+                    TextButton(
+                      onPressed: () => Navigator.pop(c, false),
+                      child: const Text('Cancelar'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(c, true),
+                      child: const Text('Cambiar'),
+                    ),
                   ],
                 ),
               );
@@ -323,10 +619,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
         borderData: FlBorderData(show: false),
         maxY: maxV * 1.15,
+        // Con los montos ocultos, las barras siguen comparando meses pero sin
+        // cifras ni globos al tocarlas.
+        barTouchData: BarTouchData(enabled: !_ocultarCifras),
         titlesData: FlTitlesData(
           leftTitles: AxisTitles(
             sideTitles: SideTitles(
-              showTitles: true,
+              showTitles: !_ocultarCifras,
               reservedSize: 44,
               getTitlesWidget: (v, _) => Text(
                 _shortCop(v),
@@ -463,8 +762,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         child: child!,
       ),
     );
-    if (res != null) {
+    if (res != null && mounted) {
       setState(() {
+        _rango = RangoPanel.fechas;
         _from = res.start;
         _to = res.end;
       });

@@ -6,10 +6,14 @@ import 'package:intl/intl.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/cache_local.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
 import 'approval_sheet.dart';
+import 'servidor_admin.dart';
 
 /// Sesiones y dispositivos de la cuenta, como en WhatsApp: los ingresos que
 /// esperan aprobación, este teléfono y las demás sesiones (navegadores u otros
@@ -21,23 +25,50 @@ class LinkedDevicesScreen extends StatefulWidget {
   State<LinkedDevicesScreen> createState() => _LinkedDevicesScreenState();
 }
 
+/// Lo que se ve de una sesión o solicitud mientras el servidor responde.
+class _EnCurso {
+  const _EnCurso(this.etiqueta) : nombre = null;
+  const _EnCurso.nombre(String this.nombre) : etiqueta = null;
+
+  /// "Cerrando sesión…", "Aprobando…": acciones de seguridad que esperan al
+  /// servidor antes de darse por hechas.
+  final String? etiqueta;
+
+  /// Nombre nuevo que ya se ve mientras el servidor lo guarda.
+  final String? nombre;
+}
+
 class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
+  /// Memoria propia de esta pantalla: guarda las sesiones pero nunca los
+  /// ingresos por aprobar, cuyos números son un desafío de un solo uso.
+  static const _clave = 'pantalla:sesiones:dispositivos';
+
   LinkedOverview? _data;
   List<PanelAccessRequest> _otras = const [];
-  bool _loading = true;
   String? _error;
+  bool _sinRed = false;
 
   bool get _esPrincipal => Locator.authState.isRootDevice;
 
   /// La lista se actualiza sola mientras está abierta: estados de las
   /// sesiones y solicitudes nuevas.
   Timer? _refresco;
+  bool _cargando = false;
+
+  /// Sube con cada cambio confirmado: una lectura que empezó antes no pisa lo
+  /// que el servidor acaba de confirmar.
+  int _version = 0;
+
+  final Map<String, _EnCurso> _enCurso = {};
 
   @override
   void initState() {
     super.initState();
     _load();
-    _refresco = Timer.periodic(const Duration(seconds: 5), (_) => _load());
+    _refresco = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _load(sondeo: true),
+    );
   }
 
   @override
@@ -46,113 +77,148 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  /// Sesiones desde el servidor; quedan en la memoria del teléfono sin los
+  /// ingresos por aprobar.
+  Future<LinkedOverview> _traerResumen() async {
+    final data = await ApiClient.I.getJson<Map<String, dynamic>>(
+      '/admin/me/devices',
+    );
+    CacheLocal.admin.guardar(_clave, {...data, 'pending': const []});
+    return LinkedOverview.fromJson(data);
+  }
+
+  Future<List<PanelAccessRequest>> _traerOtras({required bool primera}) async {
+    if (!_esPrincipal) return const [];
+    final miId = Locator.authState.account?.id;
+    List<PanelAccessRequest> deOtros(List<PanelAccessRequest> l) =>
+        l.where((r) => r.accountId != miId).toList();
+    final l = await Locator.linkedDevices.panelRequests(
+      // Solo al abrir: el sondeo cada cinco segundos no enciende la esquina.
+      enCache: primera
+          ? (guardadas) {
+              if (!mounted || _otras.isNotEmpty) return;
+              setState(() => _otras = deOtros(guardadas));
+            }
+          : null,
+    );
+    return deOtros(l);
+  }
+
+  /// Al abrir: lo último guardado al instante y lo nuevo por detrás, con la
+  /// esquina girando. En el sondeo, en silencio.
+  Future<void> _load({bool sondeo = false}) async {
+    if (_cargando) return;
+    _cargando = true;
+    final version = _version;
     try {
-      final data = await Locator.linkedDevices.overview();
-      var otras = const <PanelAccessRequest>[];
-      if (_esPrincipal) {
-        final miId = Locator.authState.account?.id;
-        otras = (await Locator.linkedDevices.panelRequests())
-            .where((r) => r.accountId != miId)
-            .toList();
+      var mostrado = false;
+      if (_data == null) {
+        final g = await CacheLocal.admin.leer(_clave);
+        if (g is Map && mounted && _data == null) {
+          setState(() => _data = LinkedOverview.fromJson(g.cast<String, dynamic>()));
+          mostrado = true;
+        }
       }
-      if (!mounted) return;
+      // Las dos lecturas van a la vez (antes, una detrás de la otra).
+      final pedido = Future.wait<Object>([
+        _traerResumen(),
+        _traerOtras(primera: !sondeo),
+      ]);
+      final r = mostrado && !sondeo
+          ? await Sincronia.I.seguir(pedido, silencioso: true)
+          : await pedido;
+      if (!mounted || version != _version) return;
       setState(() {
-        _data = data;
-        _otras = otras;
+        _data = r[0] as LinkedOverview;
+        _otras = r[1] as List<PanelAccessRequest>;
         _error = null;
-        _loading = false;
+        _sinRed = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _error = userMessageFor(e);
-        _loading = false;
-      });
+      if (_data == null) {
+        setState(() => _error = userMessageFor(e));
+      } else {
+        // Con algo en pantalla, la lista se queda. El sondeo no llena la
+        // pantalla de avisos: solo marca que no hay conexión.
+        final red = refrescoFallido(e, avisar: !sondeo);
+        if (red != _sinRed) setState(() => _sinRed = red);
+      }
+    } finally {
+      _cargando = false;
     }
   }
 
-  Future<void> _accion(
-    Future<LinkedOverview> Function() fn,
-    String exito,
-  ) async {
-    try {
-      final data = await fn();
-      if (!mounted) return;
-      setState(() => _data = data);
-      _aviso(exito);
-    } on ApiException catch (e) {
-      final raw = e.raw;
-      _aviso(
-        raw is Map && raw['message'] is String
-            ? raw['message'] as String
-            : e.message,
-      );
-    } catch (e) {
-      _aviso(userMessageFor(e));
-    }
-  }
-
-  void _aviso(String texto) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
+  /// Algo se confirmó: se pone lo que dijo el servidor y se descarta
+  /// cualquier lectura que venía en camino con datos anteriores.
+  void _confirmado(LinkedOverview? o) {
+    _version++;
+    if (o != null) _data = o;
   }
 
   Future<void> _renombrar(LinkedDevice d) async {
-    final ctrl = TextEditingController(text: d.customName ?? d.deviceName);
+    if (_enCurso.containsKey(d.id)) return;
     final nombre = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nombre de la sesión'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLength: 60,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            hintText: 'Ej. Computador de la oficina',
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text),
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+      builder: (_) => _DialogoNombre(inicial: d.customName ?? d.deviceName),
     );
-    if (nombre == null) return;
-    await _accion(
-      () => Locator.linkedDevices.rename(d.id, nombre),
-      'Nombre guardado.',
+    final limpio = nombre?.trim() ?? '';
+    if (limpio.isEmpty || limpio == d.name || !mounted) return;
+    // Cambiar el nombre es seguro: se ve enseguida y se deshace si falla.
+    await optimista<LinkedOverview>(
+      aplicar: () {
+        if (mounted) setState(() => _enCurso[d.id] = _EnCurso.nombre(limpio));
+      },
+      tarea: () => conMotivo(() => Locator.linkedDevices.rename(d.id, limpio)),
+      confirmar: (o) {
+        if (!mounted) return;
+        setState(() {
+          _enCurso.remove(d.id);
+          _confirmado(o);
+        });
+        _load(sondeo: true);
+      },
+      revertir: (_) {
+        if (mounted) setState(() => _enCurso.remove(d.id));
+      },
+      queFallo: 'No se pudo cambiar el nombre',
     );
   }
 
-  Future<bool> _confirmar(String titulo, String texto, String boton) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(titulo),
-        content: Text(texto),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: GemPalette.danger),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(boton),
-          ),
-        ],
+  /// Pausar, reactivar, cerrar o quitar una sesión es seguridad: la tarjeta
+  /// dice qué está pasando y no cambia de estado hasta que el servidor lo
+  /// confirma. Nunca se repite sola.
+  Future<void> _esperar(
+    LinkedDevice d, {
+    required String etiqueta,
+    required Future<LinkedOverview> Function() tarea,
+    required String queFallo,
+    required String listo,
+  }) async {
+    if (_enCurso.containsKey(d.id)) return;
+    if (mounted) setState(() => _enCurso[d.id] = _EnCurso(etiqueta));
+    LinkedOverview? o;
+    final ok = await esperarServidor(
+      tarea: () async => o = await tarea(),
+      queFallo: queFallo,
+      reintentar: () => _esperar(
+        d,
+        etiqueta: etiqueta,
+        tarea: tarea,
+        queFallo: queFallo,
+        listo: listo,
       ),
     );
-    return ok == true;
+    if (mounted) {
+      setState(() {
+        _enCurso.remove(d.id);
+        if (ok) _confirmado(o);
+      });
+    }
+    if (ok) {
+      avisarListo(listo);
+      if (mounted) _load(sondeo: true);
+    }
   }
 
   Future<void> _menu(LinkedDevice d, String opcion) async {
@@ -160,37 +226,51 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
       case 'renombrar':
         await _renombrar(d);
       case 'pausar':
-        await _accion(
-          () => Locator.linkedDevices.pause(d.id),
-          'Sesión pausada. Nadie puede usarla hasta que la reactives.',
+        await _esperar(
+          d,
+          etiqueta: 'Pausando…',
+          tarea: () => Locator.linkedDevices.pause(d.id),
+          queFallo: 'No se pudo pausar la sesión',
+          listo: 'Sesión pausada. Nadie puede usarla hasta que la reactives.',
         );
       case 'reactivar':
-        await _accion(
-          () => Locator.linkedDevices.resume(d.id),
-          'Sesión reactivada.',
+        await _esperar(
+          d,
+          etiqueta: 'Reactivando…',
+          tarea: () => Locator.linkedDevices.resume(d.id),
+          queFallo: 'No se pudo reactivar la sesión',
+          listo: 'Sesión reactivada.',
         );
       case 'cerrar':
-        if (await _confirmar(
-          '¿Cerrar esta sesión?',
-          'En "${d.name}" se cerrará la sesión. Para volver a entrar tendrá '
+        if (await confirmarAccion(
+          context,
+          titulo: '¿Cerrar esta sesión?',
+          texto: 'En "${d.name}" se cerrará la sesión. Para volver a entrar tendrá '
               'que aprobarse otra vez desde esta app.',
-          'Cerrar sesión',
+          boton: 'Cerrar sesión',
         )) {
-          await _accion(
-            () => Locator.linkedDevices.signOut(d.id),
-            'Sesión cerrada.',
+          await _esperar(
+            d,
+            etiqueta: 'Cerrando sesión…',
+            tarea: () => Locator.linkedDevices.signOut(d.id),
+            queFallo: 'No se pudo cerrar la sesión',
+            listo: 'Sesión cerrada.',
           );
         }
       case 'quitar':
-        if (await _confirmar(
-          '¿Quitar de la lista?',
-          'Se quita "${d.name}" de tus dispositivos. Si tenía la sesión '
+        if (await confirmarAccion(
+          context,
+          titulo: '¿Quitar de la lista?',
+          texto: 'Se quita "${d.name}" de tus dispositivos. Si tenía la sesión '
               'abierta, se cierra.',
-          'Quitar',
+          boton: 'Quitar',
         )) {
-          await _accion(
-            () => Locator.linkedDevices.remove(d.id),
-            'Quitado de la lista.',
+          await _esperar(
+            d,
+            etiqueta: 'Quitando…',
+            tarea: () => Locator.linkedDevices.remove(d.id),
+            queFallo: 'No se pudo quitar de la lista',
+            listo: 'Quitado de la lista.',
           );
         }
     }
@@ -198,20 +278,28 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
 
   Future<void> _abrirSolicitud(LinkedRequest r) async {
     final res = await showApprovalSheet(context, r);
+    if (!mounted) return;
     if (res == ApprovalOutcome.approved) {
-      _aviso('Listo: ese equipo ya entró al panel.');
+      avisarListo('Listo: ese equipo ya entró al panel.');
     } else if (res == ApprovalOutcome.rejected) {
-      _aviso('Ingreso rechazado.');
+      avisarListo('Ingreso rechazado.');
     }
-    await _load();
+    if (res != ApprovalOutcome.dismissed) _version++;
+    await _load(sondeo: true);
   }
 
+  /// Aprobar o rechazar el acceso de otra cuenta espera al servidor: la
+  /// solicitud pudo vencer o resolverse en otro lado, y nunca se dice
+  /// "aprobado" sin que lo esté. Mientras tanto la tarjeta dice qué pasa y sus
+  /// botones no se pueden volver a tocar.
   Future<void> _resolverOtra(PanelAccessRequest r, bool aprobar) async {
+    if (_enCurso.containsKey(r.id)) return;
     if (!aprobar &&
-        !await _confirmar(
-          '¿Rechazar este acceso?',
-          '"${r.deviceName}" de ${r.accountName} no podrá entrar.',
-          'Rechazar',
+        !await confirmarAccion(
+          context,
+          titulo: '¿Rechazar este acceso?',
+          texto: '"${r.deviceName}" de ${r.accountName} no podrá entrar.',
+          boton: 'Rechazar',
         )) {
       return;
     }
@@ -223,17 +311,38 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
         )) {
       return;
     }
-    try {
-      if (aprobar) {
-        await Locator.linkedDevices.panelApprove(r.id);
-      } else {
-        await Locator.linkedDevices.panelReject(r.id);
+    if (!mounted) return;
+    setState(
+      () => _enCurso[r.id] = _EnCurso(aprobar ? 'Aprobando…' : 'Rechazando…'),
+    );
+    final ok = await esperarServidor(
+      tarea: () => aprobar
+          ? Locator.linkedDevices.panelApprove(r.id)
+          : Locator.linkedDevices.panelReject(r.id),
+      queFallo: aprobar
+          ? 'No se pudo aprobar el acceso'
+          : 'No se pudo rechazar el acceso',
+      // Volver a intentarlo solo tiene sentido si no hubo respuesta; si el
+      // servidor dijo que ya no está pendiente, el refresco lo muestra.
+      reintentar: () {
+        if (mounted) _resolverOtra(r, aprobar);
+      },
+      reintentarSoloSinRed: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _enCurso.remove(r.id);
+      if (ok) {
+        _version++;
+        _otras = _otras.where((x) => x.id != r.id).toList();
       }
-      _aviso(aprobar ? 'Acceso aprobado.' : 'Acceso rechazado.');
-    } catch (e) {
-      _aviso(userMessageFor(e));
+    });
+    if (ok) {
+      avisarListo(aprobar ? 'Acceso aprobado.' : 'Acceso rechazado.');
+      // La memoria del teléfono también la olvida.
+      Locator.linkedDevices.panelRequests(enCache: (_) {}).ignore();
     }
-    await _load();
+    await _load(sondeo: true);
   }
 
   @override
@@ -241,19 +350,16 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     final data = _data;
     return Scaffold(
       appBar: GemAppBar(title: const Text('Sesiones y dispositivos')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : data == null
-          ? GemListMessage(
-              message: _error ?? 'No se pudieron cargar las sesiones.',
-              isError: true,
-              onRetry: _load,
-            )
+      body: data == null
+          ? (_error != null
+                ? GemListMessage(message: _error!, isError: true, onRetry: _load)
+                : const Esqueleto(filas: 5))
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                 children: [
+                  if (_sinRed) const AvisoSinConexion(),
                   Text(
                     'Cuando entres al panel web desde un equipo nuevo, '
                     'la aprobación llega aquí. Al cerrar sesión en la web, '
@@ -264,6 +370,7 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
                     _Titulo('Esperan tu aprobación'),
                     for (final r in data.pending)
                       _TarjetaSolicitud(
+                        key: ValueKey('solicitud-${r.id}'),
                         titulo: r.deviceName,
                         detalle: _detalle(r.browser, r.platform, r.ip),
                         cuando: r.requestedAt,
@@ -273,10 +380,15 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
                   if (_otras.isNotEmpty) ...[
                     _Titulo('Accesos de otras cuentas'),
                     for (final r in _otras)
-                      _TarjetaOtra(
-                        request: r,
-                        onAprobar: () => _resolverOtra(r, true),
-                        onRechazar: () => _resolverOtra(r, false),
+                      MarcaPendiente(
+                        key: ValueKey('otra-${r.id}'),
+                        pendiente: _enCurso.containsKey(r.id),
+                        child: _TarjetaOtra(
+                          request: r,
+                          enCurso: _enCurso[r.id]?.etiqueta,
+                          onAprobar: () => _resolverOtra(r, true),
+                          onRechazar: () => _resolverOtra(r, false),
+                        ),
                       ),
                   ],
                   _Titulo('Este teléfono'),
@@ -293,13 +405,71 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
                       ),
                     ),
                   for (final d in data.devices.where((d) => !d.current))
-                    _TarjetaDispositivo(
-                      device: d,
-                      onMenu: (op) => _menu(d, op),
+                    MarcaPendiente(
+                      key: ValueKey('sesion-${d.id}'),
+                      pendiente: _enCurso.containsKey(d.id),
+                      child: _TarjetaDispositivo(
+                        device: d,
+                        nombre: _enCurso[d.id]?.nombre,
+                        enCurso: _enCurso[d.id]?.etiqueta,
+                        // Con algo en curso, el menú espera: un segundo toque
+                        // no manda la misma orden dos veces.
+                        onMenu: _enCurso.containsKey(d.id)
+                            ? null
+                            : (op) => _menu(d, op),
+                      ),
                     ),
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// Diálogo para el nombre de una sesión. Es dueño de su campo de texto, así
+/// el controlador se libera cuando el diálogo termina de cerrarse (antes
+/// quedaba sin liberar).
+class _DialogoNombre extends StatefulWidget {
+  const _DialogoNombre({required this.inicial});
+  final String inicial;
+
+  @override
+  State<_DialogoNombre> createState() => _DialogoNombreState();
+}
+
+class _DialogoNombreState extends State<_DialogoNombre> {
+  late final _ctrl = TextEditingController(text: widget.inicial);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Nombre de la sesión'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 60,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          hintText: 'Ej. Computador de la oficina',
+        ),
+        onSubmitted: (v) => Navigator.pop(context, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _ctrl.text),
+          child: const Text('Guardar'),
+        ),
+      ],
     );
   }
 }
@@ -353,9 +523,20 @@ class _Titulo extends StatelessWidget {
 };
 
 class _TarjetaDispositivo extends StatelessWidget {
-  const _TarjetaDispositivo({required this.device, required this.onMenu});
+  const _TarjetaDispositivo({
+    required this.device,
+    required this.onMenu,
+    this.nombre,
+    this.enCurso,
+  });
   final LinkedDevice device;
   final ValueChanged<String>? onMenu;
+
+  /// Nombre nuevo mientras el servidor lo guarda.
+  final String? nombre;
+
+  /// Acción de seguridad en curso ("Cerrando sesión…").
+  final String? enCurso;
 
   @override
   Widget build(BuildContext context) {
@@ -388,7 +569,7 @@ class _TarjetaDispositivo extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    d.name,
+                    nombre ?? d.name,
                     style: Theme.of(context).textTheme.titleMedium,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -404,38 +585,44 @@ class _TarjetaDispositivo extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      GemBadge(label: etiqueta, color: color),
-                      if (d.principal)
-                        GemBadge(
-                          label: 'Principal',
-                          color: GemPalette.amethyst,
-                        ),
-                      if (d.ephemeral)
-                        GemBadge(
-                          label: 'Ventana privada',
-                          color: GemPalette.textMuted,
-                        ),
-                      if (cuando.isNotEmpty)
-                        Text(
-                          cuando,
-                          style: TextStyle(
-                            color: GemPalette.textMuted,
-                            fontSize: 12,
+                  if (enCurso != null)
+                    EtiquetaEnCurso(enCurso!)
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        GemBadge(label: etiqueta, color: color),
+                        if (d.principal)
+                          GemBadge(
+                            label: 'Principal',
+                            color: GemPalette.amethyst,
                           ),
-                        ),
-                    ],
-                  ),
+                        if (d.ephemeral)
+                          GemBadge(
+                            label: 'Ventana privada',
+                            color: GemPalette.textMuted,
+                          ),
+                        if (cuando.isNotEmpty)
+                          Text(
+                            cuando,
+                            style: TextStyle(
+                              color: GemPalette.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
                 ],
               ),
             ),
-            if (onMenu != null)
+            if (d.current)
+              const SizedBox(width: 12)
+            else
               PopupMenuButton<String>(
                 tooltip: 'Opciones',
+                enabled: onMenu != null,
                 onSelected: onMenu,
                 itemBuilder: (_) => [
                   const PopupMenuItem(
@@ -459,9 +646,7 @@ class _TarjetaDispositivo extends StatelessWidget {
                     child: Text('Quitar de la lista'),
                   ),
                 ],
-              )
-            else
-              const SizedBox(width: 12),
+              ),
           ],
         ),
       ),
@@ -471,6 +656,7 @@ class _TarjetaDispositivo extends StatelessWidget {
 
 class _TarjetaSolicitud extends StatelessWidget {
   const _TarjetaSolicitud({
+    super.key,
     required this.titulo,
     required this.detalle,
     required this.cuando,
@@ -529,14 +715,19 @@ class _TarjetaOtra extends StatelessWidget {
     required this.request,
     required this.onAprobar,
     required this.onRechazar,
+    this.enCurso,
   });
   final PanelAccessRequest request;
   final VoidCallback onAprobar;
   final VoidCallback onRechazar;
 
+  /// "Aprobando…" o "Rechazando…" mientras el servidor responde.
+  final String? enCurso;
+
   @override
   Widget build(BuildContext context) {
     final r = request;
+    final ocupada = enCurso != null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: GemCard(
@@ -557,31 +748,40 @@ class _TarjetaOtra extends StatelessWidget {
               style: TextStyle(color: GemPalette.textMuted, fontSize: 12.5),
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: GemPalette.danger,
-                    ),
-                    onPressed: onRechazar,
-                    child: const Text('Rechazar'),
-                  ),
+            if (ocupada)
+              SizedBox(
+                height: 48,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: EtiquetaEnCurso(enCurso!),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: GemPalette.emerald,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(0, 48),
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: GemPalette.danger,
+                      ),
+                      onPressed: onRechazar,
+                      child: const Text('Rechazar'),
                     ),
-                    onPressed: onAprobar,
-                    child: const Text('Aprobar'),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: GemPalette.emerald,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: onAprobar,
+                      child: const Text('Aprobar'),
+                    ),
+                  ),
+                ],
+              ),
           ],
         ),
       ),

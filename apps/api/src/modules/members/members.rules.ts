@@ -19,6 +19,12 @@ export interface MemberPrivacy {
   birthday: boolean;
   /** Confirmaciones de lectura en el chat (si las apago, no veo las de otros). */
   readReceipts: boolean;
+  /** Quién puede abrirme un chat directo NUEVO (los que ya existen siguen). */
+  messages: Audience;
+  /** Quién puede meterme en un grupo o canal. */
+  groupAdd: Audience;
+  /** Aparecer en el directorio y en los cumpleaños (mi perfil sigue abriendo). */
+  directory: boolean;
 }
 
 export const DEFAULT_PRIVACY: MemberPrivacy = {
@@ -26,28 +32,40 @@ export const DEFAULT_PRIVACY: MemberPrivacy = {
   email: "NOBODY",
   birthday: true,
   readReceipts: true,
+  messages: "EVERYONE",
+  groupAdd: "EVERYONE",
+  directory: true,
 };
 
 const AUDIENCES: Audience[] = ["NOBODY", "CHURCH", "EVERYONE"];
 
+function audienciaO(valor: unknown, defecto: Audience): Audience {
+  return AUDIENCES.includes(valor as Audience) ? (valor as Audience) : defecto;
+}
+
+function booleanoO(valor: unknown, defecto: boolean): boolean {
+  return typeof valor === "boolean" ? valor : defecto;
+}
+
+/**
+ * Normaliza lo guardado: solo pasan las claves conocidas con valores válidos
+ * y lo demás toma el valor por defecto. Toda clave nueva tiene que estar aquí;
+ * si no, el servidor la descarta en silencio y la app ve otra cosa.
+ */
 export function effectivePrivacy(raw: unknown): MemberPrivacy {
   const p = (raw && typeof raw === "object" ? raw : {}) as Record<
     string,
     unknown
   >;
+  const d = DEFAULT_PRIVACY;
   return {
-    phone: AUDIENCES.includes(p.phone as Audience)
-      ? (p.phone as Audience)
-      : DEFAULT_PRIVACY.phone,
-    email: AUDIENCES.includes(p.email as Audience)
-      ? (p.email as Audience)
-      : DEFAULT_PRIVACY.email,
-    birthday:
-      typeof p.birthday === "boolean" ? p.birthday : DEFAULT_PRIVACY.birthday,
-    readReceipts:
-      typeof p.readReceipts === "boolean"
-        ? p.readReceipts
-        : DEFAULT_PRIVACY.readReceipts,
+    phone: audienciaO(p.phone, d.phone),
+    email: audienciaO(p.email, d.email),
+    birthday: booleanoO(p.birthday, d.birthday),
+    readReceipts: booleanoO(p.readReceipts, d.readReceipts),
+    messages: audienciaO(p.messages, d.messages),
+    groupAdd: audienciaO(p.groupAdd, d.groupAdd),
+    directory: booleanoO(p.directory, d.directory),
   };
 }
 
@@ -61,6 +79,98 @@ export function audienceAllows(
   if (audience === "CHURCH") return sameChurch;
   return false;
 }
+
+/**
+ * ¿Alguien de otra iglesia (o de la mía) puede abrirme un chat directo nuevo?
+ * Solo mira mi privacidad: bloqueos y chats ya abiertos van aparte.
+ */
+export function canStartChat(
+  target: Pick<MemberPrivacy, "messages">,
+  sameChurch: boolean,
+): boolean {
+  return audienceAllows(target.messages, sameChurch, false);
+}
+
+/** ¿Me pueden meter en un grupo? Igual que arriba, solo la privacidad. */
+export function canAddToGroup(
+  target: Pick<MemberPrivacy, "groupAdd">,
+  sameChurch: boolean,
+): boolean {
+  return audienceAllows(target.groupAdd, sameChurch, false);
+}
+
+export interface ContactInput {
+  isSelf: boolean;
+  sameChurch: boolean;
+  /** La otra cuenta está activa (no suspendida ni pendiente). */
+  active: boolean;
+  /** Hay un bloqueo en cualquiera de los dos sentidos. */
+  blocked: boolean;
+  /** Ya existe un chat directo entre los dos. */
+  directChat: boolean;
+  privacy: Pick<MemberPrivacy, "messages" | "groupAdd">;
+}
+
+/**
+ * Lo que la app puede ofrecer en un perfil: escribirle y meterlo a un grupo.
+ * Un chat directo que ya existe sigue abierto aunque la persona haya cerrado
+ * los mensajes nuevos; un bloqueo, en cambio, lo corta todo.
+ */
+export function contactFlags(i: ContactInput): {
+  canMessage: boolean;
+  canAddToGroup: boolean;
+} {
+  if (i.isSelf || !i.active || i.blocked) {
+    return { canMessage: false, canAddToGroup: false };
+  }
+  return {
+    canMessage: i.directChat || canStartChat(i.privacy, i.sameChurch),
+    canAddToGroup: canAddToGroup(i.privacy, i.sameChurch),
+  };
+}
+
+/** Texto del 403 cuando la persona no recibe chats nuevos de quien escribe. */
+export function chatRefusedMessage(messages: Audience): string {
+  return messages === "CHURCH"
+    ? "Esta persona solo recibe mensajes nuevos de hermanos de su iglesia."
+    : "Esta persona no recibe mensajes nuevos.";
+}
+
+/* ───────────────────── Chats: silencio y fijados ───────────────────── */
+
+export const MUTE_DURATIONS = ["8h", "1w", "always"] as const;
+export type MuteDuration = (typeof MUTE_DURATIONS)[number];
+
+/** Hasta cuándo queda silenciado un chat (null = hasta que lo active). */
+export function muteUntil(
+  duration: MuteDuration,
+  now: Date = new Date(),
+): Date | null {
+  switch (duration) {
+    case "8h":
+      return new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    case "1w":
+      return new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    case "always":
+      return null;
+  }
+}
+
+/**
+ * ¿Está silenciado ahora? El silencio por un rato vence solo: no hace falta
+ * que nadie lo apague, basta con comparar la fecha.
+ */
+export function isMutedNow(
+  muted: boolean,
+  until: Date | string | null,
+  now: Date = new Date(),
+): boolean {
+  if (!muted) return false;
+  if (until === null) return true;
+  return new Date(until).getTime() > now.getTime();
+}
+
+export const MAX_PINNED_CHATS = 3;
 
 /** "1990-03-14" → "03-14" (el año nunca sale). */
 export function birthdayDayMonth(birthday: string | null): string | null {

@@ -1,14 +1,11 @@
-import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 
-import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
-import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'anuncios_almacen.dart';
 
 /// Editor de anuncios. Sirve para crear o editar:
 ///   - Si `existing` es null: crea (modo nuevo).
@@ -17,13 +14,21 @@ import '../../core/widgets/theme_toggle.dart';
 /// Los adjuntos sólo se pueden añadir al CREAR (es como funciona la web —
 /// el backend acepta `attachments` en POST pero el PATCH es JSON puro).
 /// Para gestionar adjuntos en un anuncio existente, sigue la web.
+///
+/// No habla con el servidor: al tocar Publicar o Guardar valida, se cierra
+/// enseguida y devuelve un [BorradorAnuncio]. La lista lo muestra de
+/// inmediato y lo envía por detrás (ver `guardarAnuncio`). Si el servidor no
+/// lo acepta, el aviso ofrece "Revisar", que vuelve a abrir este editor con
+/// el [borrador] tal cual quedó, archivos incluidos.
 class AnnouncementEditScreen extends StatefulWidget {
   final String? churchId; // null = global
   final Announcement? existing;
+  final BorradorAnuncio? borrador;
   const AnnouncementEditScreen({
     super.key,
     required this.churchId,
     required this.existing,
+    this.borrador,
   });
 
   @override
@@ -31,8 +36,9 @@ class AnnouncementEditScreen extends StatefulWidget {
 }
 
 class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
-  /// Ya se escribió algo: "atrás" pregunta antes de descartar.
-  bool _tocado = false;
+  /// Ya se escribió algo: "atrás" pregunta antes de descartar. Un borrador
+  /// que vuelve para revisarse cuenta como escrito.
+  late bool _tocado = widget.borrador != null;
 
   void _vigilarCambios() {
     for (final c in [_title, _description, _author, _authorPosition]) {
@@ -50,7 +56,8 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
   /// Archivos seleccionados pero todavía no subidos.
   final List<PlatformFile> _pendingFiles = [];
 
-  bool _saving = false;
+  /// Ya se tocó Publicar: un segundo toque no debe cerrar otra pantalla.
+  bool _cerrando = false;
   String? _error;
 
   bool get _isEditing => widget.existing != null;
@@ -60,10 +67,14 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
   void initState() {
     super.initState();
     final ex = widget.existing;
-    _title = TextEditingController(text: ex?.title ?? '');
-    _description = TextEditingController(text: ex?.description ?? '');
-    _author = TextEditingController(text: ex?.author ?? '');
-    _authorPosition = TextEditingController(text: ex?.authorPosition ?? '');
+    final b = widget.borrador;
+    _title = TextEditingController(text: b?.titulo ?? ex?.title ?? '');
+    _description =
+        TextEditingController(text: b?.descripcion ?? ex?.description ?? '');
+    _author = TextEditingController(text: b?.autor ?? ex?.author ?? '');
+    _authorPosition =
+        TextEditingController(text: b?.cargo ?? ex?.authorPosition ?? '');
+    if (b != null) _pendingFiles.addAll(b.archivos);
     _vigilarCambios();
   }
 
@@ -89,9 +100,11 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
           'pdf', 'doc', 'docx', 'txt',
         ],
       );
-      if (result == null) return;
+      if (result == null || !mounted) return;
       setState(() {
         _pendingFiles.addAll(result.files.where((f) => f.path != null));
+        // Elegir archivos también es trabajo que no conviene perder.
+        if (_pendingFiles.isNotEmpty) _tocado = true;
       });
     } catch (e) {
       if (mounted) {
@@ -104,8 +117,8 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
     setState(() => _pendingFiles.removeAt(idx));
   }
 
-  Future<void> _save() async {
-    if (_saving) return;
+  void _save() {
+    if (_cerrando) return;
     final title = _title.text.trim();
     final desc = _description.text.trim();
     final author = _author.text.trim();
@@ -119,68 +132,19 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
       setState(() => _error = 'Escribe el cargo de quien firma.');
       return;
     }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      if (_isEditing) {
-        if (_isGlobal) {
-          await Locator.announcements.updateGlobal(
-            widget.existing!.id,
-            title: title,
-            description: desc,
-            author: author,
-            authorPosition: cargo,
-          );
-        } else {
-          await Locator.announcements.updateForChurch(
-            churchId: widget.churchId!,
-            id: widget.existing!.id,
-            title: title,
-            description: desc,
-            author: author,
-          );
-        }
-      } else {
-        final files = <MultipartFile>[];
-        for (final f in _pendingFiles) {
-          if (f.path == null) continue;
-          files.add(await MultipartFile.fromFile(
-            f.path!,
-            filename: f.name,
-          ));
-        }
-        if (_isGlobal) {
-          await Locator.announcements.createGlobal(
-            title: title,
-            description: desc,
-            author: author,
-            authorPosition: cargo,
-            attachments: files,
-          );
-        } else {
-          await Locator.announcements.createForChurch(
-            churchId: widget.churchId!,
-            title: title,
-            description: desc,
-            author: author,
-            attachments: files,
-          );
-        }
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_isEditing
-            ? 'Anuncio actualizado.'
-            : 'Anuncio publicado.')),
-      );
-      context.pop(true);
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+    _cerrando = true;
+    // Se cierra ya: la lista muestra el anuncio y lo envía por detrás.
+    Navigator.of(context).pop(
+      BorradorAnuncio(
+        churchId: widget.churchId,
+        existente: widget.existing,
+        titulo: title,
+        descripcion: desc,
+        autor: author,
+        cargo: _isGlobal ? cargo : '',
+        archivos: _isEditing ? const [] : List.unmodifiable(_pendingFiles),
+      ),
+    );
   }
 
   @override
@@ -309,10 +273,20 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                               color: GemPalette.emerald.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(100),
                             ),
-                            child: Text(
-                              '📎 ${a.name.isNotEmpty ? a.name : a.format.toUpperCase()}',
-                              style: TextStyle(
-                                  color: GemPalette.emerald, fontSize: 12),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.attach_file,
+                                    size: 13, color: GemPalette.emerald),
+                                const SizedBox(width: 3),
+                                Text(
+                                  a.name.isNotEmpty
+                                      ? a.name
+                                      : a.format.toUpperCase(),
+                                  style: TextStyle(
+                                      color: GemPalette.emerald, fontSize: 12),
+                                ),
+                              ],
                             ),
                           ),
                       ],
@@ -333,7 +307,6 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                 const SizedBox(height: 16),
                 GemPrimaryButton(
                   label: _isEditing ? 'Guardar cambios' : 'Publicar anuncio',
-                  loading: _saving,
                   onPressed: _save,
                 ),
               ],

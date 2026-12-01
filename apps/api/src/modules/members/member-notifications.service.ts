@@ -260,10 +260,17 @@ export class MemberNotificationsService {
 
     if (!this.fcm.enabled || conPush.length === 0) return;
     const preview = new Map(conPush.map((c) => [c.id, c.preview]));
-    const tokens = await this.tokens.find({
-      where: { memberId: In(conPush.map((c) => c.id)) },
-      select: ["token", "memberId"],
-    });
+    // Solo tokens de sesiones vigentes: un teléfono cuya sesión se cerró
+    // (desde otro teléfono, por cambio de contraseña o por el pastor) no debe
+    // seguir recibiendo avisos aunque su token haya quedado guardado.
+    const tokens = await this.db.query<
+      Array<{ token: string; memberId: string }>
+    >(
+      `SELECT t.token, t."memberId"
+         FROM member_push_tokens t JOIN member_sessions s ON s.id = t."sessionId"
+        WHERE t."memberId" = ANY($1::uuid[]) AND s."revokedAt" IS NULL AND s."expiresAt" > now()`,
+      [conPush.map((c) => c.id)],
+    );
     const muertos = await this.fcm.send(
       tokens.map((t) => ({
         token: t.token,

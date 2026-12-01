@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -5,9 +7,13 @@ import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/services/data_services.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'evento_borrador.dart';
+import 'preferencias_eventos.dart';
 
 /// Iglesia sobre la que se puede programar (id y nombre).
 typedef IglesiaOpcion = ({String id, String name});
@@ -16,8 +22,13 @@ typedef IglesiaOpcion = ({String id, String name});
 ///
 /// Las fechas y horas se eligen con los selectores del sistema; la
 /// repetición se explica con la frase resultante ("todos los jueves",
-/// "el primer sábado de cada mes"); y antes de guardar se pueden revisar
-/// los cruces con otros eventos en lenguaje llano.
+/// "el primer sábado de cada mes"); y mientras se llena, la app revisa por
+/// detrás si se cruza con otros eventos y lo dice en lenguaje llano.
+///
+/// Al guardar no espera al servidor: se cierra con un [EventoGuardado] y el
+/// cronograma muestra el evento como pendiente mientras se confirma. Lo único
+/// que sí se espera es la revisión de cruces, porque la persona tiene que
+/// verlos antes de decidir.
 class EventEditScreen extends StatefulWidget {
   final ChurchEvent? existing;
 
@@ -30,6 +41,13 @@ class EventEditScreen extends StatefulWidget {
   final String? defaultChurchId;
   final DateTime? defaultDay;
 
+  /// Lo que se había escrito, cuando el servidor rechazó un guardado y la
+  /// persona tocó "Revisar". Tiene prioridad sobre [existing].
+  final EventoBorrador? borrador;
+
+  /// Cruces que encontró el servidor al guardar: se muestran al abrir.
+  final List<ConflictsForDate>? crucesIniciales;
+
   const EventEditScreen({
     super.key,
     required this.existing,
@@ -38,6 +56,8 @@ class EventEditScreen extends StatefulWidget {
     required this.canGlobal,
     required this.defaultChurchId,
     required this.defaultDay,
+    this.borrador,
+    this.crucesIniciales,
   });
 
   @override
@@ -64,7 +84,12 @@ class _EventEditScreenState extends State<EventEditScreen> {
 
   /// Nombre del tipo propio cuando [_type] es OTRO ("Vigilia"…), o null.
   String? _customType;
-  List<EventCustomType> _tiposPropios = [];
+
+  /// Tipos creados por ustedes para el alcance actual. Se cargan al abrir el
+  /// formulario (primero lo guardado en el teléfono) para que la hoja de
+  /// tipos abra al instante.
+  final ValueNotifier<List<EventCustomType>> _tipos = ValueNotifier(const []);
+  String? _tiposDe;
   late EventScope _scope;
   String? _churchId;
 
@@ -80,9 +105,19 @@ class _EventEditScreenState extends State<EventEditScreen> {
   /// Encargados elegidos, por id.
   final Map<String, EventDirectorRef> _encargados = {};
 
+  /// Esperando la revisión de cruces al tocar Guardar.
   bool _guardando = false;
   bool _revisando = false;
   String? _error;
+
+  /// Última revisión de cruces (automática o pedida) y el reloj que la
+  /// lanza un momento después de cada cambio de fecha, hora o iglesia.
+  _Revision? _revision;
+  Timer? _relojRevision;
+
+  /// Una revisión sin cruces sirve para guardar sin volver a preguntar
+  /// durante este rato; el servidor igual vuelve a mirar al guardar.
+  static const _vigencia = Duration(minutes: 2);
 
   bool get _isEditing => widget.existing != null;
 
@@ -90,67 +125,172 @@ class _EventEditScreenState extends State<EventEditScreen> {
   void initState() {
     super.initState();
     final ex = widget.existing;
-    _title = TextEditingController(text: ex?.title ?? '');
-    _location = TextEditingController(text: ex?.location ?? '');
-    _description = TextEditingController(text: ex?.description ?? '');
+    final b = widget.borrador;
+    _title = TextEditingController(text: b?.title ?? ex?.title ?? '');
+    _location = TextEditingController(text: b != null ? (b.location ?? '') : (ex?.location ?? ''));
+    _description = TextEditingController(text: b != null ? (b.description ?? '') : (ex?.description ?? ''));
     _vigilarCambios();
-    _type = ex?.type ?? EventType.CULTO;
-    _customType = ex?.type == EventType.OTRO ? ex?.customTypeName : null;
-    _scope =
-        ex?.scope ??
-        (widget.churches.isEmpty && widget.canGlobal
-            ? EventScope.GLOBAL
-            : EventScope.LOCAL);
-    _churchId = ex != null ? ex.churchId : widget.defaultChurchId;
 
-    if (ex != null) {
-      _fecha = DateTime(ex.startsAt.year, ex.startsAt.month, ex.startsAt.day);
-      _inicio = TimeOfDay.fromDateTime(ex.startsAt);
-      _fin = TimeOfDay.fromDateTime(ex.endsAt);
-      final finDia = DateTime(ex.endsAt.year, ex.endsAt.month, ex.endsAt.day);
-      _otroDia = finDia != _fecha;
-      _fechaFin = _otroDia ? finDia : null;
-      for (final d in ex.directors) {
+    if (b != null) {
+      // Vuelve lo que se había escrito, tal cual.
+      _tocado = true;
+      _type = b.type;
+      _customType = b.type == EventType.OTRO ? b.customTypeName : null;
+      _scope = b.scope;
+      _churchId = b.churchId;
+      _ponerFechas(b.startsAt, b.endsAt);
+      _repeat = b.repeat;
+      _until = b.until;
+      for (final d in b.directors) {
         _encargados[d.id] = d;
       }
     } else {
-      final base = widget.defaultDay ?? DateTime.now();
-      _fecha = DateTime(base.year, base.month, base.day);
-      _inicio = const TimeOfDay(hour: 19, minute: 0);
-      _fin = const TimeOfDay(hour: 21, minute: 0);
+      _type = ex?.type ?? EventType.CULTO;
+      _customType = ex?.type == EventType.OTRO ? ex?.customTypeName : null;
+      _scope =
+          ex?.scope ??
+          (widget.churches.isEmpty && widget.canGlobal
+              ? EventScope.GLOBAL
+              : EventScope.LOCAL);
+      _churchId = ex != null ? ex.churchId : widget.defaultChurchId;
+
+      if (ex != null) {
+        _ponerFechas(ex.startsAt, ex.endsAt);
+        for (final d in ex.directors) {
+          _encargados[d.id] = d;
+        }
+      } else {
+        // La hora y la duración habituales se eligen en Ajustes.
+        final pref = PreferenciasEventos.I;
+        final base = widget.defaultDay ?? DateTime.now();
+        _fecha = DateTime(base.year, base.month, base.day);
+        _inicio = pref.horaInicio;
+        final fin = pref.finPara(_inicio);
+        _fin = fin.fin;
+        if (fin.otroDia) {
+          _otroDia = true;
+          _fechaFin = _fecha.add(const Duration(days: 1));
+        }
+      }
     }
+
+    _cargarTipos();
+    final cruces = widget.crucesIniciales;
+    if (cruces != null && cruces.isNotEmpty) {
+      // El servidor ya dijo con qué se cruza: se muestra al abrir.
+      _revision = _Revision(_claveRevision, cruces: cruces);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _avisarCrucesIniciales(cruces));
+    } else {
+      _programarRevision();
+    }
+  }
+
+  void _ponerFechas(DateTime inicio, DateTime fin) {
+    _fecha = DateTime(inicio.year, inicio.month, inicio.day);
+    _inicio = TimeOfDay.fromDateTime(inicio);
+    _fin = TimeOfDay.fromDateTime(fin);
+    final finDia = DateTime(fin.year, fin.month, fin.day);
+    _otroDia = finDia != _fecha;
+    _fechaFin = _otroDia ? finDia : null;
   }
 
   @override
   void dispose() {
+    _relojRevision?.cancel();
     _title.dispose();
     _location.dispose();
     _description.dispose();
+    _tipos.dispose();
     super.dispose();
   }
 
+  /// Un cambio en el formulario: lo marca como tocado (para preguntar antes
+  /// de descartar) y, si cambió el cuándo o el dónde, vuelve a revisar los
+  /// cruces por detrás.
+  void _cambio(VoidCallback f) {
+    setState(() {
+      f();
+      _tocado = true;
+    });
+    _cargarTipos();
+    _programarRevision();
+  }
+
   // ── Tipo ─────────────────────────────────────────────────────────────────
+
+  /// Tipos propios del alcance actual: primero los guardados en el teléfono
+  /// y luego los del servidor. Solo vuelve a pedirlos si cambió la iglesia o
+  /// el alcance.
+  void _cargarTipos() {
+    final churchId = _scope == EventScope.LOCAL ? _churchId : null;
+    final clave = churchId ?? '';
+    if (_tiposDe == clave) return;
+    _tiposDe = clave;
+    void poner(List<EventCustomType> lista) {
+      if (!mounted || _tiposDe != clave) return;
+      _tipos.value = [
+        for (final t in lista)
+          if (!MemoriaEventos.tiposQuitados.contains(t.id)) t,
+      ];
+    }
+
+    Locator.events
+        .types(churchId: churchId, enCache: poner)
+        .then(
+          poner,
+          onError: (Object _) {
+            // Sin red: quedan los de siempre y lo que ya se conocía.
+          },
+        );
+  }
+
+  /// Quita un tipo de la lista al instante. Si el servidor no lo acepta,
+  /// vuelve a su lugar.
+  void _quitarTipo(EventCustomType c) {
+    var indice = -1;
+    optimista<void>(
+      aplicar: () {
+        MemoriaEventos.tiposQuitados.add(c.id);
+        if (!mounted) return;
+        final l = [..._tipos.value];
+        indice = l.indexWhere((t) => t.id == c.id);
+        if (indice >= 0) l.removeAt(indice);
+        _tipos.value = l;
+      },
+      tarea: () async {
+        try {
+          await Locator.events.deleteType(c.id);
+        } on ApiException catch (e) {
+          // Ya no estaba (404): es lo que se quería.
+          if (e.statusCode != 404) rethrow;
+        }
+      },
+      revertir: (_) {
+        MemoriaEventos.tiposQuitados.remove(c.id);
+        if (!mounted) return;
+        final l = [..._tipos.value];
+        if (!l.any((t) => t.id == c.id)) {
+          l.insert(indice < 0 ? l.length : indice.clamp(0, l.length), c);
+        }
+        _tipos.value = l;
+      },
+      queFallo: 'No se pudo quitar "${c.name}"',
+    );
+  }
 
   /// Hoja para elegir el tipo: los de siempre, los que han creado (de toda la
   /// Asociación y de la iglesia del evento) y la opción de crear uno nuevo,
   /// que queda en la lista para los próximos eventos.
   Future<void> _elegirTipo() async {
-    try {
-      final lista = await Locator.events.types(
-        churchId: _scope == EventScope.LOCAL ? _churchId : null,
-      );
-      if (mounted) setState(() => _tiposPropios = lista);
-    } catch (_) {
-      // Sin red: se muestran los de siempre y los ya cargados.
-    }
-    if (!mounted) return;
+    _cargarTipos();
     final elegido = await showModalBottomSheet<(EventType, String?)>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
+      builder: (ctx) => ValueListenableBuilder<List<EventCustomType>>(
+        valueListenable: _tipos,
+        builder: (ctx, tiposPropios, _) {
           Widget opcion(String label, (EventType, String?) valor) {
             final marcado = valor.$1 == _type && valor.$2 == _customType;
             return ListTile(
@@ -181,7 +321,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                   (t) => t != EventType.OTRO,
                 ))
                   opcion(eventTypeLabel(t), (t, null)),
-                if (_tiposPropios.isNotEmpty) ...[
+                if (tiposPropios.isNotEmpty) ...[
                   const Divider(),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
@@ -194,8 +334,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
                       ),
                     ),
                   ),
-                  for (final c in _tiposPropios)
+                  for (final c in tiposPropios)
                     ListTile(
+                      key: ValueKey('tipo-${c.id}'),
                       title: Text(c.name),
                       onTap: () => Navigator.pop(ctx, (EventType.OTRO, c.name)),
                       trailing: Row(
@@ -205,21 +346,11 @@ class _EventEditScreenState extends State<EventEditScreen> {
                             Icon(Icons.check, color: GemPalette.emerald),
                           if (c.removable)
                             IconButton(
-                              tooltip: 'Quitar de la lista',
+                              tooltip: 'Quitar "${c.name}" de la lista',
                               icon: const Icon(Icons.delete_outline),
                               onPressed: () async {
                                 final ok = await _confirmarQuitarTipo(ctx, c);
-                                if (!ok) return;
-                                try {
-                                  await Locator.events.deleteType(c.id);
-                                  setLocal(() => _tiposPropios.remove(c));
-                                  if (mounted) setState(() {});
-                                } catch (e) {
-                                  if (!ctx.mounted) return;
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    SnackBar(content: Text(userMessageFor(e))),
-                                  );
-                                }
+                                if (ok) _quitarTipo(c);
                               },
                             ),
                         ],
@@ -250,7 +381,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
       ),
     );
     if (elegido == null || !mounted) return;
-    setState(() {
+    _cambio(() {
       _type = elegido.$1;
       _customType = elegido.$2;
       // Sugerencia, no imposición: un culto unido o una asamblea suelen ser
@@ -349,30 +480,10 @@ class _EventEditScreenState extends State<EventEditScreen> {
     return DateTime(d.year, d.month, d.day, _fin.hour, _fin.minute);
   }
 
-  static const _nombresDia = [
-    'lunes',
-    'martes',
-    'miércoles',
-    'jueves',
-    'viernes',
-    'sábado',
-    'domingo',
-  ];
-
-  String get _fraseSemanal {
-    final nombre = _nombresDia[_fecha.weekday - 1];
-    return 'todos los ${nombre.endsWith('o') ? '${nombre}s' : nombre}';
-  }
+  String get _fraseSemanal => fraseSemanal(_fecha);
 
   /// "el primer jueves de cada mes", a partir de la fecha elegida.
-  String get _fraseMensual {
-    final total = DateTime(_fecha.year, _fecha.month + 1, 0).day;
-    final ordinal = ((_fecha.day - 1) ~/ 7);
-    final ultimo = _fecha.day + 7 > total;
-    const pos = ['primer', 'segundo', 'tercer', 'cuarto', 'quinto'];
-    final p = ultimo ? 'último' : pos[ordinal];
-    return 'el $p ${_nombresDia[_fecha.weekday - 1]} de cada mes';
-  }
+  String get _fraseMensual => fraseMensual(_fecha);
 
   static String _diaCorto(DateTime d) =>
       DateFormat("EEE d 'de' MMM yyyy", 'es').format(d);
@@ -422,7 +533,30 @@ class _EventEditScreenState extends State<EventEditScreen> {
       setState(() => _error = 'Primero elige la iglesia.');
       return;
     }
-    var futuro = Locator.directors.listPublic(iglesiaId);
+
+    // La hoja abre ya con lo que se recuerde de esa iglesia y se pone al día
+    // por detrás; solo la primera vez se ve la silueta de la lista.
+    var hojaAbierta = true;
+    StateSetter? refrescarHoja;
+    final errores = <String, String>{};
+    void traer(String id) {
+      errores.remove(id);
+      Locator.directors
+          .listPublic(id)
+          .then(
+            (l) => MemoriaEventos.encargados[id] = l,
+            onError: (Object e) {
+              if (!MemoriaEventos.encargados.containsKey(id)) {
+                errores[id] = Sincronia.motivoDe(e);
+              }
+            },
+          )
+          .whenComplete(() {
+            if (hojaAbierta) refrescarHoja?.call(() {});
+          });
+    }
+
+    traer(iglesiaId);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -433,6 +567,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
       ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
+          refrescarHoja = setSheet;
+          final catalogo = MemoriaEventos.encargados[iglesiaId];
+          final error = errores[iglesiaId];
           return SafeArea(
             child: Padding(
               padding: EdgeInsets.fromLTRB(
@@ -455,6 +592,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
                   const SizedBox(height: 12),
                   if (_scope == EventScope.GLOBAL && iglesias.length > 1)
                     DropdownButtonFormField<String>(
+                      // A lo ancho: un nombre largo no se sale en un
+                      // teléfono angosto.
+                      isExpanded: true,
                       initialValue: iglesiaId,
                       decoration: const InputDecoration(
                         labelText: 'Ver encargados de',
@@ -465,64 +605,76 @@ class _EventEditScreenState extends State<EventEditScreen> {
                       ],
                       onChanged: (v) {
                         if (v == null) return;
-                        setSheet(() {
-                          iglesiaId = v;
-                          futuro = Locator.directors.listPublic(v);
-                        });
+                        setSheet(() => iglesiaId = v);
+                        traer(v);
                       },
                     ),
                   const SizedBox(height: 8),
                   Flexible(
-                    child: FutureBuilder<List<EventDirectorRef>>(
-                      future: futuro,
-                      builder: (ctx, snap) {
-                        if (snap.connectionState != ConnectionState.done) {
-                          return const Padding(
-                            padding: EdgeInsets.all(18),
-                            child: Center(child: CircularProgressIndicator()),
-                          );
-                        }
-                        if (snap.hasError) {
-                          return GemErrorBanner(
-                            message: userMessageFor(snap.error!),
-                          );
-                        }
-                        final catalogo = snap.data ?? const [];
-                        if (catalogo.isEmpty) {
-                          return Padding(
-                            padding: EdgeInsets.all(12),
-                            child: Text(
-                              'Esta iglesia todavía no tiene directores '
-                              'registrados. Se agregan desde Iglesias.',
-                              style: TextStyle(color: GemPalette.textMuted),
-                            ),
-                          );
-                        }
-                        return ListView(
-                          shrinkWrap: true,
-                          children: [
-                            for (final d in catalogo)
-                              CheckboxListTile(
-                                value: _encargados.containsKey(d.id),
-                                activeColor: GemPalette.emerald,
-                                title: Text(d.displayName),
-                                subtitle: d.role.isNotEmpty
-                                    ? Text(d.role)
-                                    : null,
-                                onChanged: (v) {
-                                  setState(() {
-                                    if (v == true) {
-                                      _encargados[d.id] = d;
-                                    } else {
-                                      _encargados.remove(d.id);
-                                    }
-                                  });
-                                  setSheet(() {});
-                                },
+                    child: AnimatedSwitcher(
+                      duration: duracionSuave(ctx, 180),
+                      child: catalogo == null && error != null
+                          ? Column(
+                              key: const ValueKey('error'),
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                GemErrorBanner(message: error),
+                                TextButton.icon(
+                                  onPressed: () {
+                                    setSheet(() => errores.remove(iglesiaId));
+                                    traer(iglesiaId!);
+                                  },
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('Reintentar'),
+                                ),
+                              ],
+                            )
+                          : catalogo == null
+                          ? const SizedBox(
+                              key: ValueKey('cargando'),
+                              height: 3 * 56 + 24,
+                              child: Esqueleto(
+                                filas: 3,
+                                alto: 56,
+                                conAvatar: false,
                               ),
-                          ],
-                        );
-                      },
+                            )
+                          : catalogo.isEmpty
+                          ? Padding(
+                              key: const ValueKey('vacio'),
+                              padding: const EdgeInsets.all(12),
+                              child: Text(
+                                'Esta iglesia todavía no tiene directores '
+                                'registrados. Se agregan desde Iglesias.',
+                                style: TextStyle(color: GemPalette.textMuted),
+                              ),
+                            )
+                          : ListView(
+                              key: ValueKey('lista-$iglesiaId'),
+                              shrinkWrap: true,
+                              children: [
+                                for (final d in catalogo)
+                                  CheckboxListTile(
+                                    value: _encargados.containsKey(d.id),
+                                    activeColor: GemPalette.emerald,
+                                    title: Text(d.displayName),
+                                    subtitle: d.role.isNotEmpty
+                                        ? Text(d.role)
+                                        : null,
+                                    onChanged: (v) {
+                                      _cambio(() {
+                                        if (v == true) {
+                                          _encargados[d.id] = d;
+                                        } else {
+                                          _encargados.remove(d.id);
+                                        }
+                                      });
+                                      setSheet(() {});
+                                    },
+                                  ),
+                              ],
+                            ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -537,12 +689,18 @@ class _EventEditScreenState extends State<EventEditScreen> {
         },
       ),
     );
+    hojaAbierta = false;
   }
 
   // ── Validación y guardado ────────────────────────────────────────────────
 
   String? _validar() {
     if (_title.text.trim().isEmpty) return 'Escribe el nombre del evento.';
+    return _problemaCuando();
+  }
+
+  /// Lo que impide revisar cruces o guardar, sin contar el nombre.
+  String? _problemaCuando() {
     if (_scope == EventScope.LOCAL &&
         (_churchId == null || _churchId!.isEmpty)) {
       return 'Elige la iglesia del evento.';
@@ -553,14 +711,124 @@ class _EventEditScreenState extends State<EventEditScreen> {
     if (!_endsAt.isAfter(_startsAt)) {
       return 'La hora de fin debe ser posterior a la de inicio.';
     }
-    if (_repeat != null && _until == null) {
-      return 'Indica hasta qué fecha se repite.';
+    if (!_isEditing && _repeat != null) {
+      final u = _until;
+      if (u == null) return 'Indica hasta qué fecha se repite.';
+      // El mismo límite del servidor, para no enterarse después de cerrar.
+      final limite = DateTime(u.year, u.month, u.day, 12);
+      if (limite.difference(_startsAt) > const Duration(days: 366)) {
+        return 'La repetición puede abarcar como mucho un año. Elige una '
+            'fecha final más cercana.';
+      }
     }
     return null;
   }
 
   Map<String, dynamic>? get _repeatRule =>
       _isEditing ? null : EventService.repeatRule(_repeat, _until);
+
+  /// Lo escrito, listo para entregarlo al cronograma.
+  EventoBorrador _borrador() {
+    String? opcional(TextEditingController c) =>
+        c.text.trim().isEmpty ? null : c.text.trim();
+    return EventoBorrador(
+      original: widget.existing,
+      title: _title.text.trim(),
+      description: opcional(_description),
+      location: opcional(_location),
+      type: _type,
+      customTypeName: _customType,
+      scope: _scope,
+      churchId: _churchId,
+      startsAt: _startsAt,
+      endsAt: _endsAt,
+      repeat: _isEditing ? null : _repeat,
+      until: _isEditing || _repeat == null ? null : _until,
+      directors: _encargados.values.toList(),
+    );
+  }
+
+  // ── Cruces ───────────────────────────────────────────────────────────────
+
+  /// Al editar, el servidor solo revisa cruces si cambia el cuándo o el
+  /// dónde; al crear, siempre.
+  bool get _hayQueRevisar => _borrador().cambiaCuando;
+
+  /// Para qué datos es una revisión: si cambian, la anterior ya no vale.
+  String get _claveRevision => [
+    _scope.name,
+    _churchId ?? '',
+    _startsAt.toIso8601String(),
+    _endsAt.toIso8601String(),
+    _repeatRule?['frequency'] ?? '',
+    _repeatRule?['until'] ?? '',
+  ].join('|');
+
+  /// Cruces ya conocidos para los datos de ahora, si siguen frescos.
+  List<ConflictsForDate>? _crucesVigentes() {
+    final r = _revision;
+    if (r == null || r.clave != _claveRevision || r.cruces == null) return null;
+    if (DateTime.now().difference(r.momento) > _vigencia) return null;
+    return r.cruces;
+  }
+
+  /// Lanza la revisión por detrás un momento después del último cambio, para
+  /// no preguntar por cada toque del selector.
+  void _programarRevision() {
+    _relojRevision?.cancel();
+    if (!_hayQueRevisar || _problemaCuando() != null) {
+      if (_revision != null && mounted) setState(() => _revision = null);
+      return;
+    }
+    final r = _revision;
+    if (r != null && r.clave == _claveRevision && (r.enCurso != null || _crucesVigentes() != null)) {
+      return;
+    }
+    _relojRevision = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) _revisar().then((_) {}, onError: (Object _) {});
+    });
+  }
+
+  /// Pregunta al servidor (o reutiliza lo que ya está en camino o se acaba
+  /// de saber para estos mismos datos).
+  Future<List<ConflictsForDate>> _revisar() {
+    final clave = _claveRevision;
+    final r = _revision;
+    if (r != null && r.clave == clave && r.enCurso != null) return r.enCurso!;
+    final vigentes = _crucesVigentes();
+    if (vigentes != null) return Future.value(vigentes);
+    final futuro = Locator.events.check(
+      scope: _scope,
+      churchId: _churchId,
+      startsAt: _startsAt,
+      endsAt: _endsAt,
+      excludeId: widget.existing?.id,
+      repeat: _repeatRule,
+    );
+    setState(() => _revision = _Revision(clave, enCurso: futuro));
+    futuro.then(
+      (cruces) {
+        if (mounted && _revision?.clave == clave) {
+          setState(() => _revision = _Revision(clave, cruces: cruces));
+        }
+      },
+      onError: (Object e) {
+        if (mounted && _revision?.clave == clave) {
+          setState(() => _revision = _Revision(clave, error: Sincronia.motivoDe(e)));
+        }
+      },
+    );
+    return futuro;
+  }
+
+  /// Espera la revisión con el indicador de la esquina girando, salvo que la
+  /// respuesta ya se conozca.
+  Future<List<ConflictsForDate>> _revisarAhora() {
+    _relojRevision?.cancel();
+    final vigentes = _crucesVigentes();
+    if (vigentes != null) return Future.value(vigentes);
+    return Sincronia.I.seguir(_revisar());
+  }
 
   Future<void> _revisarCruces() async {
     final problema = _validar();
@@ -573,14 +841,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
       _error = null;
     });
     try {
-      final cruces = await Locator.events.check(
-        scope: _scope,
-        churchId: _churchId,
-        startsAt: _startsAt,
-        endsAt: _endsAt,
-        excludeId: widget.existing?.id,
-        repeat: _repeatRule,
-      );
+      final cruces = await _revisarAhora();
       if (!mounted) return;
       if (cruces.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -592,10 +853,24 @@ class _EventEditScreenState extends State<EventEditScreen> {
         await _dialogoCruces(cruces, permitirGuardar: false);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
+      if (mounted) {
+        setState(
+          () => _error = 'No se pudieron revisar los cruces. ${Sincronia.motivoDe(e)}',
+        );
+      }
     } finally {
       if (mounted) setState(() => _revisando = false);
     }
+  }
+
+  /// El formulario se abrió desde "Revisar" porque el servidor encontró
+  /// cruces al guardar: se muestran enseguida con la opción de guardar igual.
+  Future<void> _avisarCrucesIniciales(List<ConflictsForDate> cruces) async {
+    if (!mounted) return;
+    final igual = await _dialogoCruces(cruces, permitirGuardar: true);
+    if (!igual || !mounted || _validar() != null) return;
+    if (_claveRevision != _revision?.clave) return;
+    _cerrarCon(reconocer: true);
   }
 
   /// Muestra los cruces. Devuelve true si la persona decide guardar igual.
@@ -663,77 +938,62 @@ class _EventEditScreenState extends State<EventEditScreen> {
     return r == true;
   }
 
-  Future<void> _guardar({bool reconocerCruces = false}) async {
+  /// Guardar: revisa los cruces (esperando, con la respuesta a la vista) y,
+  /// si no hay o la persona decide guardar igual, se cierra enseguida. El
+  /// cronograma se encarga del resto mientras el servidor confirma.
+  Future<void> _guardar() async {
     if (_guardando) return;
     final problema = _validar();
     if (problema != null) {
       setState(() => _error = problema);
       return;
     }
-    setState(() {
-      _guardando = true;
-      _error = null;
-    });
-    final title = _title.text.trim();
-    final description = _description.text.trim().isEmpty
-        ? null
-        : _description.text.trim();
-    final location = _location.text.trim().isEmpty
-        ? null
-        : _location.text.trim();
-    final directorIds = _encargados.keys.toList();
-    try {
-      String mensaje;
-      if (_isEditing) {
-        await Locator.events.update(
-          widget.existing!.id,
-          title: title,
-          description: description,
-          type: _type,
-          customTypeName: _customType,
-          scope: _scope,
-          churchId: _churchId,
-          startsAt: _startsAt,
-          endsAt: _endsAt,
-          location: location,
-          directorIds: directorIds,
-          acknowledgeConflicts: reconocerCruces,
-        );
-        mensaje = 'Se guardaron los cambios de "$title".';
+    var reconocer = false;
+    if (_hayQueRevisar) {
+      final clave = _claveRevision;
+      List<ConflictsForDate> cruces;
+      final conocidos = _crucesVigentes();
+      if (conocidos != null) {
+        cruces = conocidos;
       } else {
-        final out = await Locator.events.create(
-          title: title,
-          description: description,
-          type: _type,
-          customTypeName: _customType,
-          scope: _scope,
-          churchId: _churchId,
-          startsAt: _startsAt,
-          endsAt: _endsAt,
-          location: location,
-          directorIds: directorIds,
-          repeat: _repeatRule,
-          acknowledgeConflicts: reconocerCruces,
-        );
-        mensaje = out.events.length > 1
-            ? 'Se programaron ${out.events.length} fechas de "$title".'
-            : 'Se programó "$title".';
+        setState(() {
+          _guardando = true;
+          _error = null;
+        });
+        try {
+          cruces = await _revisarAhora();
+        } catch (e) {
+          if (mounted) {
+            setState(() {
+              _guardando = false;
+              _error =
+                  'No se pudieron revisar los cruces. ${Sincronia.motivoDe(e)}';
+            });
+          }
+          return;
+        } finally {
+          if (mounted && _guardando) setState(() => _guardando = false);
+        }
+        if (!mounted) return;
+        // Si mientras se revisaba cambió la fecha o la iglesia, se revisa
+        // lo nuevo.
+        if (_claveRevision != clave) return _guardar();
       }
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(mensaje)));
-      Navigator.of(context).pop(true);
-    } on EventConflictException catch (e) {
-      if (!mounted) return;
-      setState(() => _guardando = false);
-      final igual = await _dialogoCruces(e.conflicts, permitirGuardar: true);
-      if (igual) await _guardar(reconocerCruces: true);
-    } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted && _guardando) setState(() => _guardando = false);
+      if (cruces.isNotEmpty) {
+        final igual = await _dialogoCruces(cruces, permitirGuardar: true);
+        if (!igual || !mounted) return;
+        if (_claveRevision != clave) return _guardar();
+        reconocer = true;
+      }
     }
+    _cerrarCon(reconocer: reconocer);
+  }
+
+  void _cerrarCon({required bool reconocer}) {
+    if (!mounted) return;
+    Navigator.of(
+      context,
+    ).pop(EventoGuardado(_borrador(), reconocerCruces: reconocer));
   }
 
   // ── UI ───────────────────────────────────────────────────────────────────
@@ -757,13 +1017,6 @@ class _EventEditScreenState extends State<EventEditScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_error != null) ...[
-                  GemErrorBanner(
-                    message: _error!,
-                    onDismiss: () => setState(() => _error = null),
-                  ),
-                  const SizedBox(height: 10),
-                ],
                 GemCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -812,7 +1065,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                           ),
                         ],
                         selected: {_scope},
-                        onSelectionChanged: (s) => setState(() {
+                        onSelectionChanged: (s) => _cambio(() {
                           _scope = s.first;
                           if (_scope == EventScope.LOCAL &&
                               !widget.churches.any((c) => c.id == _churchId)) {
@@ -844,6 +1097,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                         key: ValueKey(
                           'iglesia-${_scope.name}-${iglesiaValida ? _churchId : ''}',
                         ),
+                        isExpanded: true,
                         initialValue: iglesiaValida ? _churchId : null,
                         decoration: InputDecoration(
                           labelText: esGlobal
@@ -862,7 +1116,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               child: Text(c.name),
                             ),
                         ],
-                        onChanged: (v) => setState(() => _churchId = v),
+                        onChanged: (v) => _cambio(() => _churchId = v),
                       ),
                     ],
                   ),
@@ -888,8 +1142,8 @@ class _EventEditScreenState extends State<EventEditScreen> {
                         ),
                         onTap: () async {
                           final d = await _pickDate(_fecha);
-                          if (d == null) return;
-                          setState(() {
+                          if (d == null || !mounted) return;
+                          _cambio(() {
                             _fecha = DateTime(d.year, d.month, d.day);
                             if (_fechaFin != null &&
                                 _fechaFin!.isBefore(_fecha)) {
@@ -909,7 +1163,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               value: _inicio,
                               onTap: () async {
                                 final t = await _pickTime(_inicio);
-                                if (t != null) setState(() => _inicio = t);
+                                if (t != null && mounted) {
+                                  _cambio(() => _inicio = t);
+                                }
                               },
                             ),
                           ),
@@ -920,7 +1176,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               value: _fin,
                               onTap: () async {
                                 final t = await _pickTime(_fin);
-                                if (t != null) setState(() => _fin = t);
+                                if (t != null && mounted) {
+                                  _cambio(() => _fin = t);
+                                }
                               },
                             ),
                           ),
@@ -934,7 +1192,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                           'Intensivos, retiros, asambleas de varios días',
                         ),
                         value: _otroDia,
-                        onChanged: (v) => setState(() {
+                        onChanged: (v) => _cambio(() {
                           _otroDia = v;
                           _fechaFin ??= _fecha;
                         }),
@@ -953,8 +1211,8 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               _fechaFin ?? _fecha,
                               minimo: _fecha,
                             );
-                            if (d != null) {
-                              setState(
+                            if (d != null && mounted) {
+                              _cambio(
                                 () => _fechaFin = DateTime(
                                   d.year,
                                   d.month,
@@ -968,6 +1226,9 @@ class _EventEditScreenState extends State<EventEditScreen> {
                         Divider(height: 22, color: GemPalette.borderSoft),
                         DropdownButtonFormField<String?>(
                           key: ValueKey('rep-${_fecha.toIso8601String()}'),
+                          // A lo ancho: "Cada mes, el último miércoles de
+                          // cada mes" no cabía en un teléfono angosto.
+                          isExpanded: true,
                           initialValue: _repeat,
                           decoration: const InputDecoration(
                             labelText: '¿Se repite?',
@@ -986,7 +1247,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               child: Text('Cada mes, $_fraseMensual'),
                             ),
                           ],
-                          onChanged: (v) => setState(() {
+                          onChanged: (v) => _cambio(() {
                             _repeat = v;
                             if (v != null) {
                               _until ??= DateTime(_fecha.year, 12, 31);
@@ -1011,8 +1272,8 @@ class _EventEditScreenState extends State<EventEditScreen> {
                                 _until ?? DateTime(_fecha.year, 12, 31),
                                 minimo: _fecha,
                               );
-                              if (d != null) {
-                                setState(
+                              if (d != null && mounted) {
+                                _cambio(
                                   () =>
                                       _until = DateTime(d.year, d.month, d.day),
                                 );
@@ -1081,7 +1342,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                               InputChip(
                                 label: Text(d.displayName),
                                 onDeleted: () =>
-                                    setState(() => _encargados.remove(d.id)),
+                                    _cambio(() => _encargados.remove(d.id)),
                               ),
                           ],
                         ),
@@ -1098,7 +1359,21 @@ class _EventEditScreenState extends State<EventEditScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
+                _EstadoCruces(
+                  visible: _hayQueRevisar && _problemaCuando() == null,
+                  revision: _revision?.clave == _claveRevision ? _revision : null,
+                  onVer: (cruces) => _dialogoCruces(cruces, permitirGuardar: false),
+                  onReintentar: () => _revisar().then((_) {}, onError: (Object _) {}),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 8),
+                  GemErrorBanner(
+                    message: _error!,
+                    onDismiss: () => setState(() => _error = null),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 OutlinedButton.icon(
                   icon: _revisando
                       ? const SizedBox(
@@ -1115,7 +1390,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
                   label: _isEditing ? 'Guardar cambios' : 'Programar',
                   icon: Icons.check,
                   loading: _guardando,
-                  onPressed: _guardando ? null : () => _guardar(),
+                  onPressed: _guardando ? null : _guardar,
                 ),
               ],
             ),
@@ -1169,18 +1444,143 @@ class _HoraTile extends StatelessWidget {
               children: [
                 Icon(Icons.schedule, size: 16, color: GemPalette.emerald),
                 const SizedBox(width: 6),
-                Text(
-                  value.format(context),
-                  style: TextStyle(
-                    color: GemPalette.textPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 15,
+                // Se encoge si no cabe (letra grande en un teléfono angosto).
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      value.format(context),
+                      style: TextStyle(
+                        color: GemPalette.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Una revisión de cruces: en camino, con su respuesta o con el motivo por
+/// el que no se pudo hacer.
+class _Revision {
+  _Revision(this.clave, {this.enCurso, this.cruces, this.error})
+    : momento = DateTime.now();
+
+  final String clave;
+  final Future<List<ConflictsForDate>>? enCurso;
+  final List<ConflictsForDate>? cruces;
+  final String? error;
+  final DateTime momento;
+}
+
+/// Línea discreta encima de los botones con lo que se sabe de los cruces:
+/// "Revisando…", "No se cruza…" o "Se cruza con…" con la opción de verlos.
+class _EstadoCruces extends StatelessWidget {
+  const _EstadoCruces({
+    required this.visible,
+    required this.revision,
+    required this.onVer,
+    required this.onReintentar,
+  });
+
+  final bool visible;
+  final _Revision? revision;
+  final ValueChanged<List<ConflictsForDate>> onVer;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = revision;
+    Widget contenido;
+    if (!visible || r == null) {
+      contenido = const SizedBox(width: double.infinity, key: ValueKey('nada'));
+    } else if (r.enCurso != null) {
+      contenido = _fila(
+        const ValueKey('revisando'),
+        SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: GemPalette.sapphire,
+            value: animacionesActivas(context) ? null : 0.7,
+          ),
+        ),
+        'Revisando cruces…',
+        GemPalette.textMuted,
+      );
+    } else if (r.cruces != null && r.cruces!.isEmpty) {
+      contenido = _fila(
+        const ValueKey('sin-cruces'),
+        Icon(Icons.check_circle_outline_rounded, size: 18, color: GemPalette.emerald),
+        'No se cruza con otros eventos.',
+        GemPalette.textMuted,
+      );
+    } else if (r.cruces != null) {
+      final cruces = r.cruces!;
+      final otros = {
+        for (final f in cruces)
+          for (final c in f.conflicts) c.eventId,
+      }.length;
+      final texto = cruces.length > 1
+          ? 'Se cruza con otros eventos en ${cruces.length} fechas.'
+          : otros == 1
+          ? 'Se cruza con otro evento.'
+          : 'Se cruza con $otros eventos.';
+      contenido = _fila(
+        const ValueKey('con-cruces'),
+        Icon(Icons.warning_amber_rounded, size: 18, color: GemPalette.ruby),
+        texto,
+        GemPalette.ruby,
+        accion: TextButton(onPressed: () => onVer(cruces), child: const Text('Ver')),
+      );
+    } else {
+      contenido = _fila(
+        const ValueKey('error'),
+        Icon(Icons.cloud_off_rounded, size: 18, color: GemPalette.textMuted),
+        'No se pudieron revisar los cruces.',
+        GemPalette.textMuted,
+        accion: TextButton(onPressed: onReintentar, child: const Text('Reintentar')),
+      );
+    }
+    return Semantics(
+      liveRegion: true,
+      child: AnimatedSize(
+        duration: duracionSuave(context),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: AnimatedSwitcher(
+          duration: duracionSuave(context, 180),
+          child: contenido,
+        ),
+      ),
+    );
+  }
+
+  Widget _fila(Key key, Widget icono, String texto, Color color, {Widget? accion}) {
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          icono,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              texto,
+              style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ),
+          ?accion,
+        ],
       ),
     );
   }

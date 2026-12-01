@@ -1,7 +1,19 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../core/ajustes/ajustes_app.dart';
+import '../core/sync/sincronia.dart';
 import '../core/theme/gem_palette.dart';
+import '../core/widgets/fluidez.dart';
+
+/// ¿Es una foto que todavía está en el teléfono (recién elegida y sin subir)?
+bool esFotoLocal(String ruta) =>
+    !(ruta.startsWith('http://') ||
+        ruta.startsWith('https://') ||
+        ruta.startsWith('blob:') ||
+        ruta.startsWith('data:'));
 
 /// Foto de la persona o sus iniciales sobre un color estable (el mismo
 /// nombre siempre da el mismo color).
@@ -46,10 +58,26 @@ class Avatar extends StatelessWidget {
         ),
       ),
     );
-    if (url == null) return iniciales;
+    final u = url;
+    if (u == null) return iniciales;
+    // Una foto recién elegida se muestra desde el teléfono mientras sube.
+    if (esFotoLocal(u)) {
+      final px = (size * (MediaQuery.maybeDevicePixelRatioOf(context) ?? 2)).round();
+      return ClipOval(
+        child: Image.file(
+          File(u),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          cacheWidth: px,
+          errorBuilder: (_, _, _) => iniciales,
+        ),
+      );
+    }
     return ClipOval(
       child: Image.network(
-        url!,
+        // Con el ahorro de datos, la nube la entrega pequeña.
+        Ajustes.I.foto(u, ancho: 200),
         width: size,
         height: size,
         fit: BoxFit.cover,
@@ -142,6 +170,21 @@ void avisar(BuildContext context, String texto) {
     ..showSnackBar(SnackBar(content: Text(texto)));
 }
 
+/// Aviso que sobrevive al cierre de la pantalla (por ejemplo, el de
+/// "Bloqueaste a…" justo cuando se cierra el perfil), con botón opcional.
+void avisarSiempre(String texto, {String? accion, VoidCallback? alAccion}) {
+  final m = Sincronia.avisos.currentState;
+  if (m == null) return;
+  m
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(texto),
+        action: accion != null && alAccion != null ? SnackBarAction(label: accion, onPressed: alAccion) : null,
+      ),
+    );
+}
+
 /// Pide confirmación antes de algo que no se puede deshacer.
 Future<bool> confirmar(
   BuildContext context, {
@@ -201,14 +244,22 @@ class Etiqueta extends StatelessWidget {
 }
 
 /// Cuadrícula de fotos de una publicación (1 a 4).
+///
+/// [locales]: las mismas fotos guardadas en el teléfono (recién publicadas),
+/// que se prefieren a las de la nube para no gastar datos ni parpadear.
 class FotosPublicacion extends StatelessWidget {
-  const FotosPublicacion({super.key, required this.urls});
+  const FotosPublicacion({super.key, required this.urls, this.locales = const []});
   final List<String> urls;
+  final List<String> locales;
+
+  /// Lo que se carga para cada foto: la del teléfono si la hay, si no la de
+  /// la nube (más liviana con el ahorro de datos).
+  String _fuente(int i) => i < locales.length ? locales[i] : urls[i];
 
   void _abrir(BuildContext context, int i) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _VisorFotos(urls: urls, inicial: i),
+        builder: (_) => _VisorFotos(fuentes: [for (var j = 0; j < urls.length; j++) _fuente(j)], inicial: i),
         fullscreenDialog: true,
       ),
     );
@@ -216,14 +267,17 @@ class FotosPublicacion extends StatelessWidget {
 
   Widget _foto(BuildContext context, int i, {double? alto}) => GestureDetector(
         onTap: () => _abrir(context, i),
-        child: Hero(
-          tag: urls[i],
-          child: Image.network(
-            urls[i],
-            fit: BoxFit.cover,
-            height: alto,
-            width: double.infinity,
-            errorBuilder: (_, _, _) => Container(color: GemPalette.chip, height: alto),
+        child: Semantics(
+          image: true,
+          label: 'Foto ${i + 1} de ${urls.length}',
+          child: Hero(
+            tag: _fuente(i),
+            child: ImagenPublicacion(
+              _fuente(i),
+              nube: urls[i],
+              height: alto,
+              width: double.infinity,
+            ),
           ),
         ),
       );
@@ -252,9 +306,61 @@ class FotosPublicacion extends StatelessWidget {
   }
 }
 
+/// Una foto del muro: del teléfono (Image.file) o de la nube (Image.network,
+/// con el ancho que pide el ahorro de datos). Aparece con un fundido suave.
+class ImagenPublicacion extends StatelessWidget {
+  const ImagenPublicacion(
+    this.fuente, {
+    super.key,
+    this.nube,
+    this.height,
+    this.width,
+    this.fit = BoxFit.cover,
+    this.ancho = 1080,
+  });
+
+  final String fuente;
+
+  /// La de la nube, por si la del teléfono ya no está.
+  final String? nube;
+  final double? height;
+  final double? width;
+  final BoxFit fit;
+  final int ancho;
+
+  @override
+  Widget build(BuildContext context) {
+    final fondo = Container(color: GemPalette.chip, height: height, width: width);
+    final d = duracionSuave(context, 200);
+    Widget aparecer(BuildContext c, Widget child, int? frame, bool sincrona) =>
+        sincrona ? child : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: d, child: child);
+    Widget deLaNube(String u) => Image.network(
+          Ajustes.I.foto(u, ancho: ancho),
+          fit: fit,
+          height: height,
+          width: width,
+          frameBuilder: aparecer,
+          errorBuilder: (_, _, _) => fondo,
+        );
+    if (!esFotoLocal(fuente)) return deLaNube(fuente);
+    return Image.file(
+      File(fuente),
+      fit: fit,
+      height: height,
+      width: width,
+      cacheWidth: ancho,
+      frameBuilder: aparecer,
+      errorBuilder: (_, _, _) {
+        final n = nube;
+        return n != null && !esFotoLocal(n) ? deLaNube(n) : fondo;
+      },
+    );
+  }
+}
+
 class _VisorFotos extends StatelessWidget {
-  const _VisorFotos({required this.urls, required this.inicial});
-  final List<String> urls;
+  const _VisorFotos({required this.fuentes, required this.inicial});
+  final List<String> fuentes;
   final int inicial;
 
   @override
@@ -268,10 +374,15 @@ class _VisorFotos extends StatelessWidget {
       ),
       body: PageView.builder(
         controller: PageController(initialPage: inicial),
-        itemCount: urls.length,
+        itemCount: fuentes.length,
         itemBuilder: (_, i) => InteractiveViewer(
           maxScale: 4,
-          child: Center(child: Hero(tag: urls[i], child: Image.network(urls[i]))),
+          child: Center(
+            child: Hero(
+              tag: fuentes[i],
+              child: ImagenPublicacion(fuentes[i], fit: BoxFit.contain),
+            ),
+          ),
         ),
       ),
     );

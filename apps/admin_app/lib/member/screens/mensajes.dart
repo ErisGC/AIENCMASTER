@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -11,14 +10,22 @@ import 'package:intl/intl.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:uuid/uuid.dart';
 
+import '../../core/ajustes/ajustes_app.dart';
+import '../../core/router.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../chat/chat_engine.dart';
+import '../chat/sonidos_chat.dart';
+import '../fondos_chat.dart';
 import '../member_api.dart';
 import '../member_models.dart';
 import '../member_widgets.dart';
-import 'muro.dart';
+import '../bloqueo_hermanos.dart';
+import '../muro_almacen.dart';
 
 const _azulLeido = Color(0xFF2E9BE6);
 
@@ -39,24 +46,33 @@ class ChatsTab extends StatelessWidget {
             titulo: 'El chat no está listo',
             texto: motor.error,
             accion: 'Reintentar',
-            onAccion: () => motor.iniciar(Locator.member.yo!.id),
+            onAccion: motor.reintentarInicio,
           );
         }
-        if (!motor.listo) {
-          return const Center(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 14),
-              Text('Preparando el cifrado de tus mensajes…'),
-            ]),
-          );
+        if (!motor.listo || !motor.chatsCargados) {
+          // Solo la primera vez: la silueta de la lista mientras se preparan
+          // las llaves y llega la lista. Las siguientes sale de la memoria.
+          return Column(children: [
+            if (!motor.listo)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Text('Preparando el cifrado de tus mensajes…', style: TextStyle(color: GemPalette.textMuted)),
+              ),
+            const Expanded(child: Esqueleto(filas: 7)),
+          ]);
         }
         final yo = Locator.member.yo!.id;
-        final chats = motor.chats;
+        final visibles = _deLaLista(motor, archivados: false);
+        final archivados = motor.chats.where((c) => c.archivado).toList();
+        final cabecera = <Widget>[
+          if (motor.sinRed) const AvisoSinConexion(texto: 'Sin conexión. Ves tus chats como estaban.'),
+          if (archivados.isNotEmpty) _FilaArchivados(chats: archivados),
+        ];
         return RefreshIndicator(
           onRefresh: motor.cargarChats,
-          child: chats.isEmpty
-              ? ListView(children: [
+          child: visibles.isEmpty && archivados.isEmpty
+              ? ListView(physics: const AlwaysScrollableScrollPhysics(), children: [
+                  ...cabecera,
                   Vacio(
                     icon: Icons.lock_outline_rounded,
                     titulo: 'Tus mensajes',
@@ -65,11 +81,25 @@ class ChatsTab extends StatelessWidget {
                     onAccion: () => nuevoChat(context),
                   ),
                 ])
-              : ListView.separated(
+              : ListView.builder(
+                  physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.only(bottom: 90),
-                  itemCount: chats.length,
-                  separatorBuilder: (_, _) => Divider(height: 1, indent: 76, color: GemPalette.borderSoft),
-                  itemBuilder: (_, i) => _ChatTile(c: chats[i], yo: yo),
+                  itemCount: cabecera.length + (visibles.isEmpty ? 1 : visibles.length),
+                  itemBuilder: (_, i) {
+                    if (i < cabecera.length) return cabecera[i];
+                    if (visibles.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Text(
+                          'Todos tus chats están en Archivados.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: GemPalette.textMuted),
+                        ),
+                      );
+                    }
+                    final c = visibles[i - cabecera.length];
+                    return _ChatTile(key: ValueKey(c.id), c: c, yo: yo);
+                  },
                 ),
         );
       },
@@ -77,62 +107,190 @@ class ChatsTab extends StatelessWidget {
   }
 }
 
-class _ChatTile extends StatelessWidget {
-  const _ChatTile({required this.c, required this.yo});
-  final ChatResumen c;
-  final String yo;
+/// Los chats de la lista principal o de Archivados. El que se está pasando
+/// de una a otra sigue en la de origen mientras se pliega.
+List<ChatResumen> _deLaLista(ChatEngine motor, {required bool archivados}) =>
+    motor.chats.where((c) => c.archivado == archivados || motor.enVuelo(c.id, 'archivo')).toList();
+
+class _FilaArchivados extends StatelessWidget {
+  const _FilaArchivados({required this.chats});
+  final List<ChatResumen> chats;
 
   @override
   Widget build(BuildContext context) {
-    final otro = c.otro(yo);
+    final sinLeer = chats.where((c) => c.noLeidos > 0).length;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+        leading: CircleAvatar(
+          radius: 25,
+          backgroundColor: GemPalette.chip,
+          child: Icon(Icons.archive_outlined, color: GemPalette.textMuted),
+        ),
+        title: const Text('Archivados', style: TextStyle(fontWeight: FontWeight.w800)),
+        trailing: Text(
+          sinLeer > 0 ? '$sinLeer sin leer' : '${chats.length}',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            color: sinLeer > 0 ? GemPalette.emerald : GemPalette.textMuted,
+          ),
+        ),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ArchivadosScreen())),
+      ),
+      Divider(height: 1, indent: 76, color: GemPalette.borderSoft),
+    ]);
+  }
+}
+
+/// Los chats archivados. Si alguien escribe en uno, vuelve a la lista.
+class ArchivadosScreen extends StatelessWidget {
+  const ArchivadosScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final motor = Locator.chat;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Archivados')),
+      body: ListenableBuilder(
+        listenable: motor,
+        builder: (context, _) {
+          final yo = Locator.member.yo?.id ?? '';
+          final l = _deLaLista(motor, archivados: true);
+          if (l.isEmpty) {
+            return const Vacio(
+              icon: Icons.archive_outlined,
+              titulo: 'Nada archivado',
+              texto: 'Los chats que archives quedan aquí, sin estorbar en tu lista.',
+            );
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.only(bottom: 24),
+            itemCount: l.length + 1,
+            itemBuilder: (_, i) {
+              if (i == 0) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                  child: Text(
+                    'Si alguien te escribe en un chat archivado, vuelve a tu lista.',
+                    style: TextStyle(fontSize: 13, color: GemPalette.textMuted),
+                  ),
+                );
+              }
+              final c = l[i - 1];
+              return _ChatTile(key: ValueKey(c.id), c: c, yo: yo, enArchivados: true);
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Foto de la persona (directo) o ícono del grupo o canal.
+class _AvatarChat extends StatelessWidget {
+  const _AvatarChat({required this.c, required this.yo, required this.tam});
+  final ChatResumen? c;
+  final String yo;
+  final double tam;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = this.c;
+    if (c != null && c.directo) {
+      final o = c.otro(yo);
+      return Avatar(name: o?.displayName ?? '', url: o?.photoUrl, size: tam);
+    }
+    return CircleAvatar(
+      radius: tam / 2,
+      backgroundColor: GemPalette.sapphireWeak,
+      child: Icon(
+        c?.canal == true ? Icons.campaign_rounded : Icons.groups_rounded,
+        color: GemPalette.sapphire,
+        size: tam * 0.5,
+      ),
+    );
+  }
+}
+
+class _ChatTile extends StatelessWidget {
+  const _ChatTile({super.key, required this.c, required this.yo, this.enArchivados = false});
+  final ChatResumen c;
+  final String yo;
+  final bool enArchivados;
+
+  @override
+  Widget build(BuildContext context) {
+    final motor = Locator.chat;
     final u = c.ultimo;
     final hora = u?.creado ?? c.actividad;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: c.directo
-          ? Avatar(name: otro?.displayName ?? '', url: otro?.photoUrl, size: 50)
-          : CircleAvatar(
-              radius: 25,
-              backgroundColor: GemPalette.sapphireWeak,
-              child: Icon(c.kind == 'CHANNEL' ? Icons.campaign_rounded : Icons.groups_rounded, color: GemPalette.sapphire),
-            ),
-      title: Text(c.nombre(yo), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800)),
-      subtitle: Row(
-        children: [
-          if (u != null && u.mio) ...[Chulitos(estado: u.estado, tam: 16), const SizedBox(width: 3)],
-          Expanded(
-            child: Text(
-              u == null
-                  ? (c.directo ? 'Toca para escribir' : '${c.miembros.length} miembros')
-                  : (!c.directo && !u.mio && u.tipo != 'sistema'
-                      ? '${_nombreDe(c, u.autorId).split(' ').first}: ${u.vistaPrevia}'
-                      : u.vistaPrevia),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+    final mudo = c.silenciadoAhora;
+    return MarcaPendiente(
+      pendiente: c.creando || motor.cambiando(c.id),
+      // Se está pasando a la otra lista (archivar o sacar de Archivados).
+      borrando: c.archivado != enArchivados,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          leading: _AvatarChat(c: c, yo: yo, tam: 50),
+          title: Text(c.nombre(yo), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800)),
+          subtitle: c.creando
+              ? Text(c.canal ? 'Creando el canal…' : 'Creando el grupo…', maxLines: 1)
+              : Row(
+                  children: [
+                    if (u != null && u.mio) ...[Chulitos(estado: u.estado, tam: 16), const SizedBox(width: 3)],
+                    Expanded(
+                      child: Text(
+                        u == null
+                            ? (c.directo ? 'Toca para escribir' : '${c.miembros.length} miembros')
+                            : (!c.directo && !u.mio && u.tipo != 'sistema'
+                                ? '${_nombreDe(c, u.autorId).split(' ').first}: ${u.vistaPrevia}'
+                                : u.vistaPrevia),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+          trailing: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (hora != null)
+                Text(
+                  _horaCorta(hora),
+                  style: TextStyle(fontSize: 12, color: c.noLeidos > 0 && !mudo ? GemPalette.emerald : GemPalette.textMuted),
+                ),
+              const SizedBox(height: 4),
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                if (mudo)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(Icons.notifications_off_rounded, size: 17, color: GemPalette.textMuted, semanticLabel: 'Silenciado'),
+                  ),
+                if (c.fijado)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(Icons.push_pin_rounded, size: 17, color: GemPalette.textMuted, semanticLabel: 'Fijado'),
+                  ),
+                if (c.noLeidos > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: CircleAvatar(
+                      radius: 11,
+                      // Silenciado: el número se ve, pero sin llamar la atención.
+                      backgroundColor: mudo ? GemPalette.textMuted : GemPalette.emerald,
+                      child: Text('${c.noLeidos}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+              ]),
+            ],
           ),
-        ],
-      ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          if (hora != null)
-            Text(
-              _horaCorta(hora),
-              style: TextStyle(fontSize: 12, color: c.noLeidos > 0 ? GemPalette.emerald : GemPalette.textMuted),
-            ),
-          if (c.noLeidos > 0) ...[
-            const SizedBox(height: 4),
-            CircleAvatar(
-              radius: 11,
-              backgroundColor: GemPalette.emerald,
-              child: Text('${c.noLeidos}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
-            ),
-          ],
-        ],
-      ),
-      onTap: () => context.push('/m/chat/${c.id}'),
+          onTap: () => context.push('/m/chat/${c.id}'),
+          onLongPress: c.creando ? null : () => opcionesDeChat(context, c),
+        ),
+        Divider(height: 1, indent: 76, color: GemPalette.borderSoft),
+      ]),
     );
   }
 }
@@ -145,6 +303,17 @@ String _horaCorta(DateTime t) {
   if (t.year == hoy.year && t.month == hoy.month && t.day == hoy.day) return DateFormat('h:mm a', 'es').format(t);
   if (hoy.difference(t).inDays < 7) return DateFormat('EEE', 'es').format(t);
   return DateFormat('d/MM/yy').format(t);
+}
+
+/// Hasta cuándo está silenciado: "Siempre", "Hasta hoy a las 9:30 p. m."…
+String _hastaCuando(ChatResumen c) {
+  final t = c.silenciadoHasta;
+  if (t == null) return 'Siempre';
+  final hoy = DateTime.now();
+  final hora = DateFormat('h:mm a', 'es').format(t);
+  if (_mismoDia(t, hoy)) return 'Hasta hoy a las $hora';
+  if (_mismoDia(t, hoy.add(const Duration(days: 1)))) return 'Hasta mañana a las $hora';
+  return 'Hasta el ${DateFormat("EEEE d 'de' MMMM", 'es').format(t)}';
 }
 
 /// Los chulitos: reloj, uno gris, dos grises, dos azules (o error).
@@ -164,6 +333,124 @@ class Chulitos extends StatelessWidget {
       EstadoMensaje.fallido => Icon(Icons.error_outline_rounded, size: tam, color: GemPalette.danger, semanticLabel: 'No se envió'),
     };
   }
+}
+
+/* ───────────────────────── Opciones de un chat ───────────────────────── */
+
+/// Al mantener presionado un chat: fijar, silenciar y archivar. Todo se ve
+/// en el acto; si el servidor no lo acepta, vuelve y se avisa.
+Future<void> opcionesDeChat(BuildContext context, ChatResumen c) async {
+  final yo = Locator.member.yo?.id ?? '';
+  final mudo = c.silenciadoAhora;
+  final op = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (s) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+          child: Text(
+            c.nombre(yo),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: GemPalette.textPrimary),
+          ),
+        ),
+        ListTile(
+          leading: Icon(c.fijado ? Icons.push_pin_rounded : Icons.push_pin_outlined),
+          title: Text(c.fijado ? 'Desfijar' : 'Fijar'),
+          onTap: () => Navigator.pop(s, 'fijar'),
+        ),
+        ListTile(
+          leading: Icon(mudo ? Icons.notifications_active_outlined : Icons.notifications_off_outlined),
+          title: Text(mudo ? 'Dejar de silenciar' : 'Silenciar'),
+          subtitle: mudo ? Text(_hastaCuando(c)) : null,
+          onTap: () => Navigator.pop(s, 'silencio'),
+        ),
+        ListTile(
+          leading: Icon(c.archivado ? Icons.unarchive_outlined : Icons.archive_outlined),
+          title: Text(c.archivado ? 'Desarchivar' : 'Archivar'),
+          onTap: () => Navigator.pop(s, 'archivo'),
+        ),
+      ]),
+    ),
+  );
+  if (op == null || !context.mounted) return;
+  switch (op) {
+    case 'fijar':
+      alternarFijado(context, c);
+    case 'silencio':
+      if (mudo) {
+        unawaited(Locator.chat.dejarDeSilenciar(c.id));
+      } else {
+        await elegirSilencio(context, c);
+      }
+    case 'archivo':
+      alternarArchivado(context, c);
+  }
+}
+
+/// Por cuánto tiempo silenciar: 8 horas, 1 semana o siempre.
+Future<void> elegirSilencio(BuildContext context, ChatResumen c) async {
+  final d = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (s) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+          child: Text('Silenciar avisos', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: GemPalette.textPrimary)),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: Text('Los mensajes siguen llegando, solo que sin avisarte.', style: TextStyle(color: GemPalette.textMuted)),
+        ),
+        for (final (v, t) in const [('8h', '8 horas'), ('1w', '1 semana'), ('always', 'Siempre')])
+          ListTile(title: Text(t), onTap: () => Navigator.pop(s, v)),
+      ]),
+    ),
+  );
+  if (d == null) return;
+  unawaited(Locator.chat.silenciar(c.id, d));
+}
+
+void alternarFijado(BuildContext context, ChatResumen c) {
+  final motor = Locator.chat;
+  final actual = motor.chat(c.id) ?? c;
+  // El límite se revisa aquí para avisar sin esperar al servidor (que lo
+  // vuelve a revisar).
+  if (!actual.fijado && !motor.puedeFijarOtro) {
+    avisar(context, 'Puedes fijar hasta ${ChatEngine.maxFijados} chats.');
+    return;
+  }
+  unawaited(motor.fijar(actual.id, !actual.fijado));
+}
+
+void alternarArchivado(BuildContext context, ChatResumen c) {
+  final motor = Locator.chat;
+  final actual = motor.chat(c.id) ?? c;
+  final archivar = !actual.archivado;
+  unawaited(motor.archivar(actual.id, archivar));
+  if (!archivar) return;
+  ScaffoldMessenger.maybeOf(context)
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      content: const Text('Chat archivado.'),
+      action: SnackBarAction(label: 'Deshacer', onPressed: () => unawaited(motor.archivar(actual.id, false))),
+    ));
+}
+
+/// Aviso cuando el servidor no agregó a algunos por su privacidad. No dice
+/// quiénes ni el motivo exacto: un bloqueo no se revela.
+String textoOmitidos(int n) => n == 1
+    ? 'Una persona no permite que la añadan a grupos.'
+    : '$n personas no permiten que las añadan a grupos.';
+
+void avisarOmitidos(int n) {
+  if (n <= 0) return;
+  Sincronia.avisos.currentState
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(textoOmitidos(n))));
 }
 
 /* ───────────────────────── Nuevo chat / grupo ───────────────────────── */
@@ -196,11 +483,10 @@ Future<void> nuevoChat(BuildContext context) async {
   );
   if (r == null || !context.mounted) return;
   if (r == 'directo') {
-    final h = await Navigator.of(context).push<Hermano>(
+    // El buscador abre el chat él mismo (o lo crea).
+    await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => const ElegirHermanos(unoSolo: true)),
     );
-    if (h == null || !context.mounted) return;
-    await abrirChatCon(context, h.id);
   } else {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => NuevoGrupoScreen(canal: r == 'canal')),
@@ -208,20 +494,31 @@ Future<void> nuevoChat(BuildContext context) async {
   }
 }
 
+/// Abre el chat directo con alguien: si ya existe, de una vez; si no, el
+/// servidor lo crea (y revisa que se le pueda escribir).
 Future<void> abrirChatCon(BuildContext context, String memberId) async {
+  final ya = Locator.chat.directoCon(memberId);
+  if (ya != null) {
+    unawaited(context.push('/m/chat/$ya'));
+    return;
+  }
   try {
-    final id = await Locator.chat.abrirDirecto(memberId);
+    final id = await Sincronia.I.seguir(Locator.chat.abrirDirecto(memberId));
     if (context.mounted) unawaited(context.push('/m/chat/$id'));
   } catch (e) {
     if (context.mounted) avisar(context, mensajeDe(e));
   }
 }
 
-/// Buscar y elegir hermanos (uno o varios).
+/// Buscar y elegir hermanos. Con [unoSolo], tocar a alguien abre el chat con
+/// esa persona; si no, se marcan varios (para un grupo).
 class ElegirHermanos extends StatefulWidget {
-  const ElegirHermanos({super.key, this.unoSolo = false, this.excluir = const {}});
+  const ElegirHermanos({super.key, this.unoSolo = false, this.excluir = const {}, this.iniciales = const []});
   final bool unoSolo;
   final Set<String> excluir;
+
+  /// Los que ya estaban elegidos (al cambiar la selección de un grupo nuevo).
+  final List<Hermano> iniciales;
 
   @override
   State<ElegirHermanos> createState() => _ElegirHermanosState();
@@ -229,9 +526,15 @@ class ElegirHermanos extends StatefulWidget {
 
 class _ElegirHermanosState extends State<ElegirHermanos> {
   final _q = TextEditingController();
-  List<Hermano> _l = const [];
-  final Map<String, Hermano> _elegidos = {};
+
+  /// null mientras no ha llegado nada (ni de la memoria ni del servidor).
+  List<Hermano>? _l;
+  late final Map<String, Hermano> _elegidos = {for (final h in widget.iniciales) h.id: h};
   Timer? _espera;
+  String? _error;
+  bool _sinRed = false;
+  String? _abriendo;
+  int _pedido = 0;
 
   @override
   void initState() {
@@ -246,14 +549,115 @@ class _ElegirHermanosState extends State<ElegirHermanos> {
     super.dispose();
   }
 
+  List<Hermano> _filtrar(Iterable<Hermano> l) {
+    final yo = Locator.member.yo?.id;
+    return l.where((h) => h.id != yo && !widget.excluir.contains(h.id)).toList();
+  }
+
   Future<void> _buscar() async {
+    final n = ++_pedido;
+    final q = _q.text.trim();
     try {
-      final p = await Locator.m.directory(q: _q.text);
-      final yo = Locator.member.yo?.id;
-      if (mounted) {
-        setState(() => _l = p.items.where((h) => h.id != yo && !widget.excluir.contains(h.id)).toList());
+      // Sin búsqueda, lo último que se vio sale de la memoria al instante.
+      final p = q.isEmpty
+          ? await Locator.m.directory(enCache: (g) {
+              if (mounted && n == _pedido) setState(() => _l = _filtrar(g.items));
+            })
+          : await Sincronia.I.seguir(Locator.m.directory(q: q), silencioso: true);
+      if (!mounted || n != _pedido) return;
+      setState(() {
+        _l = _filtrar(p.items);
+        _error = null;
+        _sinRed = false;
+      });
+    } catch (e) {
+      if (!mounted || n != _pedido) return;
+      setState(() {
+        _error = mensajeDe(e);
+        _sinRed = Sincronia.esDeRed(e);
+      });
+    }
+  }
+
+  Future<void> _abrir(Hermano h) async {
+    if (_abriendo != null) return;
+    final router = GoRouter.of(context);
+    final nav = Navigator.of(context);
+    final ya = Locator.chat.directoCon(h.id);
+    if (ya != null) {
+      nav.pop();
+      unawaited(router.push('/m/chat/$ya'));
+      return;
+    }
+    // Chat nuevo: el id lo da el servidor (y revisa la privacidad), así que
+    // se espera, con la fila marcada y el indicador de la esquina.
+    setState(() => _abriendo = h.id);
+    try {
+      final id = await Sincronia.I.seguir(Locator.chat.abrirDirecto(h.id));
+      if (!mounted) return;
+      nav.pop();
+      unawaited(router.push('/m/chat/$id'));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _abriendo = null);
+      avisar(context, mensajeDe(e));
+    }
+  }
+
+  static String _porQueNoEscribir(Hermano h) =>
+      h.blockedByMe ? 'Lo bloqueaste' : 'Por su privacidad, no puedes iniciarle un chat';
+
+  Widget _fila(Hermano h) {
+    if (widget.unoSolo) {
+      final puede = h.canMessage || Locator.chat.directoCon(h.id) != null;
+      return ListTile(
+        enabled: puede && (_abriendo == null || _abriendo == h.id),
+        leading: Opacity(opacity: puede ? 1 : 0.5, child: Avatar(name: h.displayName, url: h.photoUrl)),
+        title: Text(h.displayName),
+        subtitle: Text(puede ? (h.churchName ?? '') : _porQueNoEscribir(h)),
+        trailing: _abriendo == h.id
+            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+            : null,
+        onTap: puede ? () => _abrir(h) : null,
+      );
+    }
+    final puede = h.canAddToGroup;
+    return CheckboxListTile(
+      secondary: Opacity(opacity: puede ? 1 : 0.5, child: Avatar(name: h.displayName, url: h.photoUrl)),
+      title: Text(h.displayName),
+      subtitle: Text(puede ? (h.churchName ?? '') : 'Por su privacidad, no se puede añadir a grupos'),
+      value: _elegidos.containsKey(h.id),
+      onChanged: puede ? (v) => setState(() => v == true ? _elegidos[h.id] = h : _elegidos.remove(h.id)) : null,
+    );
+  }
+
+  Widget _cuerpo() {
+    final l = _l;
+    if (l == null) {
+      if (_error != null) {
+        return Vacio(
+          icon: _sinRed ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
+          titulo: 'No se pudo cargar',
+          texto: _error,
+          accion: 'Reintentar',
+          onAccion: _buscar,
+        );
       }
-    } catch (_) {}
+      return const Esqueleto();
+    }
+    return ListView(children: [
+      if (_sinRed) const AvisoSinConexion(),
+      if (l.isEmpty)
+        Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            _q.text.trim().isEmpty ? 'Todavía no hay hermanos para mostrar.' : 'Nadie con ese nombre.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: GemPalette.textMuted),
+          ),
+        ),
+      for (final h in l) _fila(h),
+    ]);
   }
 
   @override
@@ -282,42 +686,49 @@ class _ElegirHermanosState extends State<ElegirHermanos> {
             },
           ),
         ),
-        Expanded(
-          child: ListView(children: [
-            for (final h in _l)
-              widget.unoSolo
-                  ? ListTile(
-                      leading: Avatar(name: h.displayName, url: h.photoUrl),
-                      title: Text(h.displayName),
-                      subtitle: Text(h.churchName ?? ''),
-                      onTap: () => Navigator.pop(context, h),
-                    )
-                  : CheckboxListTile(
-                      secondary: Avatar(name: h.displayName, url: h.photoUrl),
-                      title: Text(h.displayName),
-                      subtitle: Text(h.churchName ?? ''),
-                      value: _elegidos.containsKey(h.id),
-                      onChanged: (v) => setState(() => v == true ? _elegidos[h.id] = h : _elegidos.remove(h.id)),
-                    ),
-          ]),
-        ),
+        Expanded(child: _cuerpo()),
       ]),
     );
   }
 }
 
-class NuevoGrupoScreen extends StatefulWidget {
-  const NuevoGrupoScreen({super.key, this.canal = false});
+/// Lo escrito en "Nuevo grupo", para volver a abrirlo si el servidor no lo
+/// creó. Lleva el mismo id: al reintentar, el servidor no lo duplica.
+class BorradorGrupo {
+  const BorradorGrupo({required this.id, required this.titulo, required this.miembros, required this.canal});
+  final String id;
+  final String titulo;
+  final List<Hermano> miembros;
   final bool canal;
+}
+
+/// Vuelve a abrir "Nuevo grupo" con lo que se había escrito (desde el aviso
+/// de error, cuando la pantalla que lo creó ya se cerró).
+void abrirNuevoGrupo(BorradorGrupo b) {
+  final nav = navegadorRaiz.currentState;
+  if (nav == null) return;
+  unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => NuevoGrupoScreen(canal: b.canal, borrador: b))));
+}
+
+class NuevoGrupoScreen extends StatefulWidget {
+  const NuevoGrupoScreen({super.key, this.canal = false, this.borrador});
+  final bool canal;
+  final BorradorGrupo? borrador;
 
   @override
   State<NuevoGrupoScreen> createState() => _NuevoGrupoScreenState();
 }
 
 class _NuevoGrupoScreenState extends State<NuevoGrupoScreen> {
-  final _titulo = TextEditingController();
-  List<Hermano> _miembros = const [];
-  bool _creando = false;
+  late final _titulo = TextEditingController(text: widget.borrador?.titulo ?? '');
+  late List<Hermano> _miembros = widget.borrador?.miembros ?? const [];
+
+  // Un id por grupo, hecho aquí: así se puede entrar al grupo de una vez y,
+  // si toca repetir, el servidor reconoce el mismo.
+  late final String _id = widget.borrador?.id ?? const Uuid().v4();
+  bool _hecho = false;
+
+  bool get _canal => widget.borrador?.canal ?? widget.canal;
 
   @override
   void dispose() {
@@ -325,45 +736,54 @@ class _NuevoGrupoScreenState extends State<NuevoGrupoScreen> {
     super.dispose();
   }
 
-  Future<void> _crear() async {
-    if (_titulo.text.trim().length < 2) {
-      avisar(context, 'Ponle un nombre.');
+  void _crear() {
+    if (_hecho) return;
+    final titulo = _titulo.text.trim();
+    if (titulo.length < 2) {
+      avisar(context, 'Ponle un nombre de al menos dos letras.');
       return;
     }
-    setState(() => _creando = true);
-    try {
-      final id = await Locator.chat.crearGrupo(_titulo.text.trim(), _miembros.map((h) => h.id).toList(), canal: widget.canal);
-      if (!mounted) return;
-      Navigator.pop(context);
-      unawaited(context.push('/m/chat/$id'));
-    } catch (e) {
-      if (mounted) avisar(context, mensajeDe(e));
-    } finally {
-      if (mounted) setState(() => _creando = false);
-    }
+    final yo = Locator.member.yo!;
+    _hecho = true;
+    final borrador = BorradorGrupo(id: _id, titulo: titulo, miembros: _miembros, canal: _canal);
+    unawaited(Locator.chat.crearGrupoYa(
+      id: _id,
+      titulo: titulo,
+      canal: _canal,
+      miembros: [
+        MiembroChat(id: yo.id, displayName: yo.displayName, photoUrl: yo.photoUrl, admin: true),
+        for (final h in _miembros) MiembroChat(id: h.id, displayName: h.displayName, photoUrl: h.photoUrl, admin: false),
+      ],
+      alOmitir: (o) => avisarOmitidos(o.length),
+      accion: 'Revisar',
+      alAccion: () => abrirNuevoGrupo(borrador),
+    ));
+    final router = GoRouter.of(context);
+    Navigator.of(context).pop();
+    unawaited(router.push('/m/chat/$_id'));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.canal ? 'Nuevo canal' : 'Nuevo grupo'),
-        actions: [TextButton(onPressed: _creando ? null : _crear, child: const Text('Crear'))],
+        title: Text(_canal ? 'Nuevo canal' : 'Nuevo grupo'),
+        actions: [TextButton(onPressed: _crear, child: const Text('Crear'))],
       ),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         TextField(
           controller: _titulo,
           maxLength: 80,
           textCapitalization: TextCapitalization.sentences,
-          decoration: InputDecoration(labelText: widget.canal ? 'Nombre del canal' : 'Nombre del grupo', hintText: 'Ej: Jóvenes Betania'),
+          decoration: InputDecoration(labelText: _canal ? 'Nombre del canal' : 'Nombre del grupo', hintText: 'Ej: Jóvenes Betania'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () async {
             final l = await Navigator.of(context).push<List<Hermano>>(
-              MaterialPageRoute(builder: (_) => const ElegirHermanos()),
+              MaterialPageRoute(builder: (_) => ElegirHermanos(iniciales: _miembros)),
             );
-            if (l != null) setState(() => _miembros = l);
+            if (l != null && mounted) setState(() => _miembros = l);
           },
           icon: const Icon(Icons.person_add_alt_1_rounded),
           label: Text(_miembros.isEmpty ? 'Agregar hermanos' : 'Cambiar (${_miembros.length})'),
@@ -378,6 +798,23 @@ class _NuevoGrupoScreenState extends State<NuevoGrupoScreen> {
 
 /* ───────────────────────── Conversación ───────────────────────── */
 
+/// Ancho máximo y calidad de las fotos que se envían, según el ajuste.
+({double ancho, int calidad}) parametrosDeFoto([String? calidad]) =>
+    (calidad ?? Ajustes.I.calidadFotos) == 'alta' ? (ancho: 2560, calidad: 92) : (ancho: 1600, calidad: 80);
+
+String _peso(num b) {
+  if (b < 1024 * 1024) return '${(b / 1024).ceil()} KB';
+  return '${(b / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',')} MB';
+}
+
+Future<int?> _tamanoDe(String ruta) async {
+  try {
+    return await File(ruta).length();
+  } catch (_) {
+    return null;
+  }
+}
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key, required this.chatId});
   final String chatId;
@@ -389,10 +826,18 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final _texto = TextEditingController();
   final _scroll = ScrollController();
-  final _grabadora = AudioRecorder();
+
+  // La grabadora se crea al empezar a grabar: no ocupa el micrófono antes.
+  AudioRecorder? _grabadora;
   bool _hayTexto = false;
   DateTime? _grabandoDesde;
   Timer? _reloj;
+  StreamSubscription<MensajeLocal>? _llegadas;
+
+  /// Se entró a un grupo que se estaba creando: si el servidor no lo crea,
+  /// la conversación se cierra sola (el aviso explica y ofrece revisar).
+  bool _eraProvisional = false;
+  bool _cerrando = false;
 
   ChatEngine get _m => Locator.chat;
 
@@ -408,13 +853,19 @@ class _ChatScreenState extends State<ChatScreen> {
       final hay = _texto.text.trim().isNotEmpty;
       if (hay != _hayTexto) setState(() => _hayTexto = hay);
     });
+    _llegadas = _m.llegadas.listen((m) {
+      if (m.chatId == widget.chatId) SonidosChat.alRecibir();
+    });
+    // Abierto desde un aviso antes de tener la lista: se trae este chat.
+    if (_m.chat(widget.chatId) == null) unawaited(_m.refrescarChat(widget.chatId));
   }
 
   @override
   void dispose() {
     if (_m.chatAbierto == widget.chatId) _m.chatAbierto = null;
     _reloj?.cancel();
-    _grabadora.dispose();
+    unawaited(_llegadas?.cancel());
+    unawaited(_grabadora?.dispose());
     _texto.dispose();
     _scroll.dispose();
     super.dispose();
@@ -429,12 +880,53 @@ class _ChatScreenState extends State<ChatScreen> {
     return c.kind != 'CHANNEL' || c.soyAdmin;
   }
 
+  void _cerrarSiSeCayo() {
+    if (_cerrando) return;
+    _cerrando = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
+
   void _enviarTexto() {
     final t = _texto.text.trim();
     if (t.isEmpty) return;
     _texto.clear();
-    HapticFeedback.selectionClick();
+    Ajustes.I.tocar();
+    SonidosChat.alEnviar();
     _m.enviar(widget.chatId, tipo: 'texto', texto: t);
+  }
+
+  /// Con "Enter envía": Enter manda el mensaje y Mayús+Enter hace un salto
+  /// de línea (teclados físicos y tabletas). Sin el ajuste, Enter es salto.
+  KeyEventResult _teclaEnter(FocusNode _, KeyEvent e) {
+    if (!Ajustes.I.enterEnvia || e is! KeyDownEvent) return KeyEventResult.ignored;
+    if (e.logicalKey != LogicalKeyboardKey.enter && e.logicalKey != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final v = _texto.value;
+      final s = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
+      _texto.value = TextEditingValue(
+        text: v.text.replaceRange(s.start, s.end, '\n'),
+        selection: TextSelection.collapsed(offset: s.start + 1),
+      );
+      return KeyEventResult.handled;
+    }
+    _enviarTexto();
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _enviarFoto(ImageSource fuente) async {
+    final q = parametrosDeFoto();
+    // Volver de la cámara o la galería no debe pedir el desbloqueo.
+    final foto = await BloqueoHermanos.I.sinBloquear(
+      () => ImagePicker().pickImage(source: fuente, imageQuality: q.calidad, maxWidth: q.ancho),
+    );
+    if (foto == null) return;
+    final tam = await _tamanoDe(foto.path);
+    SonidosChat.alEnviar();
+    await _m.enviar(widget.chatId, tipo: 'foto', media: {'local': foto.path, 'name': foto.name, 'size': ?tam});
   }
 
   Future<void> _adjuntar() async {
@@ -451,59 +943,68 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (op == null) return;
     if (op == 'd') {
-      final r = await FilePicker.platform.pickFiles(withData: false);
+      final r = await BloqueoHermanos.I.sinBloquear(() => FilePicker.platform.pickFiles(withData: false));
       final f = r?.files.single;
       if (f?.path == null) return;
       if ((f!.size) > 24 * 1024 * 1024) {
         if (mounted) avisar(context, 'El documento puede pesar hasta 24 MB.');
         return;
       }
+      SonidosChat.alEnviar();
       await _m.enviar(widget.chatId, tipo: 'archivo', media: {'local': f.path, 'name': f.name, 'size': f.size});
       return;
     }
-    final foto = await ImagePicker().pickImage(
-      source: op == 'c' ? ImageSource.camera : ImageSource.gallery,
-      imageQuality: 80,
-      maxWidth: 1800,
-    );
-    if (foto == null) return;
-    await _m.enviar(widget.chatId, tipo: 'foto', media: {'local': foto.path, 'name': foto.name});
+    await _enviarFoto(op == 'c' ? ImageSource.camera : ImageSource.gallery);
   }
 
   Future<void> _grabar() async {
-    if (!await _grabadora.hasPermission()) {
+    final g = _grabadora ??= AudioRecorder();
+    if (!await g.hasPermission()) {
       if (mounted) avisar(context, 'Permite el micrófono para enviar notas de voz.');
       return;
     }
     final dir = await getTemporaryDirectory();
     final ruta = '${dir.path}${Platform.pathSeparator}nota_${DateTime.now().millisecondsSinceEpoch}.m4a';
-    await _grabadora.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000), path: ruta);
-    HapticFeedback.mediumImpact();
+    await g.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000), path: ruta);
+    Ajustes.I.tocar();
+    if (!mounted) return;
     setState(() => _grabandoDesde = DateTime.now());
-    _reloj = Timer.periodic(const Duration(milliseconds: 500), (_) => setState(() {}));
+    _reloj = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _terminarGrabacion({required bool enviar}) async {
     _reloj?.cancel();
     final desde = _grabandoDesde;
-    final ruta = await _grabadora.stop();
-    setState(() => _grabandoDesde = null);
+    final ruta = await _grabadora?.stop();
+    if (mounted) setState(() => _grabandoDesde = null);
     if (!enviar || ruta == null || desde == null) {
       if (ruta != null) unawaited(File(ruta).delete().then((_) {}, onError: (_) {}));
       return;
     }
     final ms = DateTime.now().difference(desde).inMilliseconds;
     if (ms < 800) return;
-    await _m.enviar(widget.chatId, tipo: 'audio', media: {'local': ruta, 'name': 'nota.m4a', 'duracion': ms});
+    final tam = await _tamanoDe(ruta);
+    SonidosChat.alEnviar();
+    await _m.enviar(widget.chatId, tipo: 'audio', media: {'local': ruta, 'name': 'nota.m4a', 'duracion': ms, 'size': ?tam});
+  }
+
+  String _subtitulo(ChatResumen? c) {
+    if (c == null) return '';
+    if (c.creando) return c.canal ? 'Creando el canal…' : 'Creando el grupo…';
+    if (c.directo) return 'Toca para ver información';
+    return '${c.miembros.length} miembros';
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _m,
+      listenable: Listenable.merge([_m, Ajustes.I]),
       builder: (context, _) {
         final c = _chat;
-        final otro = c?.otro(_yo);
+        if (c?.creando == true) _eraProvisional = true;
+        if (c == null && _eraProvisional) _cerrarSiSeCayo();
         final l = _m.mensajesCargados(widget.chatId).reversed.toList();
         return Scaffold(
           appBar: AppBar(
@@ -511,59 +1012,69 @@ class _ChatScreenState extends State<ChatScreen> {
             title: InkWell(
               onTap: () => context.push('/m/chat/${widget.chatId}/info'),
               child: Row(children: [
-                if (c?.directo == true)
-                  Avatar(name: otro?.displayName ?? '', url: otro?.photoUrl, size: 38)
-                else
-                  CircleAvatar(radius: 19, backgroundColor: GemPalette.sapphireWeak, child: Icon(Icons.groups_rounded, color: GemPalette.sapphire, size: 20)),
+                _AvatarChat(c: c, yo: _yo, tam: 38),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(c?.nombre(_yo) ?? 'Chat', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
-                    Text(
-                      c == null ? '' : (c.directo ? 'Toca para ver información' : '${c.miembros.length} miembros'),
-                      style: TextStyle(fontSize: 12, color: GemPalette.textMuted),
-                    ),
+                    Row(children: [
+                      Flexible(
+                        child: Text(c?.nombre(_yo) ?? 'Chat', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                      ),
+                      if (c?.silenciadoAhora == true)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 5),
+                          child: Icon(Icons.notifications_off_rounded, size: 15, color: GemPalette.textMuted, semanticLabel: 'Silenciado'),
+                        ),
+                    ]),
+                    Text(_subtitulo(c), style: TextStyle(fontSize: 12, color: GemPalette.textMuted)),
                   ]),
                 ),
               ]),
             ),
           ),
-          body: Column(children: [
-            if (!_m.conectado)
-              Container(
-                width: double.infinity,
-                color: GemPalette.topazWeak,
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Text('Conectando… lo que escribas sale apenas haya señal', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: GemPalette.topazText)),
+          body: DecoratedBox(
+            key: const ValueKey('fondo-chat'),
+            decoration: fondoDeChat(Ajustes.I.fondoChat, oscuro: GemPalette.current.isDark),
+            child: Column(children: [
+              if (!_m.conectado)
+                Container(
+                  width: double.infinity,
+                  color: GemPalette.topazWeak,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text('Conectando… lo que escribas sale apenas haya señal', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: GemPalette.topazText)),
+                ),
+              Expanded(
+                child: ListView.builder(
+                  controller: _scroll,
+                  reverse: true,
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  itemCount: l.length + 1,
+                  itemBuilder: (context, i) {
+                    if (i == l.length) return const _AvisoCifrado();
+                    final m = l[i];
+                    final anterior = i + 1 < l.length ? l[i + 1] : null;
+                    final cambiaDia = anterior == null || !_mismoDia(anterior.creado, m.creado);
+                    return Column(children: [
+                      if (cambiaDia) _SeparadorDia(m.creado),
+                      _Burbuja(
+                        m: m,
+                        grupo: c?.directo == false,
+                        nombre: c == null ? '' : _nombreDe(c, m.autorId),
+                        mismoAutorQueAntes: !cambiaDia && anterior.autorId == m.autorId,
+                      ),
+                    ]);
+                  },
+                ),
               ),
-            Expanded(
-              child: ListView.builder(
-                controller: _scroll,
-                reverse: true,
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                itemCount: l.length + 1,
-                itemBuilder: (context, i) {
-                  if (i == l.length) return const _AvisoCifrado();
-                  final m = l[i];
-                  final anterior = i + 1 < l.length ? l[i + 1] : null;
-                  final cambiaDia = anterior == null || !_mismoDia(anterior.creado, m.creado);
-                  return Column(children: [
-                    if (cambiaDia) _SeparadorDia(m.creado),
-                    _Burbuja(
-                      m: m,
-                      grupo: c?.directo == false,
-                      nombre: c == null ? '' : _nombreDe(c, m.autorId),
-                      mismoAutorQueAntes: !cambiaDia && anterior.autorId == m.autorId,
-                    ),
-                  ]);
-                },
-              ),
-            ),
-            if (_puedoEscribir) _barra() else Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text('Solo los administradores publican en este canal.', style: TextStyle(color: GemPalette.textMuted)),
-            ),
-          ]),
+              if (_puedoEscribir)
+                _barra()
+              else
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text('Solo los administradores publican en este canal.', style: TextStyle(color: GemPalette.textMuted)),
+                ),
+            ]),
+          ),
         );
       },
     );
@@ -572,6 +1083,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _barra() {
     final grabando = _grabandoDesde != null;
     final seg = grabando ? DateTime.now().difference(_grabandoDesde!).inSeconds : 0;
+    final enterEnvia = Ajustes.I.enterEnvia;
     return SafeArea(
       top: false,
       child: Padding(
@@ -593,27 +1105,34 @@ class _ChatScreenState extends State<ChatScreen> {
                   : Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
                       IconButton(tooltip: 'Adjuntar', icon: const Icon(Icons.attach_file_rounded), onPressed: _adjuntar),
                       Expanded(
-                        child: TextField(
-                          controller: _texto,
-                          minLines: 1,
-                          maxLines: 6,
-                          textCapitalization: TextCapitalization.sentences,
-                          decoration: const InputDecoration(
-                            hintText: 'Mensaje',
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
+                        child: Focus(
+                          onKeyEvent: _teclaEnter,
+                          child: TextField(
+                            controller: _texto,
+                            minLines: 1,
+                            maxLines: 6,
+                            textCapitalization: TextCapitalization.sentences,
+                            // Con "Enter envía", el teclado de la pantalla muestra
+                            // "Enviar" en lugar del salto de línea.
+                            keyboardType: enterEnvia ? TextInputType.text : TextInputType.multiline,
+                            textInputAction: enterEnvia ? TextInputAction.send : TextInputAction.newline,
+                            onSubmitted: enterEnvia ? (_) => _enviarTexto() : null,
+                            // Que el teclado no se cierre al enviar.
+                            onEditingComplete: enterEnvia ? () {} : null,
+                            decoration: const InputDecoration(
+                              hintText: 'Mensaje',
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                            ),
                           ),
                         ),
                       ),
                       IconButton(
                         tooltip: 'Cámara',
                         icon: const Icon(Icons.photo_camera_outlined),
-                        onPressed: () async {
-                          final f = await ImagePicker().pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1800);
-                          if (f != null) await _m.enviar(widget.chatId, tipo: 'foto', media: {'local': f.path, 'name': f.name});
-                        },
+                        onPressed: () => _enviarFoto(ImageSource.camera),
                       ),
                     ]),
             ),
@@ -771,26 +1290,31 @@ class _Burbuja extends StatelessWidget {
     } else if (op == 'denunciar') {
       // El servidor no puede leer el mensaje: quien denuncia decide mostrarlo.
       if (!await confirmar(context, titulo: 'Denunciar', texto: 'El texto de este mensaje se enviará al pastor para que lo revise. ¿Continuar?', si: 'Denunciar')) return;
-      try {
-        await Locator.memberApi.post<void>('/m/reports', {
-          'targetType': 'MESSAGE',
-          'targetId': m.autorId,
-          'reason': 'OFENSIVO',
-          'evidence': m.vistaPrevia,
-        });
-        if (context.mounted) avisar(context, 'Gracias. El pastor lo revisará.');
-      } catch (e) {
-        if (context.mounted) avisar(context, mensajeDe(e));
-      }
+      final cuerpo = {
+        'targetType': 'MESSAGE',
+        'targetId': m.autorId,
+        'reason': 'OFENSIVO',
+        'evidence': m.vistaPrevia,
+      };
+      // El agradecimiento sale de una vez; si no llega, el aviso lo dice y
+      // deja reintentar.
+      if (context.mounted) avisar(context, 'Gracias. El pastor lo revisará.');
+      unawaited(optimista<void>(
+        tarea: () => Locator.memberApi.post<void>('/m/reports', cuerpo),
+        queFallo: 'No se envió la denuncia',
+        vibrar: false,
+      ));
     }
   }
 }
 
-/// Bytes descifrados de un adjunto (se piden una vez por burbuja).
+/// Bytes descifrados de un adjunto (se piden una vez por burbuja). Con el
+/// ahorro de datos, lo que no está en el teléfono espera a que lo pidan.
 class _Descifrado extends StatefulWidget {
-  const _Descifrado({required this.m, required this.builder});
+  const _Descifrado({required this.m, required this.builder, this.porBajar});
   final MensajeLocal m;
   final Widget Function(BuildContext, Uint8List?) builder;
+  final Widget Function(BuildContext, VoidCallback bajar)? porBajar;
 
   @override
   State<_Descifrado> createState() => _DescifradoState();
@@ -799,10 +1323,31 @@ class _Descifrado extends StatefulWidget {
 class _DescifradoState extends State<_Descifrado> {
   Uint8List? _b;
   bool _error = false;
+  bool _esperaToque = false;
 
   @override
   void initState() {
     super.initState();
+    final media = widget.m.media;
+    if (media == null) return;
+    if (Ajustes.I.ahorroDatos && widget.porBajar != null) {
+      // Lo que ya está en el teléfono se abre solo; lo demás, al tocarlo.
+      Locator.chat.archivoEnTelefono(media, widget.m.id).then((ya) {
+        if (!mounted) return;
+        if (ya) {
+          _cargar();
+        } else {
+          setState(() => _esperaToque = true);
+        }
+      }, onError: (Object _) {
+        if (mounted) setState(() => _esperaToque = true);
+      });
+      return;
+    }
+    _cargar();
+  }
+
+  void _cargar() {
     final media = widget.m.media;
     if (media == null) return;
     Locator.chat.archivo(media, widget.m.id).then((b) {
@@ -812,10 +1357,17 @@ class _DescifradoState extends State<_Descifrado> {
     });
   }
 
+  void _bajar() {
+    setState(() => _esperaToque = false);
+    _cargar();
+  }
+
   @override
-  Widget build(BuildContext context) => _error
-      ? Text('No se pudo abrir el archivo.', style: TextStyle(color: GemPalette.textMuted))
-      : widget.builder(context, _b);
+  Widget build(BuildContext context) {
+    if (_error) return Text('No se pudo abrir el archivo.', style: TextStyle(color: GemPalette.textMuted));
+    if (_esperaToque) return widget.porBajar!(context, _bajar);
+    return widget.builder(context, _b);
+  }
 }
 
 class _Foto extends StatelessWidget {
@@ -825,6 +1377,33 @@ class _Foto extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _Descifrado(
         m: m,
+        porBajar: (context, bajar) {
+          final tam = (m.media?['size'] as num?)?.toInt();
+          return Semantics(
+            button: true,
+            label: 'Descargar la foto',
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: bajar,
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                width: 220,
+                height: 180,
+                decoration: BoxDecoration(color: GemPalette.chip, borderRadius: BorderRadius.circular(12)),
+                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: Colors.black.withValues(alpha: 0.35),
+                    child: const Icon(Icons.download_rounded, color: Colors.white),
+                  ),
+                  const SizedBox(height: 10),
+                  Text('Toca para ver la foto', style: TextStyle(fontWeight: FontWeight.w700, color: GemPalette.textPrimary)),
+                  if (tam != null) Text(_peso(tam), style: TextStyle(fontSize: 12, color: GemPalette.textMuted)),
+                ]),
+              ),
+            ),
+          );
+        },
         builder: (context, b) => ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: b == null
@@ -852,6 +1431,7 @@ class _Archivo extends StatelessWidget {
   Widget build(BuildContext context) {
     final nombre = m.media?['name'] as String? ?? 'Documento';
     final tam = (m.media?['size'] as num?)?.toInt() ?? 0;
+    // Los documentos nunca se bajan solos: solo al tocarlos.
     return InkWell(
       onTap: () async {
         try {
@@ -867,7 +1447,7 @@ class _Archivo extends StatelessWidget {
         Flexible(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(nombre, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-            if (tam > 0) Text('${(tam / 1024).toStringAsFixed(0)} KB · toca para guardar', style: TextStyle(fontSize: 12, color: GemPalette.textMuted)),
+            if (tam > 0) Text('${_peso(tam)} · toca para guardar', style: TextStyle(fontSize: 12, color: GemPalette.textMuted)),
           ]),
         ),
       ]),
@@ -898,6 +1478,8 @@ class _FuenteEnMemoria extends StreamAudioSource {
     );
   }
 }
+
+String _textoVelocidad(double v) => v == 1.5 ? '1,5x' : '${v.toInt()}x';
 
 class _NotaDeVoz extends StatefulWidget {
   const _NotaDeVoz({required this.m});
@@ -943,8 +1525,22 @@ class _NotaDeVozState extends State<_NotaDeVoz> {
       await p.pause();
     } else {
       if (p.processingState == ProcessingState.completed) await p.seek(Duration.zero);
+      await p.setSpeed(Ajustes.I.velocidadVoz);
       await p.play();
     }
+  }
+
+  /// 1x → 1,5x → 2x → 1x. Queda guardada para las demás notas.
+  void _cambiarVelocidad() {
+    final v = switch (Ajustes.I.velocidadVoz) {
+      1.0 => 1.5,
+      1.5 => 2.0,
+      _ => 1.0,
+    };
+    Ajustes.I.tocar();
+    unawaited(Ajustes.I.setVelocidadVoz(v));
+    unawaited(_p?.setSpeed(v));
+    setState(() {});
   }
 
   @override
@@ -952,9 +1548,13 @@ class _NotaDeVozState extends State<_NotaDeVoz> {
     final total = Duration(milliseconds: (widget.m.media?['duracion'] as num?)?.toInt() ?? 0);
     final pos = _p?.position ?? Duration.zero;
     final prog = total.inMilliseconds == 0 ? 0.0 : (pos.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
+    final tam = (widget.m.media?['size'] as num?)?.toInt();
+    // Con el ahorro de datos se dice cuánto pesa antes de bajarla.
+    final porBajar = _p == null && Ajustes.I.ahorroDatos && !widget.m.mio && tam != null;
+    final v = Ajustes.I.velocidadVoz;
     String t(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
     return SizedBox(
-      width: 220,
+      width: 240,
       child: Row(children: [
         IconButton(
           tooltip: _p?.playing == true ? 'Pausar' : 'Reproducir',
@@ -967,8 +1567,30 @@ class _NotaDeVozState extends State<_NotaDeVoz> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             LinearProgressIndicator(value: prog, minHeight: 4, borderRadius: BorderRadius.circular(4)),
             const SizedBox(height: 4),
-            Text(_p?.playing == true ? t(pos) : t(total), style: TextStyle(fontSize: 11.5, color: GemPalette.textMuted)),
+            Text(
+              _p?.playing == true ? t(pos) : (porBajar ? '${t(total)} · ${_peso(tam)}' : t(total)),
+              style: TextStyle(fontSize: 11.5, color: GemPalette.textMuted),
+            ),
           ]),
+        ),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: 'Velocidad de reproducción',
+          child: Semantics(
+            button: true,
+            label: 'Velocidad ${_textoVelocidad(v)}',
+            excludeSemantics: true,
+            child: InkWell(
+              key: const ValueKey('velocidad-voz'),
+              onTap: _cambiarVelocidad,
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(color: GemPalette.chip, borderRadius: BorderRadius.circular(10)),
+                child: Text(_textoVelocidad(v), style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: GemPalette.textPrimary)),
+              ),
+            ),
+          ),
         ),
       ]),
     );
@@ -977,32 +1599,148 @@ class _NotaDeVozState extends State<_NotaDeVoz> {
 
 /* ───────────────────────── Información del chat ───────────────────────── */
 
-class ChatInfoScreen extends StatelessWidget {
+/// Nombre de un grupo o canal: de 2 a 80 letras (lo mismo que pide el servidor).
+Future<String?> _pedirNombre(BuildContext context, {required String inicial}) {
+  final c = TextEditingController(text: inicial);
+  String? error;
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) {
+        void listo() {
+          final t = c.text.trim();
+          if (t.length < 2) {
+            setState(() => error = 'Escribe al menos dos letras.');
+            return;
+          }
+          Navigator.pop(ctx, t);
+        }
+
+        return AlertDialog(
+          title: const Text('Nombre'),
+          content: TextField(
+            controller: c,
+            autofocus: true,
+            maxLength: 80,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(errorText: error),
+            onSubmitted: (_) => listo(),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            FilledButton(onPressed: listo, child: const Text('Guardar')),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class ChatInfoScreen extends StatefulWidget {
   const ChatInfoScreen({super.key, required this.chatId});
   final String chatId;
+
+  @override
+  State<ChatInfoScreen> createState() => _ChatInfoScreenState();
+}
+
+class _ChatInfoScreenState extends State<ChatInfoScreen> {
+  bool _buscado = true;
+
+  @override
+  void initState() {
+    super.initState();
+    // Abierto antes de tener la lista (por ejemplo, desde un aviso): se trae.
+    if (Locator.chat.chat(widget.chatId) == null) {
+      _buscado = false;
+      Locator.chat.refrescarChat(widget.chatId).whenComplete(() {
+        if (mounted) setState(() => _buscado = true);
+      });
+    }
+  }
+
+  Widget _opciones(ChatResumen c) {
+    final m = Locator.chat;
+    final mudo = c.silenciadoAhora;
+    final listo = !c.creando;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      MarcaPendiente(
+        pendiente: m.enVuelo(c.id, 'silencio'),
+        child: SwitchListTile(
+          secondary: Icon(mudo ? Icons.notifications_off_outlined : Icons.notifications_none_rounded),
+          title: const Text('Silenciar'),
+          subtitle: Text(mudo ? _hastaCuando(c) : 'Te llegan avisos de este chat'),
+          value: mudo,
+          onChanged: !listo
+              ? null
+              : (v) {
+                  if (v) {
+                    elegirSilencio(context, c);
+                  } else {
+                    unawaited(m.dejarDeSilenciar(c.id));
+                  }
+                },
+        ),
+      ),
+      MarcaPendiente(
+        pendiente: m.enVuelo(c.id, 'fijado'),
+        child: SwitchListTile(
+          secondary: const Icon(Icons.push_pin_outlined),
+          title: const Text('Fijar arriba'),
+          subtitle: const Text('Hasta 3 chats quedan de primeros en tu lista'),
+          value: c.fijado,
+          onChanged: !listo ? null : (_) => alternarFijado(context, c),
+        ),
+      ),
+      MarcaPendiente(
+        pendiente: m.enVuelo(c.id, 'archivo'),
+        child: ListTile(
+          leading: Icon(c.archivado ? Icons.unarchive_outlined : Icons.archive_outlined),
+          title: Text(c.archivado ? 'Sacar de Archivados' : 'Archivar'),
+          subtitle: c.archivado ? null : const Text('Sale de tu lista; vuelve si alguien escribe'),
+          enabled: listo,
+          onTap: () => alternarArchivado(context, c),
+        ),
+      ),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
     final m = Locator.chat;
     final yo = Locator.member.yo!.id;
+    final chatId = widget.chatId;
     return ListenableBuilder(
       listenable: m,
       builder: (context, _) {
         final c = m.chat(chatId);
-        if (c == null) return Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator()));
+        if (c == null) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: _buscado
+                ? const Vacio(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    titulo: 'Este chat ya no está',
+                    texto: 'Puede que hayas salido o que ya no exista.',
+                  )
+                : const Esqueleto(filas: 5),
+          );
+        }
         final otro = c.otro(yo);
+        final presentes = c.miembros.where((x) => !x.saliendo).length;
         return Scaffold(
-          appBar: AppBar(title: Text(c.directo ? 'Información' : (c.kind == 'CHANNEL' ? 'Canal' : 'Grupo'))),
+          appBar: AppBar(title: Text(c.directo ? 'Información' : (c.canal ? 'Canal' : 'Grupo'))),
           body: ListView(children: [
             const SizedBox(height: 16),
-            Center(
-              child: c.directo
-                  ? Avatar(name: otro?.displayName ?? '', url: otro?.photoUrl, size: 90)
-                  : CircleAvatar(radius: 45, backgroundColor: GemPalette.sapphireWeak, child: Icon(Icons.groups_rounded, size: 44, color: GemPalette.sapphire)),
-            ),
+            Center(child: _AvatarChat(c: c, yo: yo, tam: 90)),
             const SizedBox(height: 10),
-            Text(c.nombre(yo), textAlign: TextAlign.center, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: GemPalette.textPrimary)),
+            MarcaPendiente(
+              pendiente: m.enVuelo(c.id, 'titulo'),
+              child: Text(c.nombre(yo), textAlign: TextAlign.center, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: GemPalette.textPrimary)),
+            ),
             const SizedBox(height: 14),
+            _opciones(c),
+            const Divider(),
             if (c.directo && otro != null) ...[
               ListTile(leading: const Icon(Icons.person_outline_rounded), title: const Text('Ver perfil'), onTap: () => context.push('/m/hermano/${otro.id}')),
               ListTile(
@@ -1016,24 +1754,34 @@ class ChatInfoScreen extends StatelessWidget {
                 title: Text('Bloquear a ${otro.displayName}', style: TextStyle(color: GemPalette.danger)),
                 onTap: () async {
                   if (!await confirmar(context, titulo: 'Bloquear', texto: 'No podrán escribirse ni ver lo del otro.', si: 'Bloquear')) return;
-                  await Locator.m.block(otro.id, true);
-                  if (context.mounted) context.go('/m?tab=mensajes');
+                  if (!context.mounted) return;
+                  final router = GoRouter.of(context);
+                  // Se vuelve a la lista de una vez; si el servidor no lo
+                  // guarda, el aviso lo dice y deja reintentar.
+                  unawaited(optimista<void>(
+                    tarea: () => Locator.m.block(otro.id, true),
+                    // El muro deja de mostrar lo suyo en su próximo refresco.
+                    confirmar: (_) => MuroAlmacen.I.olvidarDecisiones(otro.id),
+                    queFallo: 'No se pudo bloquear a ${otro.displayName}',
+                  ));
+                  router.go('/m?tab=mensajes');
                 },
               ),
             ] else ...[
-              if (c.soyAdmin) ...[
+              if (c.creando)
+                ListTile(
+                  leading: const Icon(Icons.schedule_rounded),
+                  title: Text(c.canal ? 'Creando el canal…' : 'Creando el grupo…'),
+                  subtitle: const Text('Ya puedes escribir: lo que mandes sale apenas quede creado.'),
+                )
+              else if (c.soyAdmin) ...[
                 ListTile(
                   leading: const Icon(Icons.edit_outlined),
                   title: const Text('Cambiar el nombre'),
                   onTap: () async {
-                    final t = await pedirTexto(context, titulo: 'Nombre', inicial: c.title ?? '');
-                    if (t == null) return;
-                    try {
-                      await Locator.memberApi.patch<void>('/m/chat/$chatId', {'title': t.split('\n').first});
-                      await m.refrescarChat(chatId);
-                    } catch (e) {
-                      if (context.mounted) avisar(context, mensajeDe(e));
-                    }
+                    final t = await _pedirNombre(context, inicial: c.title ?? '');
+                    if (t == null || t == c.title) return;
+                    unawaited(m.renombrar(c.id, t));
                   },
                 ),
                 ListTile(
@@ -1044,62 +1792,61 @@ class ChatInfoScreen extends StatelessWidget {
                       builder: (_) => ElegirHermanos(excluir: c.miembros.map((x) => x.id).toSet()),
                     ));
                     if (l == null || l.isEmpty) return;
-                    try {
-                      await Locator.memberApi.post<void>('/m/chat/$chatId/members', {'memberIds': l.map((h) => h.id).toList()});
-                      await m.refrescarChat(chatId);
-                    } catch (e) {
-                      if (context.mounted) avisar(context, mensajeDe(e));
-                    }
+                    unawaited(m.agregarMiembros(
+                      c.id,
+                      [for (final h in l) MiembroChat(id: h.id, displayName: h.displayName, photoUrl: h.photoUrl, admin: false)],
+                      alOmitir: (o) => avisarOmitidos(o.length),
+                    ));
                   },
                 ),
               ],
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                child: Text('${c.miembros.length} miembros', style: TextStyle(fontWeight: FontWeight.w800, color: GemPalette.textMuted)),
+                child: Text('$presentes miembros', style: TextStyle(fontWeight: FontWeight.w800, color: GemPalette.textMuted)),
               ),
               for (final x in c.miembros)
-                ListTile(
-                  leading: Avatar(name: x.displayName, url: x.photoUrl, size: 40),
-                  title: Text(x.id == yo ? '${x.displayName} (tú)' : x.displayName),
-                  subtitle: x.admin ? const Text('Administrador') : null,
-                  trailing: c.soyAdmin && x.id != yo
-                      ? PopupMenuButton<String>(
-                          tooltip: 'Opciones',
-                          onSelected: (v) async {
-                            try {
-                              if (v == 'sacar') {
-                                await Locator.memberApi.delete<void>('/m/chat/$chatId/members/${x.id}');
-                              } else {
-                                await Locator.memberApi.put<void>('/m/chat/$chatId/members/${x.id}/role', {'role': x.admin ? 'MEMBER' : 'ADMIN'});
+                MarcaPendiente(
+                  key: ValueKey('miembro-${x.id}'),
+                  pendiente: x.pendiente,
+                  borrando: x.saliendo,
+                  child: ListTile(
+                    leading: Avatar(name: x.displayName, url: x.photoUrl, size: 40),
+                    title: Text(x.id == yo ? '${x.displayName} (tú)' : x.displayName),
+                    subtitle: x.agregando ? const Text('Agregando…') : (x.admin ? const Text('Administrador') : null),
+                    trailing: c.soyAdmin && !c.creando && x.id != yo && !x.pendiente && !x.saliendo
+                        ? PopupMenuButton<String>(
+                            tooltip: 'Opciones',
+                            onSelected: (v) async {
+                              if (v == 'rol') {
+                                unawaited(m.cambiarRol(c.id, x.id, !x.admin));
+                                return;
                               }
-                              await m.refrescarChat(chatId);
-                            } catch (e) {
-                              if (context.mounted) avisar(context, mensajeDe(e));
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(value: 'rol', child: Text(x.admin ? 'Quitar de administradores' : 'Hacer administrador')),
-                            const PopupMenuItem(value: 'sacar', child: Text('Sacar del grupo')),
-                          ],
-                        )
-                      : null,
-                  onTap: x.id == yo ? null : () => context.push('/m/hermano/${x.id}'),
+                              if (!await confirmar(context, titulo: 'Sacar del grupo', texto: '¿Sacar a ${x.displayName} de "${c.nombre(yo)}"?', si: 'Sacar', peligroso: true)) return;
+                              unawaited(m.sacarMiembro(c.id, x.id));
+                            },
+                            itemBuilder: (_) => [
+                              PopupMenuItem(value: 'rol', child: Text(x.admin ? 'Quitar de administradores' : 'Hacer administrador')),
+                              const PopupMenuItem(value: 'sacar', child: Text('Sacar del grupo')),
+                            ],
+                          )
+                        : null,
+                    onTap: x.id == yo ? null : () => context.push('/m/hermano/${x.id}'),
+                  ),
                 ),
-              const Divider(),
-              ListTile(
-                leading: Icon(Icons.logout_rounded, color: GemPalette.danger),
-                title: Text('Salir del grupo', style: TextStyle(color: GemPalette.danger)),
-                onTap: () async {
-                  if (!await confirmar(context, titulo: 'Salir', texto: '¿Salir de "${c.nombre(yo)}"?', si: 'Salir', peligroso: true)) return;
-                  try {
-                    await Locator.memberApi.delete<void>('/m/chat/$chatId/members/$yo');
-                    m.chats.removeWhere((x) => x.id == chatId);
-                    if (context.mounted) context.go('/m?tab=mensajes');
-                  } catch (e) {
-                    if (context.mounted) avisar(context, mensajeDe(e));
-                  }
-                },
-              ),
+              if (!c.creando) ...[
+                const Divider(),
+                ListTile(
+                  leading: Icon(Icons.logout_rounded, color: GemPalette.danger),
+                  title: Text(c.canal ? 'Salir del canal' : 'Salir del grupo', style: TextStyle(color: GemPalette.danger)),
+                  onTap: () async {
+                    if (!await confirmar(context, titulo: 'Salir', texto: '¿Salir de "${c.nombre(yo)}"?', si: 'Salir', peligroso: true)) return;
+                    if (!context.mounted) return;
+                    final router = GoRouter.of(context);
+                    unawaited(m.salir(c.id));
+                    router.go('/m?tab=mensajes');
+                  },
+                ),
+              ],
             ],
           ]),
         );
@@ -1108,18 +1855,26 @@ class ChatInfoScreen extends StatelessWidget {
   }
 }
 
-class NumeroSeguridadScreen extends StatelessWidget {
+class NumeroSeguridadScreen extends StatefulWidget {
   const NumeroSeguridadScreen({super.key, required this.miembro});
   final MiembroChat miembro;
+
+  @override
+  State<NumeroSeguridadScreen> createState() => _NumeroSeguridadScreenState();
+}
+
+class _NumeroSeguridadScreenState extends State<NumeroSeguridadScreen> {
+  // Se calcula una vez (no en cada redibujo). No se guarda en ningún lado.
+  late final Future<String?> _numero = Locator.chat.numeroDeSeguridadCon(widget.miembro.id);
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Verificar el cifrado')),
       body: FutureBuilder<String?>(
-        future: Locator.chat.numeroDeSeguridadCon(miembro.id),
+        future: _numero,
         builder: (context, s) {
-          if (s.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
+          if (s.connectionState != ConnectionState.done) return const SizedBox.shrink();
           final n = s.data;
           if (n == null) {
             return const Vacio(icon: Icons.info_outline_rounded, titulo: 'Todavía no hay sesión', texto: 'Escríbanse al menos un mensaje y vuelve aquí.');
@@ -1127,7 +1882,7 @@ class NumeroSeguridadScreen extends StatelessWidget {
           final grupos = n.split(' ');
           return ListView(padding: const EdgeInsets.all(24), children: [
             Text(
-              'Si en el teléfono de ${miembro.displayName} aparecen los mismos números, nadie se metió en medio de su conversación.',
+              'Si en el teléfono de ${widget.miembro.displayName} aparecen los mismos números, nadie se metió en medio de su conversación.',
               textAlign: TextAlign.center,
               style: TextStyle(color: GemPalette.textMuted, height: 1.45),
             ),
@@ -1163,7 +1918,17 @@ class _EscribirAScreenState extends State<EscribirAScreen> {
   @override
   void initState() {
     super.initState();
-    Locator.chat.abrirDirecto(widget.memberId).then((id) {
+    final ya = Locator.chat.directoCon(widget.memberId);
+    if (ya != null) {
+      // Ya hay chat: se entra de una vez, sin preguntarle al servidor.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.pushReplacement('/m/chat/$ya');
+      });
+      return;
+    }
+    // Chat nuevo: el servidor da el id y revisa la privacidad de la otra
+    // persona. Mientras, gira el indicador de la esquina.
+    Sincronia.I.seguir(Locator.chat.abrirDirecto(widget.memberId)).then((id) {
       if (mounted) context.pushReplacement('/m/chat/$id');
     }).catchError((Object e) {
       if (mounted) setState(() => _error = mensajeDe(e));
@@ -1172,9 +1937,9 @@ class _EscribirAScreenState extends State<EscribirAScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(),
+        appBar: AppBar(title: _error == null ? const Text('Abriendo el chat…') : null),
         body: _error == null
-            ? const Center(child: CircularProgressIndicator())
+            ? const SizedBox.shrink()
             : Vacio(icon: Icons.chat_bubble_outline_rounded, titulo: 'No se pudo abrir el chat', texto: _error),
       );
 }

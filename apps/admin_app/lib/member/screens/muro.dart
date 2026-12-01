@@ -2,15 +2,20 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../core/ajustes/ajustes_app.dart';
+import '../../core/router.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../member_api.dart';
 import '../member_models.dart';
 import '../member_widgets.dart';
+import '../muro_almacen.dart';
+import '../bloqueo_hermanos.dart';
 
 /* ───────────────────────── Inicio (muro) ───────────────────────── */
 
@@ -30,13 +35,24 @@ class FeedTabState extends State<FeedTab> {
   };
 
   String _filtro = 'all';
+
+  /// Filtro cuyos datos están en [_items] (null mientras llegan los del
+  /// filtro recién elegido).
+  String? _filtroMostrado;
   final List<Publicacion> _items = [];
   List<Publicacion> _urgentes = const [];
   bool _cargando = true;
-  bool _hayMas = true;
+  bool _hayMas = false;
   bool _cargandoMas = false;
+  bool _sinConexion = false;
   String? _error;
+
+  /// Cada recarga lleva un número: si llega tarde la respuesta de una
+  /// anterior (por ejemplo, de otro filtro), se descarta.
+  int _pedido = 0;
+  late int _nuevasVistas;
   final _scroll = ScrollController();
+  late final MuroAlmacen _a = MuroAlmacen.I;
 
   @override
   void initState() {
@@ -44,49 +60,125 @@ class FeedTabState extends State<FeedTab> {
     _scroll.addListener(() {
       if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 600) _masAbajo();
     });
+    _nuevasVistas = _a.nuevas;
+    _a.addListener(_alCambiarAlmacen);
+    _a.pideRefresco.addListener(_alPedirRefresco);
     recargar();
   }
 
   @override
   void dispose() {
+    _a.removeListener(_alCambiarAlmacen);
+    _a.pideRefresco.removeListener(_alPedirRefresco);
     _scroll.dispose();
     super.dispose();
   }
 
+  void _alCambiarAlmacen() {
+    if (!mounted) return;
+    if (_a.nuevas != _nuevasVistas) {
+      // Se empezó a publicar algo: se sube para verlo arriba.
+      _nuevasVistas = _a.nuevas;
+      WidgetsBinding.instance.addPostFrameCallback((_) => subirAlInicio());
+    }
+    setState(() {});
+  }
+
+  /// Algo se confirmó (publicar, borrar, bloquear…): lo guardado en el
+  /// teléfono quedó viejo y se trae de nuevo por detrás.
+  void _alPedirRefresco() {
+    if (mounted) recargar();
+  }
+
+  static bool _encaja(Publicacion p, String filtro) => switch (filtro) {
+        'prayers' => p.kind != TipoPublicacion.post,
+        'posts' => p.kind == TipoPublicacion.post,
+        'church' => p.mine || (p.author.churchName != null && p.author.churchName == Locator.member.yo?.churchName),
+        _ => true,
+      };
+
+  /// Trae la primera página. Lo guardado en el teléfono se ve al instante y
+  /// lo nuevo llega por detrás (con el indicador de la esquina): la lista
+  /// nunca se cambia por una rueda de carga.
   Future<void> recargar() async {
-    setState(() {
-      _cargando = _items.isEmpty;
-      _error = null;
-    });
+    final mio = ++_pedido;
+    final filtro = _filtro;
+    final pedidoEn = DateTime.now();
+    final urgentes = _cargarUrgentes();
     try {
-      final r = await Future.wait([
-        Locator.m.feed(filter: _filtro),
-        Locator.m.urgent(),
-      ]);
-      final pagina = r[0] as dynamic;
-      if (!mounted) return;
+      final pagina = await Locator.m.feed(
+        filter: filtro,
+        enCache: (g) {
+          // Lo guardado solo sirve si no hay ya algo de este filtro en pantalla.
+          if (!mounted || mio != _pedido || (_filtroMostrado == filtro && _items.isNotEmpty)) return;
+          final l = _a.unificar(g.items);
+          setState(() {
+            _items
+              ..clear()
+              ..addAll(l);
+            _hayMas = g.hasMore;
+            _filtroMostrado = filtro;
+            _cargando = false;
+          });
+        },
+      );
+      if (!mounted || mio != _pedido) return;
+      final l = _a.unificar(pagina.items, pedidoEn: pedidoEn, delMuro: true);
       setState(() {
         _items
           ..clear()
-          ..addAll(pagina.items as List<Publicacion>);
-        _hayMas = pagina.hasMore as bool;
-        _urgentes = r[1] as List<Publicacion>;
+          ..addAll(l);
+        _hayMas = pagina.hasMore;
+        _filtroMostrado = filtro;
+        _cargando = false;
+        _sinConexion = false;
+        _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = mensajeDe(e));
-    } finally {
-      if (mounted) setState(() => _cargando = false);
+      if (!mounted || mio != _pedido) return;
+      final nada = _items.isEmpty;
+      setState(() {
+        _cargando = false;
+        if (nada) {
+          _error = Sincronia.motivoDe(e);
+        } else if (Sincronia.esDeRed(e)) {
+          _sinConexion = true;
+        }
+      });
+      // Con el muro a la vista, un fallo que no es de red se cuenta abajo.
+      if (!nada && !Sincronia.esDeRed(e)) Sincronia.I.avisarFallo('No se pudo actualizar el muro', e);
+    }
+    await urgentes;
+  }
+
+  Future<void> _cargarUrgentes() async {
+    final pedidoEn = DateTime.now();
+    try {
+      final l = await Locator.m.urgent(enCache: (g) {
+        if (!mounted || _urgentes.isNotEmpty) return;
+        final u = _a.unificar(g);
+        setState(() => _urgentes = u);
+      });
+      if (!mounted) return;
+      final u = _a.unificar(l, pedidoEn: pedidoEn, delMuro: true);
+      setState(() => _urgentes = u);
+    } catch (_) {
+      // La franja es un extra: si falla, queda lo último que se vio.
     }
   }
 
   Future<void> _masAbajo() async {
-    if (!_hayMas || _cargandoMas || _items.isEmpty) return;
+    if (!_hayMas || _cargandoMas || _items.isEmpty || _filtroMostrado != _filtro) return;
     _cargandoMas = true;
+    final mio = _pedido;
+    final pedidoEn = DateTime.now();
     try {
       final p = await Locator.m.feed(filter: _filtro, before: _items.last.createdAt);
-      if (!mounted) return;
+      if (!mounted || mio != _pedido) return;
+      final ya = {for (final x in _items) x.id};
+      final l = _a.unificar(p.items.where((x) => !ya.contains(x.id)), pedidoEn: pedidoEn, delMuro: true);
       setState(() {
-        _items.addAll(p.items);
+        _items.addAll(l);
         _hayMas = p.hasMore;
       });
     } catch (_) {
@@ -97,23 +189,82 @@ class FeedTabState extends State<FeedTab> {
   }
 
   void subirAlInicio() {
-    if (_scroll.hasClients) {
+    if (!_scroll.hasClients) return;
+    if (animacionesActivas(context)) {
       _scroll.animateTo(0, duration: const Duration(milliseconds: 380), curve: Curves.easeOutCubic);
+    } else {
+      _scroll.jumpTo(0);
     }
   }
 
-  void _quitar(String id) => setState(() => _items.removeWhere((p) => p.id == id));
+  void _cambiarFiltro(String f) {
+    if (_filtro == f) return;
+    // Vista inmediata: lo que ya está cargado y encaja con el filtro. Luego
+    // llega lo guardado de ese filtro y después lo del servidor.
+    final quedan = _items.where((p) => _encaja(p, f)).toList();
+    setState(() {
+      _filtro = f;
+      _items
+        ..clear()
+        ..addAll(quedan);
+      _filtroMostrado = null;
+      _hayMas = false;
+      _cargando = quedan.isEmpty;
+      _error = null;
+    });
+    recargar();
+  }
+
+  /// Lo que se publica desde el teléfono va arriba; lo recién confirmado se
+  /// intercala por fecha hasta que el servidor lo traiga en su lista.
+  List<Publicacion> _lista() {
+    bool encaja(Publicacion p) => _encaja(p, _filtro);
+    final provisionales = _a.provisionales(encaja);
+    final vistos = <String>{for (final p in provisionales) p.id};
+    final base = <Publicacion>[];
+    for (final p in _items) {
+      if (vistos.add(p.id) && _a.visible(p)) base.add(_a.vigente(p));
+    }
+    for (final r in _a.recientes(encaja)) {
+      if (!vistos.add(r.id)) continue;
+      final i = base.indexWhere((p) => p.createdAt.isBefore(r.createdAt));
+      if (i >= 0) {
+        base.insert(i, r);
+      } else if (!_hayMas) {
+        base.add(r);
+      }
+    }
+    return [...provisionales, ...base];
+  }
+
+  void _reintentar() {
+    setState(() {
+      _error = null;
+      _cargando = true;
+    });
+    recargar();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final lista = _lista();
+    final urgentes = [
+      for (final p in _urgentes)
+        if (_a.visible(p)) _a.vigente(p),
+    ];
     return RefreshIndicator(
       onRefresh: recargar,
       child: CustomScrollView(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if (_urgentes.isNotEmpty)
-            SliverToBoxAdapter(child: _FranjaUrgentes(items: _urgentes)),
+          if (_sinConexion || (_error != null && lista.isNotEmpty))
+            SliverToBoxAdapter(
+              child: AvisoSinConexion(
+                texto: _sinConexion ? 'Sin conexión. Ves lo último que se cargó.' : 'No se pudo cargar el muro. $_error',
+              ),
+            ),
+          if (urgentes.isNotEmpty) SliverToBoxAdapter(child: _FranjaUrgentes(items: urgentes)),
           SliverToBoxAdapter(
             child: SizedBox(
               height: 54,
@@ -127,23 +278,16 @@ class FeedTabState extends State<FeedTab> {
                       child: ChoiceChip(
                         label: Text(f.value),
                         selected: _filtro == f.key,
-                        onSelected: (_) {
-                          if (_filtro == f.key) return;
-                          setState(() {
-                            _filtro = f.key;
-                            _items.clear();
-                          });
-                          recargar();
-                        },
+                        onSelected: (_) => _cambiarFiltro(f.key),
                       ),
                     ),
                 ],
               ),
             ),
           ),
-          if (_cargando)
-            const SliverFillRemaining(child: Center(child: CircularProgressIndicator()))
-          else if (_error != null && _items.isEmpty)
+          if (_cargando && lista.isEmpty)
+            const SliverFillRemaining(child: Esqueleto(filas: 4, alto: 112))
+          else if (_error != null && lista.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Vacio(
@@ -151,10 +295,10 @@ class FeedTabState extends State<FeedTab> {
                 titulo: 'No pudimos cargar el muro',
                 texto: _error,
                 accion: 'Reintentar',
-                onAccion: recargar,
+                onAccion: _reintentar,
               ),
             )
-          else if (_items.isEmpty)
+          else if (lista.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Vacio(
@@ -167,19 +311,19 @@ class FeedTabState extends State<FeedTab> {
             )
           else
             SliverList.builder(
-              itemCount: _items.length + (_hayMas ? 1 : 0),
+              itemCount: lista.length + (_hayMas ? 1 : 0),
               itemBuilder: (context, i) {
-                if (i == _items.length) {
+                if (i == lista.length) {
                   return const Padding(
                     padding: EdgeInsets.all(20),
                     child: Center(child: CircularProgressIndicator(strokeWidth: 2.4)),
                   );
                 }
-                final p = _items[i];
-                return PostCard(
+                final p = lista[i];
+                final tarjeta = PostCard(post: p);
+                return KeyedSubtree(
                   key: ValueKey(p.id),
-                  post: p,
-                  onBorrada: () => _quitar(p.id),
+                  child: _a.provisional(p.id) ? AparecerSuave(child: tarjeta) : tarjeta,
                 );
               },
             ),
@@ -225,6 +369,7 @@ class _FranjaUrgentes extends StatelessWidget {
               itemBuilder: (context, i) {
                 final p = items[i];
                 return InkWell(
+                  key: ValueKey(p.id),
                   borderRadius: BorderRadius.circular(18),
                   onTap: () => context.push('/m/post/${p.id}'),
                   child: Container(
@@ -280,10 +425,15 @@ class _FranjaUrgentes extends StatelessWidget {
 
 /* ───────────────────────── Tarjeta de publicación ───────────────────────── */
 
+/// Tarjeta de una publicación. Escucha el estado compartido del muro: lo que
+/// se haga con ella (aquí o en otra pantalla) se ve de inmediato.
 class PostCard extends StatefulWidget {
   const PostCard({super.key, required this.post, this.onBorrada, this.enDetalle = false});
 
   final Publicacion post;
+
+  /// Se llama cuando el servidor confirmó que se borró o que se bloqueó a
+  /// quien la escribió (la tarjeta ya se había ocultado al tocar).
   final VoidCallback? onBorrada;
   final bool enDetalle;
 
@@ -292,62 +442,17 @@ class PostCard extends StatefulWidget {
 }
 
 class _PostCardState extends State<PostCard> {
-  Publicacion get p => widget.post;
+  MuroAlmacen get _a => MuroAlmacen.I;
+  Publicacion get p => _a.vigente(widget.post);
   bool _expandido = false;
 
-  /// "Estoy orando" y "Amén" responden al toque; si el servidor falla, se
-  /// deshace el cambio.
-  Future<void> _orar() async {
-    HapticFeedback.lightImpact();
-    final antes = (p.iPrayed, p.prayerCount);
-    setState(() {
-      p.iPrayed = !p.iPrayed;
-      p.prayerCount += p.iPrayed ? 1 : -1;
-    });
-    try {
-      final r = await Locator.m.pray(p.id, p.iPrayed);
-      if (mounted) {
-        setState(() {
-          p.iPrayed = r.iPrayed;
-          p.prayerCount = r.prayerCount;
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        p.iPrayed = antes.$1;
-        p.prayerCount = antes.$2;
-      });
-      avisar(context, mensajeDe(e));
-    }
-  }
-
-  Future<void> _amen() async {
-    HapticFeedback.selectionClick();
-    final antes = (p.iAmen, p.amenCount);
-    setState(() {
-      p.iAmen = !p.iAmen;
-      p.amenCount += p.iAmen ? 1 : -1;
-    });
-    try {
-      final r = await Locator.m.amen(p.id, p.iAmen);
-      if (mounted) {
-        setState(() {
-          p.iAmen = r.iAmen;
-          p.amenCount = r.amenCount;
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        p.iAmen = antes.$1;
-        p.amenCount = antes.$2;
-      });
-      avisar(context, mensajeDe(e));
-    }
+  void _salirDelDetalle() {
+    if (mounted && widget.enDetalle) Navigator.of(context).maybePop();
   }
 
   Future<void> _menu() async {
+    final p = this.p;
+    final nombre = p.author.displayName;
     final accion = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -379,8 +484,14 @@ class _PostCardState extends State<PostCard> {
                 onTap: () => Navigator.pop(c, 'denunciar'),
               ),
               ListTile(
+                leading: const Icon(Icons.volume_off_outlined),
+                title: Text('Silenciar a $nombre en el muro'),
+                subtitle: const Text('Dejas de ver sus publicaciones aquí. No se entera.'),
+                onTap: () => Navigator.pop(c, 'silenciar'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.block_rounded),
-                title: Text('Bloquear a ${p.author.displayName}'),
+                title: Text('Bloquear a $nombre'),
                 onTap: () => Navigator.pop(c, 'bloquear'),
               ),
             ],
@@ -392,56 +503,68 @@ class _PostCardState extends State<PostCard> {
     switch (accion) {
       case 'editar':
         final texto = await pedirTexto(context, titulo: 'Editar', inicial: p.body);
-        if (texto == null) return;
-        try {
-          await Locator.m.edit(p.id, texto);
-          if (mounted) avisar(context, 'Guardado.');
-          if (mounted) setState(() {});
-        } catch (e) {
-          if (mounted) avisar(context, mensajeDe(e));
-        }
+        if (texto == null || texto == p.body) return;
+        editarPublicacion(p, texto);
       case 'actualizar':
-        if (mounted) unawaited(publicarActualizacion(context, p));
+        unawaited(publicarActualizacion(context, p));
       case 'borrar':
         if (!await confirmar(context, titulo: 'Borrar', texto: '¿Borrar esta publicación?', si: 'Borrar', peligroso: true)) {
           return;
         }
-        try {
-          await Locator.m.remove(p.id);
-          widget.onBorrada?.call();
-          if (mounted && widget.enDetalle) context.pop();
-        } catch (e) {
-          if (mounted) avisar(context, mensajeDe(e));
-        }
+        unawaited(_a.borrar(p, alConfirmar: widget.onBorrada));
+        _salirDelDetalle();
       case 'denunciar':
-        if (mounted) await denunciar(context, tipo: 'POST', id: p.id);
+        await denunciar(context, tipo: 'POST', id: p.id);
+      case 'silenciar':
+        silenciarEnMuro(p.author.id, nombre);
       case 'bloquear':
         if (!await confirmar(
           context,
           titulo: 'Bloquear',
-          texto: 'No verás nada de ${p.author.displayName} y esa persona tampoco verá lo tuyo. Puedes deshacerlo en Ajustes.',
+          texto: 'No verás nada de $nombre y esa persona tampoco verá lo tuyo. Puedes deshacerlo en Ajustes.',
           si: 'Bloquear',
         )) {
           return;
         }
-        try {
-          await Locator.m.block(p.author.id, true);
-          widget.onBorrada?.call();
-          if (mounted) avisar(context, 'Bloqueado.');
-        } catch (e) {
-          if (mounted) avisar(context, mensajeDe(e));
-        }
+        bloquearHermano(p.author.id, nombre, alConfirmar: widget.onBorrada);
+        _salirDelDetalle();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _a,
+      builder: (context, _) {
+        final p = this.p;
+        final enCamino = _a.provisional(p.id);
+        return MarcaPendiente(
+          pendiente: enCamino || _a.guardando(p.id),
+          borrando: _a.borrando(p.id),
+          child: _tarjeta(context, p, enCamino),
+        );
+      },
+    );
+  }
+
+  String _cuando(Publicacion p, bool enCamino) {
+    if (!enCamino) return haceCuanto(p.createdAt);
+    final avance = _a.progreso(p.id);
+    // Con fotos, el avance de la subida.
+    if (avance != null && avance < 1) return 'Publicando… ${(avance * 100).round()} %';
+    return 'Publicando…';
+  }
+
+  Widget _tarjeta(BuildContext context, Publicacion p, bool enCamino) {
     final largo = p.body.length > 320 && !_expandido && !widget.enDetalle;
     final etiqueta = switch (p.kind) {
       TipoPublicacion.prayer => const ('Petición de oración', Icons.volunteer_activism_rounded),
       TipoPublicacion.update => const ('Actualización', Icons.update_rounded),
       TipoPublicacion.post => null,
     };
+    // Mientras se publica todavía no existe en el servidor: no se puede
+    // abrir, ni orar, ni comentar.
+    final abrir = widget.enDetalle || enCamino ? null : () => context.push('/m/post/${p.parentId ?? p.id}');
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
@@ -450,7 +573,7 @@ class _PostCardState extends State<PostCard> {
         borderRadius: BorderRadius.circular(22),
         child: InkWell(
           borderRadius: BorderRadius.circular(22),
-          onTap: widget.enDetalle ? null : () => context.push('/m/post/${p.parentId ?? p.id}'),
+          onTap: abrir,
           child: Container(
             padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
             decoration: BoxDecoration(
@@ -480,7 +603,7 @@ class _PostCardState extends State<PostCard> {
                           Text(
                             [
                               p.author.churchName,
-                              haceCuanto(p.createdAt),
+                              _cuando(p, enCamino),
                               if (p.visibility == Visibilidad.pastors) 'solo pastores',
                               if (p.edited) 'editado',
                             ].whereType<String>().join(' · '),
@@ -492,7 +615,7 @@ class _PostCardState extends State<PostCard> {
                     IconButton(
                       tooltip: 'Más opciones',
                       icon: Icon(Icons.more_horiz_rounded, color: GemPalette.textMuted),
-                      onPressed: _menu,
+                      onPressed: enCamino ? null : _menu,
                     ),
                   ],
                 ),
@@ -550,7 +673,7 @@ class _PostCardState extends State<PostCard> {
                   const SizedBox(height: 10),
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: FotosPublicacion(urls: p.media),
+                    child: FotosPublicacion(urls: p.media, locales: _a.fotosLocales(p.id)),
                   ),
                 ],
                 const SizedBox(height: 6),
@@ -563,7 +686,7 @@ class _PostCardState extends State<PostCard> {
                         cuenta: p.prayerCount,
                         activo: p.iPrayed,
                         color: GemPalette.amethyst,
-                        onTap: _orar,
+                        onTap: enCamino ? null : () => _a.alternarOracion(p),
                       ),
                     _Accion(
                       icon: p.iAmen ? Icons.favorite_rounded : Icons.favorite_border_rounded,
@@ -571,7 +694,7 @@ class _PostCardState extends State<PostCard> {
                       cuenta: p.amenCount,
                       activo: p.iAmen,
                       color: GemPalette.ruby,
-                      onTap: _amen,
+                      onTap: enCamino ? null : () => _a.alternarAmen(p),
                     ),
                     _Accion(
                       icon: Icons.mode_comment_outlined,
@@ -579,7 +702,7 @@ class _PostCardState extends State<PostCard> {
                       cuenta: p.commentCount,
                       activo: false,
                       color: GemPalette.sapphire,
-                      onTap: widget.enDetalle ? null : () => context.push('/m/post/${p.parentId ?? p.id}'),
+                      onTap: abrir,
                     ),
                   ],
                 ),
@@ -620,7 +743,7 @@ class _Accion extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
+          duration: duracionSuave(context),
           transitionBuilder: (w, a) => ScaleTransition(scale: a, child: w),
           child: Icon(icon, key: ValueKey(activo), size: 20),
         ),
@@ -636,55 +759,126 @@ class _Accion extends StatelessWidget {
 
 /* ───────────────────────── Ayudantes ───────────────────────── */
 
+/// Pide un texto en un cuadro de diálogo. Devuelve null si se cancela.
 Future<String?> pedirTexto(
   BuildContext context, {
   required String titulo,
   String inicial = '',
   String? ayuda,
   String boton = 'Guardar',
-}) {
-  final c = TextEditingController(text: inicial);
-  return showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(titulo),
+}) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _DialogoTexto(titulo: titulo, inicial: inicial, ayuda: ayuda, boton: boton),
+    );
+
+/// El cuadro es dueño de su controlador, así se libera al cerrarse (antes
+/// quedaba vivo cada vez que se abría).
+class _DialogoTexto extends StatefulWidget {
+  const _DialogoTexto({required this.titulo, required this.inicial, this.ayuda, required this.boton});
+  final String titulo;
+  final String inicial;
+  final String? ayuda;
+  final String boton;
+
+  @override
+  State<_DialogoTexto> createState() => _DialogoTextoState();
+}
+
+class _DialogoTextoState extends State<_DialogoTexto> {
+  late final _c = TextEditingController(text: widget.inicial);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.titulo),
       content: TextField(
-        controller: c,
+        controller: _c,
         autofocus: true,
         minLines: 3,
         maxLines: 8,
         maxLength: 5000,
-        decoration: InputDecoration(hintText: ayuda),
+        textCapitalization: TextCapitalization.sentences,
+        decoration: InputDecoration(hintText: widget.ayuda),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
         FilledButton(
           onPressed: () {
-            final t = c.text.trim();
-            if (t.isNotEmpty) Navigator.pop(ctx, t);
+            final t = _c.text.trim();
+            if (t.isNotEmpty) Navigator.pop(context, t);
           },
-          child: Text(boton),
+          child: Text(widget.boton),
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
-Future<void> publicarActualizacion(BuildContext context, Publicacion p) async {
+/// Cambia el texto de una publicación propia al instante. Si el servidor no
+/// lo acepta, vuelve el texto anterior y "Revisar" reabre el cuadro con lo
+/// que se había escrito.
+void editarPublicacion(Publicacion p, String texto) {
+  unawaited(MuroAlmacen.I.editar(
+    p,
+    texto,
+    revisar: (t) async {
+      final ctx = navegadorRaiz.currentContext;
+      if (ctx == null) return;
+      final nuevo = await pedirTexto(ctx, titulo: 'Editar', inicial: t);
+      if (nuevo != null) editarPublicacion(MuroAlmacen.I.buscar(p.id) ?? p, nuevo);
+    },
+  ));
+}
+
+/// "Actualización de:" en una petición propia. Aparece de una vez en el
+/// detalle y arriba del muro; [inicial] e [id] vienen de un intento que no
+/// se pudo publicar (si el texto no cambió, se reusa el id y no se duplica).
+Future<void> publicarActualizacion(BuildContext context, Publicacion p, {String inicial = '', String? id}) async {
   final resumen = p.body.split('\n').first;
   final texto = await pedirTexto(
     context,
     titulo: 'Actualización de: ${resumen.length > 60 ? '${resumen.substring(0, 59)}…' : resumen}',
     ayuda: 'Cuenta cómo sigue el motivo: si mejoró, si empeoró, lo que quieras compartir.',
     boton: 'Publicar',
+    inicial: inicial,
   );
-  if (texto == null || !context.mounted) return;
-  try {
-    await Locator.m.addUpdate(p.id, texto);
-    if (context.mounted) avisar(context, 'Actualización publicada. Les avisamos a quienes oraban.');
-  } catch (e) {
-    if (context.mounted) avisar(context, mensajeDe(e));
-  }
+  if (texto == null) return;
+  unawaited(MuroAlmacen.I.publicarActualizacion(
+    p,
+    texto,
+    id: id != null && texto == inicial ? id : null,
+    revisar: (t, uid) {
+      final ctx = navegadorRaiz.currentContext;
+      if (ctx != null) publicarActualizacion(ctx, MuroAlmacen.I.buscar(p.id) ?? p, inicial: t, id: uid);
+    },
+  ));
+}
+
+/// Silencia a alguien en el muro de una vez, con la opción de deshacerlo.
+void silenciarEnMuro(String id, String nombre) {
+  unawaited(MuroAlmacen.I.silenciar(id, on: true, nombre: nombre));
+  avisarSiempre(
+    'Ya no verás las publicaciones de $nombre en el muro.',
+    accion: 'Deshacer',
+    alAccion: () => MuroAlmacen.I.silenciar(id, on: false, nombre: nombre),
+  );
+}
+
+/// Bloquea a alguien: todo lo suyo desaparece de una vez.
+void bloquearHermano(String id, String nombre, {VoidCallback? alConfirmar}) {
+  unawaited(MuroAlmacen.I.bloquear(id, on: true, nombre: nombre, alConfirmar: alConfirmar));
+  avisarSiempre(
+    'Bloqueaste a $nombre.',
+    accion: 'Deshacer',
+    alAccion: () => MuroAlmacen.I.bloquear(id, on: false, nombre: nombre),
+  );
 }
 
 const motivosDenuncia = {
@@ -697,39 +891,64 @@ const motivosDenuncia = {
   'OTRO': 'Otro motivo',
 };
 
+/// Pide el motivo y agradece enseguida; la denuncia se envía por detrás y,
+/// si no llega, el aviso ofrece reintentar.
 Future<void> denunciar(BuildContext context, {required String tipo, required String id}) async {
   final motivo = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
+    // En pantallas bajas (o con letra grande) la lista se desplaza en vez
+    // de cortarse.
+    isScrollControlled: true,
     builder: (c) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
-            child: Text('¿Por qué lo denuncias?', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-          ),
-          for (final m in motivosDenuncia.entries)
-            ListTile(title: Text(m.value), onTap: () => Navigator.pop(c, m.key)),
-        ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('¿Por qué lo denuncias?', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            ),
+            for (final m in motivosDenuncia.entries)
+              ListTile(title: Text(m.value), onTap: () => Navigator.pop(c, m.key)),
+          ],
+        ),
       ),
     ),
   );
-  if (motivo == null || !context.mounted) return;
-  try {
-    await Locator.m.report(targetType: tipo, targetId: id, reason: motivo);
-    if (context.mounted) avisar(context, 'Gracias. El pastor de esa iglesia lo revisará.');
-  } catch (e) {
-    if (context.mounted) avisar(context, mensajeDe(e));
+  if (motivo == null) return;
+  unawaited(optimista<void>(
+    aplicar: () => avisarSiempre('Gracias. El pastor de esa iglesia lo revisará.'),
+    tarea: () => Locator.m.report(targetType: tipo, targetId: id, reason: motivo),
+    queFallo: 'No se envió la denuncia',
+  ));
+}
+
+/// "Revisar" tras un fallo al publicar: vuelve a abrir la pantalla de
+/// publicar con todo lo que se había escrito, aunque la que lo pidió ya se
+/// haya cerrado.
+void revisarPublicacion(BorradorPublicacion b) {
+  MuroAlmacen.I.guardarBorrador(b);
+  final ctx = navegadorRaiz.currentContext;
+  if (ctx == null) return;
+  final router = GoRouter.maybeOf(ctx);
+  if (router != null) {
+    router.push('/m/publicar?oracion=${b.oracion}');
+  } else {
+    navegadorRaiz.currentState?.push(MaterialPageRoute<void>(builder: (_) => ComposeScreen(oracion: b.oracion)));
   }
 }
 
 /* ───────────────────────── Publicar ───────────────────────── */
 
 class ComposeScreen extends StatefulWidget {
-  const ComposeScreen({super.key, this.oracion = false});
+  const ComposeScreen({super.key, this.oracion = false, this.borrador});
   final bool oracion;
+
+  /// Lo que no se alcanzó a publicar. Si no se pasa, se toma el que haya
+  /// quedado pendiente de revisar.
+  final BorradorPublicacion? borrador;
 
   @override
   State<ComposeScreen> createState() => _ComposeScreenState();
@@ -738,11 +957,31 @@ class ComposeScreen extends StatefulWidget {
 class _ComposeScreenState extends State<ComposeScreen> {
   final _texto = TextEditingController();
   late bool _oracion = widget.oracion;
-  Visibilidad _vis = Visibilidad.church;
+  late Visibilidad _vis = _audienciaInicial();
   bool _urgente = false;
   final List<XFile> _fotos = [];
-  bool _enviando = false;
-  double _progreso = 0;
+
+  /// El intento que falló y se está revisando (para reusar su id).
+  BorradorPublicacion? _anterior;
+  bool _enviado = false;
+
+  /// La que la persona eligió en Ajustes para lo que publica.
+  static Visibilidad _audienciaInicial() =>
+      Ajustes.I.audienciaPorDefecto == 'ASSOCIATION' ? Visibilidad.association : Visibilidad.church;
+
+  @override
+  void initState() {
+    super.initState();
+    final b = widget.borrador ?? MuroAlmacen.I.tomarBorrador();
+    if (b != null) {
+      _anterior = b;
+      _texto.text = b.texto;
+      _oracion = b.oracion;
+      _vis = b.visibilidad;
+      _urgente = b.urgente;
+      _fotos.addAll(b.fotos);
+    }
+  }
 
   @override
   void dispose() {
@@ -750,51 +989,60 @@ class _ComposeScreenState extends State<ComposeScreen> {
     super.dispose();
   }
 
-  Future<void> _agregarFotos(ImageSource fuente) async {
-    final picker = ImagePicker();
-    if (fuente == ImageSource.camera) {
-      final f = await picker.pickImage(source: fuente, imageQuality: 82, maxWidth: 2000);
-      if (f != null && _fotos.length < 4) setState(() => _fotos.add(f));
-      return;
-    }
-    final l = await picker.pickMultiImage(imageQuality: 82, maxWidth: 2000, limit: 4 - _fotos.length);
-    if (l.isNotEmpty) setState(() => _fotos.addAll(l.take(4 - _fotos.length)));
+  void _descartar() {
+    setState(() {
+      _anterior = null;
+      _texto.clear();
+      _oracion = widget.oracion;
+      _vis = _audienciaInicial();
+      _urgente = false;
+      _fotos.clear();
+    });
   }
 
-  Future<void> _publicar() async {
+  Future<void> _agregarFotos(ImageSource fuente) async {
+    final picker = ImagePicker();
+    // La calidad de las fotos que se envían es un ajuste de la app.
+    final alta = Ajustes.I.calidadFotos == 'alta';
+    final calidad = alta ? 92 : 82;
+    final ancho = alta ? 2560.0 : 2000.0;
+    if (fuente == ImageSource.camera) {
+      // Volver de la cámara no debe pedir el desbloqueo.
+      final f = await BloqueoHermanos.I.sinBloquear(
+        () => picker.pickImage(source: fuente, imageQuality: calidad, maxWidth: ancho),
+      );
+      if (f != null && mounted && _fotos.length < 4) setState(() => _fotos.add(f));
+      return;
+    }
+    final l = await BloqueoHermanos.I.sinBloquear(
+      () => picker.pickMultiImage(imageQuality: calidad, maxWidth: ancho, limit: 4 - _fotos.length),
+    );
+    if (l.isNotEmpty && mounted) setState(() => _fotos.addAll(l.take(4 - _fotos.length)));
+  }
+
+  /// Cierra enseguida: la publicación aparece arriba del muro mientras sube.
+  void _publicar() {
+    if (_enviado) return;
     final body = _texto.text.trim();
     if (body.isEmpty && _fotos.isEmpty) {
       avisar(context, 'Escribe algo antes de publicar.');
       return;
     }
-    setState(() {
-      _enviando = true;
-      _progreso = 0;
-    });
-    try {
-      await Locator.m.create(
-        oracion: _oracion,
-        body: body,
-        visibilidad: _vis,
-        pedirUrgente: _oracion && _urgente && _vis != Visibilidad.pastors,
-        fotos: _fotos,
-        onProgress: (a, b) {
-          if (b > 0 && mounted) setState(() => _progreso = a / b);
-        },
-      );
-      if (!mounted) return;
-      avisar(
-        context,
-        _oracion && _urgente
-            ? 'Publicada. El pastor revisará si la marca como urgente.'
-            : 'Publicado.',
-      );
-      context.pop(true);
-    } catch (e) {
-      if (mounted) avisar(context, mensajeDe(e));
-    } finally {
-      if (mounted) setState(() => _enviando = false);
-    }
+    BorradorPublicacion con(String id) => BorradorPublicacion(
+          id: id,
+          oracion: _oracion,
+          texto: body,
+          visibilidad: _vis,
+          urgente: _urgente,
+          fotos: List.of(_fotos),
+        );
+    var b = con(MuroAlmacen.nuevoId());
+    final antes = _anterior;
+    // Lo mismo que ya se intentó: mismo id, por si el primer envío sí llegó.
+    if (antes != null && antes.mismoContenido(b)) b = con(antes.id);
+    _enviado = true;
+    unawaited(MuroAlmacen.I.publicar(b, revisar: revisarPublicacion));
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -807,28 +1055,48 @@ class _ComposeScreenState extends State<ComposeScreen> {
           Padding(
             padding: const EdgeInsets.only(right: 10),
             child: FilledButton(
-              onPressed: _enviando ? null : _publicar,
+              onPressed: _publicar,
               child: const Text('Publicar'),
             ),
           ),
         ],
-        bottom: _enviando
-            ? PreferredSize(
-                preferredSize: const Size.fromHeight(3),
-                child: LinearProgressIndicator(value: _progreso > 0 ? _progreso : null),
-              )
-            : null,
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          if (_anterior != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+              decoration: BoxDecoration(
+                color: GemPalette.topazWeak,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.history_rounded, size: 18, color: GemPalette.topazText),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Esto no se alcanzó a publicar. Revísalo y vuelve a intentarlo.',
+                      style: TextStyle(color: GemPalette.topazText, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                  ),
+                  TextButton(onPressed: _descartar, child: const Text('Descartar')),
+                ],
+              ),
+            ),
           SegmentedButton<bool>(
             segments: const [
               ButtonSegment(value: false, label: Text('Publicación'), icon: Icon(Icons.edit_note_rounded)),
               ButtonSegment(value: true, label: Text('Petición de oración'), icon: Icon(Icons.volunteer_activism_rounded)),
             ],
             selected: {_oracion},
-            onSelectionChanged: (s) => setState(() => _oracion = s.first),
+            onSelectionChanged: (s) => setState(() {
+              _oracion = s.first;
+              // "Solo los pastores" es solo para peticiones.
+              if (!_oracion && _vis == Visibilidad.pastors) _vis = _audienciaInicial();
+            }),
           ),
           const SizedBox(height: 16),
           Row(
@@ -844,7 +1112,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                       if (_oracion || v != Visibilidad.pastors)
                         DropdownMenuItem(value: v, child: Text(visibilidadTexto(v))),
                   ],
-                  onChanged: (v) => setState(() => _vis = v ?? Visibilidad.church),
+                  onChanged: (v) => setState(() => _vis = v ?? _audienciaInicial()),
                 ),
               ),
             ],
@@ -881,6 +1149,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                         height: 96,
                         fit: BoxFit.cover,
                         cacheWidth: 240,
+                        errorBuilder: (_, _, _) => Container(width: 96, height: 96, color: GemPalette.chip),
                       ),
                     ),
                     Positioned(
@@ -949,155 +1218,360 @@ class PostDetailScreen extends StatefulWidget {
 }
 
 class _PostDetailScreenState extends State<PostDetailScreen> {
+  MuroAlmacen get _a => MuroAlmacen.I;
+
+  /// La publicación (la copia vigente del muro si ya se había visto: así se
+  /// pinta sin esperar).
   Publicacion? _p;
+
+  /// Lo que solo trae el detalle. Null mientras llega.
+  List<Publicacion>? _actualizaciones;
+  List<Comentario>? _comentarios;
+  List<Autor> _orando = const [];
+
   String? _error;
+  bool _sinConexion = false;
+  bool _yaNoEsta = false;
+
   final _comentario = TextEditingController();
-  bool _enviando = false;
+  final _scroll = ScrollController();
+
+  /// Comentarios que van en camino, los recién confirmados (chulito breve) y
+  /// los que se están borrando.
+  final Set<String> _enviando = {};
+  final Set<String> _listos = {};
+  final Set<String> _borrandoC = {};
+  final Set<Timer> _relojes = {};
 
   @override
   void initState() {
     super.initState();
+    _p = _a.buscar(widget.id);
+    _a.addListener(_alCambiar);
     _cargar();
   }
 
   @override
   void dispose() {
+    _a.removeListener(_alCambiar);
+    for (final r in _relojes) {
+      r.cancel();
+    }
     _comentario.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _cargar() async {
-    try {
-      final p = await Locator.m.post(widget.id);
-      if (mounted) setState(() => _p = p);
-    } catch (e) {
-      if (mounted) setState(() => _error = mensajeDe(e));
-    }
+  void _alCambiar() {
+    if (mounted) setState(() {});
   }
 
-  Future<void> _comentar() async {
-    final t = _comentario.text.trim();
-    if (t.isEmpty || _p == null) return;
-    setState(() => _enviando = true);
+  Future<void> _cargar() async {
+    final pedidoEn = DateTime.now();
     try {
-      final c = await Locator.m.comment(_p!.id, t);
-      _comentario.clear();
-      if (mounted) {
+      final d = await Locator.m.post(widget.id, enCache: (g) {
+        if (!mounted || _comentarios != null) return;
+        _aplicar(g, null);
+      });
+      if (!mounted) return;
+      _aplicar(d, pedidoEn);
+      if (_sinConexion || _error != null) {
         setState(() {
-          _p!.comments.add(c);
-          _p!.commentCount++;
+          _sinConexion = false;
+          _error = null;
         });
       }
     } catch (e) {
-      if (mounted) avisar(context, mensajeDe(e));
-    } finally {
-      if (mounted) setState(() => _enviando = false);
+      if (!mounted) return;
+      if (e is MemberApiException && e.status == 404) {
+        setState(() => _yaNoEsta = true);
+      } else if (_p == null) {
+        setState(() => _error = Sincronia.motivoDe(e));
+      } else if (Sincronia.esDeRed(e)) {
+        setState(() => _sinConexion = true);
+      } else {
+        Sincronia.I.avisarFallo('No se pudo actualizar la publicación', e);
+      }
     }
   }
 
+  void _aplicar(Publicacion d, DateTime? pedidoEn) {
+    final p = _a.unificar([d], pedidoEn: pedidoEn).first;
+    // Los comentarios propios que aún van en camino se conservan.
+    final enCamino = [
+      for (final c in _comentarios ?? const <Comentario>[])
+        if (_enviando.contains(c.id) && !d.comments.any((x) => x.id == c.id)) c,
+    ];
+    setState(() {
+      _p = p;
+      _comentarios = [
+        ...d.comments.where((c) => !_a.comentarioBorrado(c.id)),
+        ...enCamino,
+      ];
+      _actualizaciones = List.of(d.updates);
+      _orando = d.praying;
+    });
+  }
+
+  void _bajarAlFinal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final fin = _scroll.position.maxScrollExtent;
+      if (animacionesActivas(context)) {
+        _scroll.animateTo(fin, duration: const Duration(milliseconds: 260), curve: Curves.easeOut);
+      } else {
+        _scroll.jumpTo(fin);
+      }
+    });
+  }
+
+  /// El comentario aparece de una vez con un reloj; al confirmarse, un
+  /// chulito breve. Si no se pudo, se quita y el texto vuelve a la caja.
+  void _comentar() {
+    final t = _comentario.text.trim();
+    final p = _p;
+    if (t.isEmpty || p == null) return;
+    final id = MuroAlmacen.nuevoId();
+    final provisional = Comentario(id: id, body: t, createdAt: DateTime.now(), mine: true, author: autorYo());
+    unawaited(optimista<Comentario>(
+      aplicar: () {
+        _a.ocupar(p.id);
+        _a.sumarComentario(p.id, 1);
+        if (!mounted) return;
+        if (_comentario.text.trim() == t) _comentario.clear();
+        setState(() {
+          _comentarios = [...?_comentarios?.where((c) => c.id != id), provisional];
+          _enviando.add(id);
+        });
+        _bajarAlFinal();
+      },
+      tarea: () => Locator.m.comment(p.id, t, id: id),
+      confirmar: (c) {
+        _a.soltar(p.id);
+        if (!mounted) return;
+        setState(() {
+          _comentarios = [
+            for (final x in _comentarios ?? const <Comentario>[])
+              if (x.id == id) c else x,
+          ];
+          _enviando.remove(id);
+          _listos.add(c.id);
+        });
+        late final Timer reloj;
+        reloj = Timer(const Duration(milliseconds: 1400), () {
+          _relojes.remove(reloj);
+          if (mounted) setState(() => _listos.remove(c.id));
+        });
+        _relojes.add(reloj);
+      },
+      revertir: (_) {
+        _a.soltar(p.id);
+        _a.sumarComentario(p.id, -1);
+        if (!mounted) return;
+        setState(() {
+          _comentarios = [...?_comentarios?.where((c) => c.id != id)];
+          _enviando.remove(id);
+        });
+        if (_comentario.text.trim().isEmpty) _comentario.text = t;
+      },
+      queFallo: 'No se publicó tu comentario',
+    ));
+  }
+
+  /// Se pliega enseguida y se quita al confirmarse; si el servidor no lo
+  /// borra, vuelve a su sitio.
+  Future<void> _borrarComentario(Comentario c) async {
+    final p = _p;
+    if (p == null || _borrandoC.contains(c.id)) return;
+    if (!await confirmar(context, titulo: 'Borrar comentario', texto: '¿Borrar este comentario?', si: 'Borrar', peligroso: true)) {
+      return;
+    }
+    unawaited(optimista<void>(
+      aplicar: () {
+        _a.ocupar(p.id);
+        _a.sumarComentario(p.id, -1);
+        if (mounted) setState(() => _borrandoC.add(c.id));
+      },
+      tarea: () => Locator.m.removeComment(c.id),
+      confirmar: (_) {
+        _a.soltar(p.id);
+        _a.marcarComentarioBorrado(c.id);
+        if (!mounted) return;
+        setState(() {
+          _borrandoC.remove(c.id);
+          _comentarios = [...?_comentarios?.where((x) => x.id != c.id)];
+        });
+      },
+      revertir: (_) {
+        _a.soltar(p.id);
+        _a.sumarComentario(p.id, 1);
+        if (mounted) setState(() => _borrandoC.remove(c.id));
+      },
+      queFallo: 'No se borró el comentario',
+    ));
+  }
+
   String _quienesOran(Publicacion p) {
-    if (p.prayerCount == 0) return 'Todavía nadie marcó que está orando.';
-    final nombres = p.praying.take(2).map((a) => a.displayName.split(' ').first).toList();
-    final resto = p.prayerCount - nombres.length;
+    final n = p.prayerCount;
+    if (n == 0) return 'Todavía nadie marcó que está orando.';
+    final nombres = _orando.take(2).map((a) => a.displayName.split(' ').first).toList();
+    if (nombres.isEmpty) return n == 1 ? '1 persona está orando.' : '$n personas están orando.';
+    final resto = n - nombres.length;
     final base = nombres.join(', ');
-    if (resto <= 0) return '$base ${p.prayerCount == 1 ? 'está' : 'están'} orando.';
+    if (resto <= 0) return '$base ${n == 1 ? 'está' : 'están'} orando.';
     return '$base y $resto más están orando.';
+  }
+
+  /// Actualizaciones del servidor más las que se acaban de publicar aquí.
+  List<Publicacion> _todasActualizaciones(Publicacion p) {
+    final vistos = <String>{};
+    final l = <Publicacion>[
+      for (final u in [...?_actualizaciones, ..._a.actualizacionesNuevas(p.id)])
+        if (vistos.add(u.id) && _a.visible(u, enMuro: false)) _a.vigente(u),
+    ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return l;
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = _p;
+    final p = _p == null ? null : _a.vigente(_p!);
+    // Si se bloqueó o borró desde aquí mismo, la pantalla ya se está
+    // cerrando: no se cambia su contenido mientras sale.
+    final saliendo = !(ModalRoute.isCurrentOf(context) ?? true);
+    final noEsta = _yaNoEsta || (p != null && !saliendo && (_a.borrada(p.id) || _a.bloqueado(p.author.id)));
+    Widget cuerpo;
+    if (noEsta) {
+      cuerpo = const Vacio(
+        icon: Icons.search_off_rounded,
+        titulo: 'Ya no está disponible',
+        texto: 'Esta publicación se borró o ya no la puedes ver.',
+      );
+    } else if (p == null) {
+      cuerpo = _error != null
+          ? Vacio(
+              icon: Icons.wifi_off_rounded,
+              titulo: 'No disponible',
+              texto: _error,
+              accion: 'Reintentar',
+              onAccion: () {
+                setState(() => _error = null);
+                _cargar();
+              },
+            )
+          : const Esqueleto(filas: 3, alto: 96);
+    } else {
+      cuerpo = _contenido(p);
+    }
     return Scaffold(
       appBar: AppBar(title: Text(p?.esOracion == true ? 'Petición de oración' : 'Publicación')),
-      body: p == null
-          ? (_error != null
-              ? Vacio(icon: Icons.search_off_rounded, titulo: 'No disponible', texto: _error)
-              : const Center(child: CircularProgressIndicator()))
-          : Column(
+      body: cuerpo,
+    );
+  }
+
+  Widget _contenido(Publicacion p) {
+    final acts = _todasActualizaciones(p);
+    final comentarios = [
+      for (final c in _comentarios ?? const <Comentario>[])
+        if (!_a.bloqueado(c.author.id)) c,
+    ];
+    return Column(
+      children: [
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _cargar,
+            child: ListView(
+              controller: _scroll,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.only(bottom: 20),
+              children: [
+                if (_sinConexion) const AvisoSinConexion(),
+                PostCard(post: p, enDetalle: true),
+                if (p.esOracion)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+                    child: Text(
+                      _quienesOran(p),
+                      style: TextStyle(color: GemPalette.amethyst, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                if (p.mine && p.kind == TipoPublicacion.prayer)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: OutlinedButton.icon(
+                      onPressed: () => publicarActualizacion(context, p),
+                      icon: const Icon(Icons.update_rounded),
+                      label: const Text('Publicar una actualización'),
+                    ),
+                  ),
+                if (acts.isNotEmpty) ...[
+                  const _Titulo('Actualizaciones'),
+                  for (final u in acts)
+                    MarcaPendiente(
+                      key: ValueKey('u${u.id}'),
+                      pendiente: _a.provisional(u.id),
+                      borrando: _a.borrando(u.id),
+                      child: _Burbuja(
+                        titulo: 'Actualización de: ${u.parentSummary ?? resumenMotivo(p.body)}',
+                        cuerpo: u.body,
+                        fecha: u.createdAt,
+                        enCamino: _a.provisional(u.id),
+                      ),
+                    ),
+                ],
+                if (_comentarios == null) ...[
+                  const _Titulo('Comentarios'),
+                  const SizedBox(height: 150, child: Esqueleto(filas: 2, alto: 60)),
+                ] else ...[
+                  _Titulo(comentarios.isEmpty ? 'Sin comentarios todavía' : 'Comentarios'),
+                  for (final c in comentarios)
+                    MarcaPendiente(
+                      key: ValueKey('c${c.id}'),
+                      borrando: _borrandoC.contains(c.id),
+                      child: _ComentarioTile(
+                        c: c,
+                        puedeBorrar: c.mine || p.mine,
+                        enviando: _enviando.contains(c.id),
+                        listo: _listos.contains(c.id),
+                        onBorrar: () => _borrarComentario(c),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+            decoration: BoxDecoration(
+              color: GemPalette.surface,
+              border: Border(top: BorderSide(color: GemPalette.borderSoft)),
+            ),
+            child: Row(
               children: [
                 Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _cargar,
-                    child: ListView(
-                      padding: const EdgeInsets.only(bottom: 20),
-                      children: [
-                        PostCard(post: p, enDetalle: true),
-                        if (p.esOracion)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
-                            child: Text(
-                              _quienesOran(p),
-                              style: TextStyle(color: GemPalette.amethyst, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        if (p.mine && p.kind == TipoPublicacion.prayer)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                            child: OutlinedButton.icon(
-                              onPressed: () async {
-                                await publicarActualizacion(context, p);
-                                await _cargar();
-                              },
-                              icon: const Icon(Icons.update_rounded),
-                              label: const Text('Publicar una actualización'),
-                            ),
-                          ),
-                        if (p.updates.isNotEmpty) ...[
-                          const _Titulo('Actualizaciones'),
-                          for (final u in p.updates)
-                            _Burbuja(
-                              titulo: 'Actualización de: ${u.parentSummary ?? ''}',
-                              cuerpo: u.body,
-                              fecha: u.createdAt,
-                            ),
-                        ],
-                        _Titulo(p.comments.isEmpty ? 'Sin comentarios todavía' : 'Comentarios'),
-                        for (final c in p.comments)
-                          _ComentarioTile(
-                            c: c,
-                            puedeBorrar: c.mine || p.mine,
-                            onBorrado: () => setState(() {
-                              p.comments.remove(c);
-                              p.commentCount--;
-                            }),
-                          ),
-                      ],
+                  child: TextField(
+                    controller: _comentario,
+                    minLines: 1,
+                    maxLines: 4,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      hintText: 'Escribe un comentario…',
+                      isDense: true,
                     ),
                   ),
                 ),
-                SafeArea(
-                  top: false,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                    decoration: BoxDecoration(
-                      color: GemPalette.surface,
-                      border: Border(top: BorderSide(color: GemPalette.borderSoft)),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _comentario,
-                            minLines: 1,
-                            maxLines: 4,
-                            textCapitalization: TextCapitalization.sentences,
-                            decoration: const InputDecoration(
-                              hintText: 'Escribe un comentario…',
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        IconButton.filled(
-                          tooltip: 'Enviar',
-                          onPressed: _enviando ? null : _comentar,
-                          icon: const Icon(Icons.send_rounded),
-                        ),
-                      ],
-                    ),
-                  ),
+                IconButton.filled(
+                  tooltip: 'Enviar',
+                  onPressed: _comentar,
+                  icon: const Icon(Icons.send_rounded),
                 ),
               ],
             ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1114,10 +1588,11 @@ class _Titulo extends StatelessWidget {
 }
 
 class _Burbuja extends StatelessWidget {
-  const _Burbuja({required this.titulo, required this.cuerpo, required this.fecha});
+  const _Burbuja({required this.titulo, required this.cuerpo, required this.fecha, this.enCamino = false});
   final String titulo;
   final String cuerpo;
   final DateTime fecha;
+  final bool enCamino;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1134,20 +1609,38 @@ class _Burbuja extends StatelessWidget {
             const SizedBox(height: 4),
             Text(cuerpo, style: TextStyle(color: GemPalette.textPrimary, height: 1.4)),
             const SizedBox(height: 6),
-            Text(haceCuanto(fecha), style: TextStyle(fontSize: 12, color: GemPalette.textMuted)),
+            Text(
+              enCamino ? 'Publicando…' : haceCuanto(fecha),
+              style: TextStyle(fontSize: 12, color: GemPalette.textMuted),
+            ),
           ],
         ),
       );
 }
 
 class _ComentarioTile extends StatelessWidget {
-  const _ComentarioTile({required this.c, required this.puedeBorrar, required this.onBorrado});
+  const _ComentarioTile({
+    required this.c,
+    required this.puedeBorrar,
+    required this.onBorrar,
+    this.enviando = false,
+    this.listo = false,
+  });
   final Comentario c;
   final bool puedeBorrar;
-  final VoidCallback onBorrado;
+  final VoidCallback onBorrar;
+
+  /// Va en camino (reloj) o se acaba de confirmar (chulito breve).
+  final bool enviando;
+  final bool listo;
 
   @override
   Widget build(BuildContext context) {
+    final estado = enviando
+        ? Icon(Icons.schedule_rounded, key: const ValueKey('enviando'), size: 13, color: GemPalette.textMuted, semanticLabel: 'Enviando')
+        : listo
+            ? Icon(Icons.done_rounded, key: const ValueKey('listo'), size: 14, color: GemPalette.emerald, semanticLabel: 'Enviado')
+            : const SizedBox(key: ValueKey('nada'), width: 0, height: 14);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
       child: Row(
@@ -1170,28 +1663,38 @@ class _ComentarioTile extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(c.body, style: TextStyle(color: GemPalette.textPrimary, height: 1.4)),
                   const SizedBox(height: 4),
-                  Text(haceCuanto(c.createdAt), style: TextStyle(fontSize: 11.5, color: GemPalette.textMuted)),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        enviando ? 'Enviando…' : haceCuanto(c.createdAt),
+                        style: TextStyle(fontSize: 11.5, color: GemPalette.textMuted),
+                      ),
+                      const SizedBox(width: 4),
+                      AnimatedSwitcher(
+                        duration: duracionSuave(context),
+                        transitionBuilder: (w, a) => FadeTransition(opacity: a, child: w),
+                        child: estado,
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
           PopupMenuButton<String>(
             tooltip: 'Opciones',
+            enabled: !enviando,
             icon: Icon(Icons.more_vert_rounded, size: 18, color: GemPalette.textMuted),
             itemBuilder: (_) => [
               if (puedeBorrar) const PopupMenuItem(value: 'borrar', child: Text('Borrar')),
               if (!c.mine) const PopupMenuItem(value: 'denunciar', child: Text('Denunciar')),
             ],
-            onSelected: (v) async {
+            onSelected: (v) {
               if (v == 'borrar') {
-                try {
-                  await Locator.m.removeComment(c.id);
-                  onBorrado();
-                } catch (e) {
-                  if (context.mounted) avisar(context, mensajeDe(e));
-                }
+                onBorrar();
               } else {
-                await denunciar(context, tipo: 'COMMENT', id: c.id);
+                denunciar(context, tipo: 'COMMENT', id: c.id);
               }
             },
           ),

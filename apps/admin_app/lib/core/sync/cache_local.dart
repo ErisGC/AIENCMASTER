@@ -32,6 +32,11 @@ class CacheLocal {
   String? _cuenta;
   ChatStorage? _almacen;
   Future<void>? _abriendo;
+
+  /// La apertura de la cuenta actual ya terminó. Evita esperar de nuevo un
+  /// futuro viejo (en las pruebas pertenece a otro reloj falso y nunca
+  /// avanzaría).
+  bool _listo = false;
   final Map<String, Object?> _memoria = {};
 
   String? get cuenta => _cuenta;
@@ -39,7 +44,7 @@ class CacheLocal {
   /// Fija la cuenta activa. Si cambia, se olvida lo de la anterior (también
   /// en el disco): en un teléfono solo queda la memoria de una cuenta por modo.
   Future<void> usarCuenta(String? id) {
-    if (id == _cuenta) return _abriendo ?? Future.value();
+    if (id == _cuenta) return _listo ? Future.value() : (_abriendo ?? Future.value());
     final abrir = _cambiar(id);
     _abriendo = abrir;
     return abrir;
@@ -49,7 +54,11 @@ class CacheLocal {
     _memoria.clear();
     _almacen = null;
     _cuenta = id;
-    if (id == null) return;
+    _listo = false;
+    if (id == null) {
+      _listo = true;
+      return;
+    }
     final carpeta = _carpetaDe(id);
     try {
       await _borrarOtras(carpeta);
@@ -57,6 +66,8 @@ class CacheLocal {
       if (_cuenta == id) _almacen = a;
     } catch (_) {
       // Sin disco cifrado: la memoria vale mientras la app siga abierta.
+    } finally {
+      if (_cuenta == id) _listo = true;
     }
   }
 
@@ -85,7 +96,7 @@ class CacheLocal {
   Future<Object?> leer(String clave) async {
     if (_cuenta == null) return null;
     if (_memoria.containsKey(clave)) return _memoria[clave];
-    await _abriendo;
+    if (!_listo) await _abriendo;
     final a = _almacen;
     if (a == null) return null;
     final m = await a.leer(_nombre(clave));
@@ -112,6 +123,24 @@ class CacheLocal {
     _memoria.removeWhere((k, _) => k.startsWith(prefijo));
   }
 
+  /// Borra lo guardado (memoria y disco) sin cerrar la sesión: la próxima
+  /// vez cada pantalla vuelve a traer todo del servidor.
+  Future<void> vaciar() async {
+    final id = _cuenta;
+    final a = _almacen;
+    _memoria.clear();
+    try {
+      await a?.borrarTodo();
+    } catch (_) {
+      // Lo que no se pudo borrar se reemplaza en el siguiente refresco.
+    }
+    if (id != null && _cuenta == id) {
+      // La carpeta se borró: se vuelve a abrir vacía para seguir guardando.
+      _cuenta = null;
+      await usarCuenta(id);
+    }
+  }
+
   /// Cierre de sesión: se borra todo lo de este modo.
   Future<void> olvidar() async {
     final a = _almacen;
@@ -119,6 +148,7 @@ class CacheLocal {
     _almacen = null;
     _cuenta = null;
     _abriendo = null;
+    _listo = false;
     try {
       await a?.borrarTodo();
     } catch (_) {

@@ -75,7 +75,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Para ubicar en el mapa la dirección de una iglesia (modo administrador).</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Para desbloquear el modo administrador con tu rostro.</string>
+	<string>Para desbloquear la app con tu rostro.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

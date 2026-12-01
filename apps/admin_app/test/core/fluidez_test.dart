@@ -187,6 +187,19 @@ void main() {
       expect(await c.leer('k'), isNull);
     });
 
+    test('vaciar borra lo guardado pero sigue guardando para la misma cuenta', () async {
+      final c = CacheLocal('prueba2');
+      c.carpetaRaiz = () async => throw const FileSystemException('x');
+      c.abrirAlmacen = (_) async => throw const FileSystemException('x');
+      await c.usarCuenta('a');
+      c.guardar('k', 1);
+      await c.vaciar();
+      expect(c.cuenta, 'a');
+      expect(await c.leer('k'), isNull);
+      c.guardar('k', 2);
+      expect(await c.leer('k'), 2);
+    });
+
     test('la clave no depende del orden de los parámetros', () {
       expect(
         CacheLocal.claveDe('/x', {'b': 2, 'a': 1}),

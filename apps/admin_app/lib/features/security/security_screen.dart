@@ -5,14 +5,18 @@ import 'package:intl/intl.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
+import '../settings/admin_settings_screen.dart';
 import 'account_permissions_screen.dart';
 import 'invitations_screen.dart';
 import '../stats/stats_screen.dart';
 import '../support/support_screen.dart';
 import '../../core/widgets/theme_toggle.dart';
 import 'linked_devices_screen.dart';
+import 'servidor_admin.dart';
 
 class SecurityScreen extends StatefulWidget {
   const SecurityScreen({
@@ -35,7 +39,9 @@ class SecurityScreen extends StatefulWidget {
 }
 
 class _SecurityScreenState extends State<SecurityScreen> {
-  List<AdminAccount> _accounts = [];
+  /// null mientras no se sabe nada (ni de la memoria del teléfono ni del
+  /// servidor): solo entonces se ve la silueta de la lista.
+  List<AdminAccount>? _accounts;
   int _soporteSinLeer = 0;
 
   bool get _esPrincipal => Locator.authState.account?.isRoot ?? false;
@@ -47,8 +53,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
   bool get _esDispositivoPrincipal => Locator.authState.isRootDevice;
   bool get _gestionaCuentas => _esPrincipal && _esDispositivoPrincipal;
 
-  bool _loading = true;
   String? _errorCuentas;
+  bool _sinRed = false;
+
+  /// Cerrando sesión: espera al servidor (la cookie se borra después de
+  /// avisarle), así que mientras tanto la pestaña no acepta toques.
+  bool _saliendo = false;
 
   @override
   void initState() {
@@ -66,24 +76,77 @@ class _SecurityScreenState extends State<SecurityScreen> {
     }
   }
 
+  /// Carga (o refresca por detrás) lo que la pestaña necesita del servidor.
+  /// Las tarjetas de navegación no dependen de nada y se ven siempre; antes
+  /// cada regreso desde Invitaciones, Soporte o Permisos ponía la pestaña
+  /// entera en blanco con una rueda.
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _errorCuentas = null;
-    });
+    await Future.wait([
+      if (_gestionaCuentas) _cargarCuentas(),
+      _cargarSinLeer(),
+    ]);
+  }
+
+  Future<void> _cargarCuentas() async {
     // El listado de cuentas es del módulo root: solo se pide desde el
     // dispositivo principal. Si falla, el error se muestra en su sección y
     // el resto de la pestaña (soporte, protección, tutorial) sigue visible.
-    if (_gestionaCuentas) {
-      try {
-        final list = await Locator.security.listAccounts();
-        if (mounted) setState(() => _accounts = list);
-      } catch (e) {
-        if (mounted) setState(() => _errorCuentas = userMessageFor(e));
-      }
+    try {
+      final list = await Locator.security.listAccounts(
+        enCache: (guardadas) {
+          if (!mounted || _accounts != null) return;
+          setState(() => _accounts = guardadas);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _accounts = list;
+        _errorCuentas = null;
+        _sinRed = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (_accounts != null && Sincronia.esDeRed(e)) {
+          // Se queda lo último que se supo, con el aviso discreto.
+          _sinRed = true;
+        } else {
+          _errorCuentas = userMessageFor(e);
+        }
+      });
     }
-    await _cargarSinLeer();
-    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _salir() async {
+    if (_saliendo) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cerrar sesión'),
+        content: const Text(
+          '¿Seguro que quieres salir? Tendrás que volver a iniciar sesión.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Salir'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _saliendo = true);
+    try {
+      await Sincronia.I.seguir(Locator.authState.signOut());
+    } catch (_) {
+      // Cerrar sesión no depende del servidor: si algo falló, igual se sale.
+    }
+    if (!mounted) return;
+    context.go('/welcome');
   }
 
   @override
@@ -95,435 +158,165 @@ class _SecurityScreenState extends State<SecurityScreen> {
           eyebrow: 'Acceso',
           title: 'Seguridad',
           trailing: IconButton(
-            tooltip: 'Cerrar sesión',
-            icon: const Icon(Icons.logout),
-            onPressed: () async {
-              final ok = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('Cerrar sesión'),
-                  content: const Text(
-                    '¿Seguro que quieres salir? Tendrás que volver a iniciar sesión.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Cancelar'),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Salir'),
-                    ),
-                  ],
-                ),
-              );
-              if (ok == true) {
-                await Locator.authState.signOut();
-                if (!context.mounted) return;
-                context.go('/welcome');
-              }
-            },
+            tooltip: _saliendo ? 'Cerrando sesión' : 'Cerrar sesión',
+            icon: _saliendo ? const RuedaBoton(tamano: 20) : const Icon(Icons.logout),
+            onPressed: _saliendo ? null : _salir,
           ),
         ),
         Expanded(
-          child: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
-                    children: [
-                      if (_esPrincipal && !_esDispositivoPrincipal) ...[
-                        _dispositivoPrincipalCard(context),
-                        const SizedBox(height: 10),
-                      ],
-                      if (_gestionaCuentas) ...[
-                        GemCard(
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const StatsScreen(),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  gradient: GemPalette.primaryGradient,
-                                ),
-                                alignment: Alignment.center,
-                                child: const Icon(
-                                  Icons.insights_outlined,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Estadísticas',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    Text(
-                                      'Visitas al portal, descargas, audios escuchados y la actividad del panel',
-                                      style: TextStyle(
-                                        color: GemPalette.textMuted,
-                                        fontSize: 12.5,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right,
-                                color: GemPalette.textMuted,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                      if (_gestionaCuentas)
-                        GemCard(
-                          onTap: () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const InvitationsScreen(),
-                              ),
-                            );
-                            if (mounted) await _load();
-                          },
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  gradient: GemPalette.sapphireEmeraldGradient,
-                                ),
-                                alignment: Alignment.center,
-                                child: const Icon(
-                                  Icons.mail_outline_rounded,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Invitaciones',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    Text(
-                                      'Generar enlaces para nuevos administradores y revocar los pendientes',
-                                      style: TextStyle(
-                                        color: GemPalette.textMuted,
-                                        fontSize: 12.5,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right,
-                                color: GemPalette.textMuted,
-                              ),
-                            ],
-                          ),
-                        ),
+          child: AbsorbPointer(
+            absorbing: _saliendo,
+            child: AnimatedOpacity(
+              opacity: _saliendo ? 0.55 : 1,
+              duration: duracionSuave(context),
+              child: RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 90),
+                  children: [
+                    if (_esPrincipal && !_esDispositivoPrincipal) ...[
+                      _dispositivoPrincipalCard(context),
                       const SizedBox(height: 10),
-                      GemCard(
+                    ],
+                    if (_gestionaCuentas) ...[
+                      _TarjetaNav(
+                        icono: Icons.insights_outlined,
+                        degradado: GemPalette.primaryGradient,
+                        titulo: 'Estadísticas',
+                        detalle: 'Visitas al portal, descargas, audios escuchados y la actividad del panel',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const StatsScreen()),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (_gestionaCuentas)
+                      _TarjetaNav(
+                        icono: Icons.mail_outline_rounded,
+                        degradado: GemPalette.sapphireEmeraldGradient,
+                        titulo: 'Invitaciones',
+                        detalle: 'Generar enlaces para nuevos administradores y revocar los pendientes',
                         onTap: () async {
                           await Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const SupportScreen(),
-                            ),
+                            MaterialPageRoute(builder: (_) => const InvitationsScreen()),
                           );
-                          if (mounted) await _load();
+                          // Por detrás: lo que se ve sigue en pantalla.
+                          if (mounted) _load();
                         },
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  colors: [
-                                    GemPalette.amethyst,
-                                    GemPalette.sapphire,
-                                  ],
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: const Icon(
-                                Icons.forum_outlined,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Text(
-                                        _esPrincipal
-                                            ? 'Bandeja de soporte'
-                                            : 'Soporte',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleMedium,
-                                      ),
-                                      if (_soporteSinLeer > 0) ...[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: GemPalette.danger,
-                                            borderRadius: BorderRadius.circular(
-                                              100,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            '$_soporteSinLeer',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                  Text(
-                                    _esPrincipal
-                                        ? 'Reportes y sugerencias que te han enviado'
-                                        : 'Escríbele al administrador principal: fallos, faltantes o sugerencias',
-                                    style: TextStyle(
-                                      color: GemPalette.textMuted,
-                                      fontSize: 12.5,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right,
-                              color: GemPalette.textMuted,
-                            ),
-                          ],
-                        ),
                       ),
-                      const SizedBox(height: 10),
-                      GemCard(
-                        onTap: () => context.push('/setup-lock'),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  colors: [
-                                    GemPalette.emerald,
-                                    GemPalette.sapphire,
-                                  ],
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: const Icon(
-                                Icons.fingerprint,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Protección de la app',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
-                                  ),
-                                  Text(
-                                    'Entra con tu huella, con un PIN, o sin clave. Puedes cambiarlo cuando quieras',
-                                    style: TextStyle(
-                                      color: GemPalette.textMuted,
-                                      fontSize: 12.5,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right,
-                              color: GemPalette.textMuted,
-                            ),
-                          ],
-                        ),
+                    const SizedBox(height: 10),
+                    _TarjetaNav(
+                      icono: Icons.forum_outlined,
+                      degradado: LinearGradient(
+                        colors: [GemPalette.amethyst, GemPalette.sapphire],
                       ),
-                      const SizedBox(height: 10),
-                      GemCard(
+                      titulo: _esPrincipal ? 'Bandeja de soporte' : 'Soporte',
+                      contador: _soporteSinLeer,
+                      detalle: _esPrincipal
+                          ? 'Reportes y sugerencias que te han enviado'
+                          : 'Escríbele al administrador principal: fallos, faltantes o sugerencias',
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const SupportScreen()),
+                        );
+                        if (mounted) _cargarSinLeer();
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    _TarjetaNav(
+                      icono: Icons.fingerprint,
+                      degradado: LinearGradient(
+                        colors: [GemPalette.emerald, GemPalette.sapphire],
+                      ),
+                      titulo: 'Protección de la app',
+                      detalle: 'Entra con tu huella, con un PIN, o sin clave. Puedes cambiarlo cuando quieras',
+                      onTap: () => context.push('/setup-lock'),
+                    ),
+                    const SizedBox(height: 10),
+                    _TarjetaNav(
+                      icono: Icons.tune_rounded,
+                      degradado: LinearGradient(
+                        colors: [GemPalette.topaz, GemPalette.emerald],
+                      ),
+                      titulo: 'Ajustes de la app',
+                      detalle: 'Apariencia, letra, vibración, animaciones y cuánto tarda en bloquearse',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const AdminSettingsScreen()),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _TarjetaNav(
+                      icono: Icons.devices_outlined,
+                      degradado: LinearGradient(
+                        colors: [GemPalette.sapphire, GemPalette.amethyst],
+                      ),
+                      titulo: 'Sesiones y dispositivos',
+                      detalle: 'Aprueba los ingresos al panel web y ve, pausa o cierra cada sesión',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const LinkedDevicesScreen()),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _buildTutorialCard(),
+                    const SizedBox(height: 10),
+                    if (_gestionaCuentas)
+                      _TarjetaNav(
+                        icono: Icons.fact_check_outlined,
+                        degradado: LinearGradient(
+                          colors: [GemPalette.amethyst, GemPalette.sapphire],
+                        ),
+                        titulo: 'Historial de auditoría',
+                        detalle: 'Registro de todas las acciones del sistema, con su autor y fecha',
                         onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const LinkedDevicesScreen(),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 44,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  colors: [
-                                    GemPalette.sapphire,
-                                    GemPalette.amethyst,
-                                  ],
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: const Icon(
-                                Icons.devices_outlined,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Sesiones y dispositivos',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
-                                  ),
-                                  Text(
-                                    'Aprueba los ingresos al panel web y ve, pausa o cierra cada sesión',
-                                    style: TextStyle(
-                                      color: GemPalette.textMuted,
-                                      fontSize: 12.5,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right,
-                              color: GemPalette.textMuted,
-                            ),
-                          ],
+                          MaterialPageRoute(builder: (_) => const _GlobalAuditScreen()),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      _buildTutorialCard(),
-                      const SizedBox(height: 10),
-                      if (_gestionaCuentas)
-                        GemCard(
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const _GlobalAuditScreen(),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  gradient: LinearGradient(
-                                    colors: [
-                                      GemPalette.amethyst,
-                                      GemPalette.sapphire,
-                                    ],
-                                  ),
-                                ),
-                                alignment: Alignment.center,
-                                child: const Icon(
-                                  Icons.fact_check_outlined,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Historial de auditoría',
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    Text(
-                                      'Registro de todas las acciones del sistema, con su autor y fecha',
-                                      style: TextStyle(
-                                        color: GemPalette.textMuted,
-                                        fontSize: 12.5,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right,
-                                color: GemPalette.textMuted,
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (_gestionaCuentas) ...[
-                        const SizedBox(height: 14),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 4),
-                          child: Text(
-                            'Administradores',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        if (_errorCuentas != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: GemErrorBanner(message: _errorCuentas!),
-                          ),
-                        for (final a in _accounts) _accountTile(a),
-                      ],
-                    ],
-                  ),
+                    if (_gestionaCuentas) ..._seccionCuentas(context),
+                  ],
                 ),
+              ),
+            ),
+          ),
         ),
       ],
     );
+  }
+
+  List<Widget> _seccionCuentas(BuildContext context) {
+    final cuentas = _accounts;
+    return [
+      const SizedBox(height: 14),
+      Padding(
+        padding: const EdgeInsets.only(left: 4),
+        child: Text(
+          'Administradores',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+      ),
+      const SizedBox(height: 6),
+      if (_sinRed) const AvisoSinConexion(),
+      if (_errorCuentas != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: GemErrorBanner(message: _errorCuentas!),
+        ),
+      if (cuentas == null && _errorCuentas == null)
+        // Primera vez en este teléfono: la silueta, no una rueda en el centro.
+        const SizedBox(
+          height: 3 * 72 + 24,
+          child: Esqueleto(filas: 3, padding: EdgeInsets.symmetric(vertical: 12)),
+        )
+      else if (cuentas != null && cuentas.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          child: Text(
+            'Todavía no hay otras cuentas de administración.',
+            style: TextStyle(color: GemPalette.textMuted),
+          ),
+        )
+      else if (cuentas != null)
+        for (final a in cuentas) _accountTile(a),
+    ];
   }
 
   /// Un ROOT fuera del dispositivo principal: se le explica dónde está el
@@ -696,7 +489,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
             builder: (_) => AccountPermissionsScreen(accountId: a.id),
           ),
         );
-        if (mounted) await _load();
+        if (mounted) _load();
         break;
       case null:
         break;
@@ -780,6 +573,95 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
 enum _AccountAction { history, permissions }
 
+/// Tarjeta de navegación de la pestaña: ícono con degradado, título, una
+/// línea de ayuda y, si hay algo pendiente, el contador.
+class _TarjetaNav extends StatelessWidget {
+  const _TarjetaNav({
+    required this.icono,
+    required this.degradado,
+    required this.titulo,
+    required this.detalle,
+    required this.onTap,
+    this.contador = 0,
+  });
+
+  final IconData icono;
+  final Gradient degradado;
+  final String titulo;
+  final String detalle;
+  final VoidCallback onTap;
+  final int contador;
+
+  @override
+  Widget build(BuildContext context) {
+    return GemCard(
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: degradado,
+            ),
+            alignment: Alignment.center,
+            child: Icon(icono, color: Colors.white),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        titulo,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    if (contador > 0) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: GemPalette.danger,
+                          borderRadius: BorderRadius.circular(100),
+                        ),
+                        child: Text(
+                          '$contador',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  detalle,
+                  style: TextStyle(
+                    color: GemPalette.textMuted,
+                    fontSize: 12.5,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right, color: GemPalette.textMuted),
+        ],
+      ),
+    );
+  }
+}
+
 class _AccountHistoryScreen extends StatefulWidget {
   final String accountId;
   const _AccountHistoryScreen({required this.accountId});
@@ -791,22 +673,38 @@ class _AccountHistoryScreen extends StatefulWidget {
 class _AccountHistoryScreenState extends State<_AccountHistoryScreen> {
   AccountHistoryResponse? _data;
   String? _error;
-  bool _loading = true;
+  bool _sinRed = false;
 
   @override
   void initState() {
     super.initState();
-    Locator.security
-        .accountHistory(widget.accountId)
-        .then((d) {
-          if (mounted) setState(() => _data = d);
-        })
-        .catchError((e) {
-          if (mounted) setState(() => _error = userMessageFor(e));
-        })
-        .whenComplete(() {
-          if (mounted) setState(() => _loading = false);
-        });
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final d = await Locator.security.accountHistory(
+        widget.accountId,
+        enCache: (guardado) {
+          if (!mounted || _data != null) return;
+          setState(() => _data = guardado);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _data = d;
+        _error = null;
+        _sinRed = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (_data == null) {
+        setState(() => _error = userMessageFor(e));
+      } else {
+        final red = refrescoFallido(e);
+        setState(() => _sinRed = red);
+      }
+    }
   }
 
   @override
@@ -814,50 +712,65 @@ class _AccountHistoryScreenState extends State<_AccountHistoryScreen> {
     final d = _data;
     return Scaffold(
       appBar: GemAppBar(title: const Text('Historial')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Padding(
-              padding: const EdgeInsets.all(16),
-              child: GemErrorBanner(message: _error!),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(16),
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemCount: d?.actions.length ?? 0,
-              itemBuilder: (_, i) {
-                final a = d!.actions[i];
-                return GemCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        actionTypeLabel(a.actionType),
-                        style: TextStyle(
-                          color: GemPalette.emerald,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12,
-                          letterSpacing: 0.4,
+      body: d == null
+          ? (_error != null
+                ? GemListMessage(message: _error!, isError: true, onRetry: _load)
+                : const Esqueleto(conAvatar: false))
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                itemCount: d.actions.length + 1,
+                itemBuilder: (_, i) {
+                  if (i == 0) {
+                    if (_sinRed) return const AvisoSinConexion();
+                    if (d.actions.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Text(
+                          'Esta cuenta todavía no tiene acciones registradas.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: GemPalette.textMuted),
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(a.description),
-                      const SizedBox(height: 6),
-                      Text(
-                        DateFormat(
-                          "d 'de' MMMM yyyy, HH:mm",
-                          'es',
-                        ).format(a.createdAt.toLocal()),
-                        style: TextStyle(
-                          color: GemPalette.textMuted,
-                          fontSize: 11,
+                      );
+                    }
+                    return const SizedBox.shrink();
+                  }
+                  final a = d.actions[i - 1];
+                  return GemCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          actionTypeLabel(a.actionType),
+                          style: TextStyle(
+                            color: GemPalette.emerald,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                            letterSpacing: 0.4,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                );
-              },
+                        const SizedBox(height: 4),
+                        Text(a.description),
+                        const SizedBox(height: 6),
+                        Text(
+                          DateFormat(
+                            "d 'de' MMMM yyyy, HH:mm",
+                            'es',
+                          ).format(a.createdAt.toLocal()),
+                          style: TextStyle(
+                            color: GemPalette.textMuted,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
     );
   }
@@ -873,9 +786,10 @@ class _GlobalAuditScreen extends StatefulWidget {
 }
 
 class _GlobalAuditScreenState extends State<_GlobalAuditScreen> {
-  List<AuditLogEntry> _items = [];
-  bool _loading = true;
+  /// null mientras no hay nada que mostrar (primera vez en este teléfono).
+  List<AuditLogEntry>? _items;
   String? _error;
+  bool _sinRed = false;
 
   @override
   void initState() {
@@ -884,25 +798,35 @@ class _GlobalAuditScreenState extends State<_GlobalAuditScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
     try {
-      final list = await Locator.security.auditLogs();
-      if (mounted) setState(() => _items = list);
+      final list = await Locator.security.auditLogs(
+        enCache: (guardado) {
+          if (!mounted || _items != null) return;
+          setState(() => _items = guardado);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _error = null;
+        _sinRed = false;
+      });
     } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted) return;
+      if (_items == null) {
+        setState(() => _error = userMessageFor(e));
+      } else {
+        final red = refrescoFallido(e);
+        setState(() => _sinRed = red);
+      }
     }
   }
 
   /// Agrupa por día (más reciente primero), preservando el orden interno.
-  Map<String, List<AuditLogEntry>> _grouped() {
+  Map<String, List<AuditLogEntry>> _grouped(List<AuditLogEntry> items) {
     final fmt = DateFormat("EEEE d 'de' MMMM yyyy", 'es');
     final map = <String, List<AuditLogEntry>>{};
-    for (final e in _items) {
+    for (final e in items) {
       final key = fmt.format(e.createdAt.toLocal());
       (map[key] ??= []).add(e);
     }
@@ -911,31 +835,26 @@ class _GlobalAuditScreenState extends State<_GlobalAuditScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final items = _items;
     return Scaffold(
       appBar: GemAppBar(title: const Text('Historial de auditoría')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Padding(
-              padding: const EdgeInsets.all(16),
-              child: GemErrorBanner(message: _error!),
-            )
-          : _items.isEmpty
-          ? Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'Aún no hay acciones registradas.',
-                  style: TextStyle(color: GemPalette.textMuted),
-                ),
-              ),
+      body: items == null
+          ? (_error != null
+                ? GemListMessage(message: _error!, isError: true, onRetry: _load)
+                : const Esqueleto(conAvatar: false))
+          : items.isEmpty
+          ? GemListMessage(
+              icon: Icons.fact_check_outlined,
+              message: 'Aún no hay acciones registradas.',
+              onRetry: _load,
             )
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                 children: [
-                  for (final entry in _grouped().entries) ...[
+                  if (_sinRed) const AvisoSinConexion(),
+                  for (final entry in _grouped(items).entries) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
                       child: Text(

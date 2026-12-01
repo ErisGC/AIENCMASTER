@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/sync/sincronia.dart';
 import '../member_api.dart';
 import 'chat_storage.dart';
 import 'e2e.dart';
@@ -98,7 +99,35 @@ class MiembroChat {
   final String id;
   final String displayName;
   final String? photoUrl;
-  final bool admin;
+
+  /// Cambia en el acto al nombrarlo o quitarlo de administrador; si el
+  /// servidor no lo acepta, vuelve a como estaba.
+  bool admin;
+
+  /// Recién agregado en este teléfono, sin confirmar todavía.
+  bool agregando = false;
+
+  /// Su rol cambió en este teléfono y el servidor aún no lo confirma.
+  bool cambiandoRol = false;
+
+  /// Se está sacando del grupo: la fila se pliega mientras el servidor confirma.
+  bool saliendo = false;
+
+  bool get pendiente => agregando || cambiandoRol;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'n': displayName,
+        if (photoUrl != null) 'f': photoUrl,
+        'a': admin,
+      };
+
+  factory MiembroChat.fromJson(Map<String, dynamic> j) => MiembroChat(
+        id: j['id'] as String,
+        displayName: j['n'] as String? ?? '',
+        photoUrl: j['f'] as String?,
+        admin: j['a'] as bool? ?? false,
+      );
 }
 
 class ChatResumen {
@@ -111,23 +140,84 @@ class ChatResumen {
     required this.noLeidos,
     required this.soyAdmin,
     this.actividad,
+    this.silenciado = false,
+    this.silenciadoHasta,
+    this.fijado = false,
+    this.archivado = false,
+    this.creando = false,
   });
 
   final String id;
   final String kind; // DIRECT, GROUP, CHANNEL
-  final String? title;
-  final List<MiembroChat> miembros;
+
+  // Lo que se puede cambiar desde el teléfono no es final: el cambio se ve en
+  // el acto y, si el servidor lo rechaza, se devuelve.
+  String? title;
+  List<MiembroChat> miembros;
   MensajeLocal? ultimo;
   int noLeidos;
-  final bool soyAdmin;
+  bool soyAdmin;
   final DateTime? actividad;
 
+  /// Sin avisos de este chat hasta [silenciadoHasta] (null: siempre).
+  bool silenciado;
+  DateTime? silenciadoHasta;
+
+  /// Fijado arriba de la lista.
+  bool fijado;
+
+  /// Guardado en Archivados (sale de la lista principal).
+  bool archivado;
+
+  /// Grupo o canal recién creado en este teléfono que el servidor aún no
+  /// confirma. Se puede entrar y escribir: los mensajes esperan.
+  bool creando;
+
   bool get directo => kind == 'DIRECT';
+  bool get canal => kind == 'CHANNEL';
+
+  /// ¿Silenciado ahora mismo? Un silencio de 8 horas se vence solo.
+  bool get silenciadoAhora =>
+      silenciado && (silenciadoHasta == null || silenciadoHasta!.isAfter(DateTime.now()));
+
+  /// Con qué fecha se ordena en la lista.
+  DateTime get fecha => ultimo?.creado ?? actividad ?? DateTime.fromMillisecondsSinceEpoch(0);
 
   /// En un directo: la otra persona.
   MiembroChat? otro(String yo) => directo ? miembros.where((m) => m.id != yo).firstOrNull : null;
 
   String nombre(String yo) => directo ? (otro(yo)?.displayName ?? 'Hermano') : (title ?? 'Grupo');
+
+  /// Para la copia de la lista guardada en el teléfono (cifrada).
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'k': kind,
+        if (title != null) 't': title,
+        'm': miembros.map((m) => m.toJson()).toList(),
+        'u': noLeidos,
+        'a': soyAdmin,
+        if (actividad != null) 'f': actividad!.toUtc().toIso8601String(),
+        's': silenciado,
+        if (silenciadoHasta != null) 'sh': silenciadoHasta!.toUtc().toIso8601String(),
+        'p': fijado,
+        'ar': archivado,
+      };
+
+  factory ChatResumen.fromJson(Map<String, dynamic> j) => ChatResumen(
+        id: j['id'] as String,
+        kind: j['k'] as String? ?? 'DIRECT',
+        title: j['t'] as String?,
+        miembros: ((j['m'] as List?) ?? const [])
+            .map((m) => MiembroChat.fromJson((m as Map).cast<String, dynamic>()))
+            .toList(),
+        noLeidos: (j['u'] as num?)?.toInt() ?? 0,
+        soyAdmin: j['a'] as bool? ?? false,
+        actividad: DateTime.tryParse(j['f'] as String? ?? '')?.toLocal(),
+        silenciado: j['s'] as bool? ?? false,
+        silenciadoHasta: DateTime.tryParse(j['sh'] as String? ?? '')?.toLocal(),
+        fijado: j['p'] as bool? ?? false,
+        archivado: j['ar'] as bool? ?? false,
+      );
 }
 
 /* ───────────────────────── Motor ───────────────────────── */
@@ -143,6 +233,9 @@ class ChatEngine extends ChangeNotifier {
   static const _uuid = Uuid();
   static const _minPreclaves = 20;
   static const _loteDePreclaves = 50;
+
+  /// Cuántos chats se pueden fijar (el servidor pone el mismo límite).
+  static const maxFijados = 3;
 
   ChatStorage? _st;
   String? _yo;
@@ -168,11 +261,44 @@ class ChatEngine extends ChangeNotifier {
   String? error;
   String? chatAbierto;
 
+  /// Ya hay una lista de chats para mostrar (la guardada en el teléfono o la
+  /// del servidor). Antes de eso la pantalla muestra la silueta.
+  bool chatsCargados = false;
+
+  /// La última actualización de la lista no llegó por falta de conexión.
+  bool sinRed = false;
+
   CancelToken? _corte;
   Timer? _reintento;
   Timer? _revision;
+  Timer? _guardarLista;
   Future<void> _cola = Future.value();
   bool _activo = false;
+
+  /// El servidor ya tiene las llaves de este teléfono en esta sesión.
+  bool _registrado = false;
+
+  /// Cambios hechos en el teléfono que el servidor todavía no confirma, por
+  /// 'chatId|campo'. Si llega una lista nueva mientras tanto, se vuelven a
+  /// aplicar encima para que nada salte atrás.
+  final Map<String, (int, void Function(ChatResumen c))> _enVuelo = {};
+  final Map<String, Future<void>> _filasDeCambios = {};
+  int _turno = 0;
+
+  /// Chats de los que se está saliendo: no deben reaparecer con una
+  /// actualización antes de que el servidor confirme.
+  final Set<String> _ocultos = {};
+
+  /// Grupos que se están creando: lo que se escribe mientras tanto espera aquí.
+  final Map<String, Completer<void>> _creaciones = {};
+
+  /// Avisos de lectura que no alcanzaron a llegar (chatId → hasta qué mensaje).
+  final Map<String, String> _lecturasPendientes = {};
+
+  final StreamController<MensajeLocal> _llegadas = StreamController<MensajeLocal>.broadcast();
+
+  /// Mensajes de otros que acaban de llegar (para el sonido con el chat abierto).
+  Stream<MensajeLocal> get llegadas => _llegadas.stream;
 
   /// Todo lo que toca claves y sesiones pasa en fila, uno a la vez.
   Future<T> _enCola<T>(Future<T> Function() f) {
@@ -193,10 +319,24 @@ class ChatEngine extends ChangeNotifier {
     if (_activo && _yo == memberId) return;
     _activo = true;
     _yo = memberId;
+    _registrado = false;
     try {
       _st = await (abrirAlmacen ?? ChatStorage.abrir)(memberId);
       await _cargarLocal();
+      if (_identidad != null && _miDispositivo != null) {
+        // Este teléfono ya tiene sus llaves: lo guardado se ve de una vez y el
+        // registro con el servidor sigue por detrás (al conectar). Lo que se
+        // escriba mientras tanto espera en la fila de las llaves.
+        listo = true;
+        error = null;
+        notifyListeners();
+        unawaited(cargarChats());
+        unawaited(_conectar());
+        return;
+      }
+      // Primera vez en este teléfono: sin llaves registradas no hay con qué cifrar.
       await _registrarDispositivo();
+      _registrado = true;
       listo = true;
       error = null;
       notifyListeners();
@@ -207,6 +347,16 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       _programarReintento();
     }
+  }
+
+  /// "Reintentar" en la pantalla de error: vuelve a empezar aunque ya se
+  /// esté intentando por detrás.
+  Future<void> reintentarInicio() async {
+    final yo = _yo;
+    if (yo == null) return;
+    _reintento?.cancel();
+    _activo = false;
+    await iniciar(yo);
   }
 
   void detener() {
@@ -220,15 +370,26 @@ class ChatEngine extends ChangeNotifier {
   /// Al cerrar sesión: se borran las claves y mensajes de este teléfono.
   Future<void> olvidar() async {
     detener();
+    _guardarLista?.cancel();
     await _st?.borrarTodo();
+    _st = null;
     _sesiones.clear();
     _dispositivos.clear();
     _mensajes.clear();
     _ultimos.clear();
+    _pendientes.clear();
+    _enVuelo.clear();
+    _ocultos.clear();
+    _creaciones.clear();
+    _lecturasPendientes.clear();
     chats = [];
+    chatsCargados = false;
+    sinRed = false;
     listo = false;
+    _registrado = false;
     _yo = null;
     _identidad = null;
+    _miDispositivo = null;
   }
 
   Future<void> _cargarLocal() async {
@@ -267,6 +428,21 @@ class ChatEngine extends ChangeNotifier {
     _pendientes
       ..clear()
       ..addAll(((i?['p'] as List?) ?? const []).cast<String>());
+    // La lista de chats de la última vez, para mostrarla sin esperar al servidor.
+    try {
+      final l = await st.leer('chats');
+      if (l != null) {
+        chats = ((l['l'] as List?) ?? const [])
+            .map((e) => ChatResumen.fromJson((e as Map).cast<String, dynamic>()))
+            .toList();
+        for (final c in chats) {
+          c.ultimo = _ultimos[c.id];
+        }
+        chatsCargados = true;
+      }
+    } catch (_) {
+      // Una copia dañada no impide nada: llega la del servidor.
+    }
   }
 
   Future<void> _guardarLlaves() => _st!.escribir('llaves', {
@@ -277,12 +453,30 @@ class ChatEngine extends ChangeNotifier {
         'dev': _miDispositivo,
       });
 
-  Future<void> _guardarSesiones() => _st!.escribir('sesiones', {'s': _sesiones});
-  Future<void> _guardarDispositivos() => _st!.escribir('dispositivos', {'d': _dispositivos});
-  Future<void> _guardarIndice() => _st!.escribir('indice', {
+  Future<void> _guardarSesiones() => _st?.escribir('sesiones', {'s': _sesiones}) ?? Future.value();
+  Future<void> _guardarDispositivos() => _st?.escribir('dispositivos', {'d': _dispositivos}) ?? Future.value();
+  Future<void> _guardarIndice() => _st?.escribir('indice', {
         'u': _ultimos.map((k, v) => MapEntry(k, v.toJson())),
         'p': _pendientes.toList(),
-      });
+      }) ?? Future.value();
+
+  /// La lista se guarda cifrada para mostrarla al instante la próxima vez.
+  /// Los cambios seguidos se juntan en una sola escritura.
+  void _guardarChatsLuego() {
+    if (_st == null) return;
+    _guardarLista?.cancel();
+    _guardarLista = Timer(const Duration(milliseconds: 600), () => unawaited(_guardarChats()));
+  }
+
+  Future<void> _guardarChats() async {
+    final st = _st;
+    if (st == null) return;
+    // Lo que todavía se está creando no se guarda: si la app se cierra antes,
+    // el servidor dirá si quedó.
+    await st.escribir('chats', {
+      'l': chats.where((c) => !c.creando).map((c) => c.toJson()).toList(),
+    });
+  }
 
   Future<List<Map<String, dynamic>>> _nuevasPreclaves(int n) async {
     final out = <Map<String, dynamic>>[];
@@ -322,12 +516,37 @@ class ChatEngine extends ChangeNotifier {
   /* ───────────── Chats ───────────── */
 
   Future<void> cargarChats() async {
+    final pedido = api.get<List<dynamic>>('/m/chat');
     try {
-      final l = await api.get<List<dynamic>>('/m/chat');
-      chats = l.map((e) => _resumen((e as Map).cast<String, dynamic>())).toList();
+      // Con la lista ya a la vista, se actualiza por detrás con el indicador
+      // de la esquina (sin alerta si no hay señal: lo de antes sigue sirviendo).
+      final l = chatsCargados ? await Sincronia.I.seguir(pedido, silencioso: true) : await pedido;
+      final nuevos = <ChatResumen>[];
+      for (final e in l) {
+        final c = _resumen((e as Map).cast<String, dynamic>());
+        if (_ocultos.contains(c.id)) continue;
+        nuevos.add(_conCambiosEnVuelo(c));
+      }
+      // Lo que se está creando en este teléfono sigue a la vista hasta que el
+      // servidor lo confirme.
+      final creando = chats.where((c) => c.creando && !nuevos.any((x) => x.id == c.id)).toList();
+      chats = nuevos;
+      for (final c in creando) {
+        _alInicio(c);
+      }
+      _ordenarFijados();
+      chatsCargados = true;
+      sinRed = false;
       notifyListeners();
-    } catch (_) {
-      // Sin conexión se queda la lista anterior.
+      _guardarChatsLuego();
+    } catch (e) {
+      // Sin conexión se queda la lista anterior (con un aviso discreto).
+      final red = Sincronia.esDeRed(e);
+      if (!chatsCargados || sinRed != red) {
+        chatsCargados = true;
+        sinRed = red;
+        notifyListeners();
+      }
     }
   }
 
@@ -351,17 +570,91 @@ class ChatEngine extends ChangeNotifier {
       noLeidos: (j['unread'] as num?)?.toInt() ?? 0,
       soyAdmin: j['role'] == 'ADMIN',
       actividad: DateTime.tryParse(j['lastMessageAt'] as String? ?? '')?.toLocal(),
+      silenciado: j['muted'] as bool? ?? false,
+      silenciadoHasta: DateTime.tryParse(j['mutedUntil'] as String? ?? '')?.toLocal(),
+      fijado: j['pinned'] as bool? ?? false,
+      archivado: j['archived'] as bool? ?? false,
     );
   }
 
   ChatResumen? chat(String id) => chats.where((c) => c.id == id).firstOrNull;
 
+  /// El chat directo que ya existe con esa persona, si está en la lista.
+  String? directoCon(String memberId) {
+    final yo = _yo;
+    if (yo == null) return null;
+    return chats.where((c) => c.directo && c.otro(yo)?.id == memberId).firstOrNull?.id;
+  }
+
+  /// ¿Se puede fijar uno más? (el servidor lo vuelve a revisar).
+  bool get puedeFijarOtro => chats.where((c) => c.fijado).length < maxFijados;
+
+  /// ¿Hay un cambio sin confirmar sobre [campo] de ese chat?
+  bool enVuelo(String chatId, String campo) => _enVuelo.containsKey('$chatId|$campo');
+
+  /// ¿El chat tiene algún cambio de la lista sin confirmar (silencio, fijado,
+  /// archivo, nombre)?
+  bool cambiando(String chatId) =>
+      const ['silencio', 'fijado', 'archivo', 'titulo'].any((c) => enVuelo(chatId, c));
+
+  /// Fijados arriba (en el orden en que vienen), luego el resto.
+  void _ordenarFijados() {
+    if (!chats.any((c) => c.fijado)) return;
+    chats = [...chats.where((c) => c.fijado), ...chats.where((c) => !c.fijado)];
+  }
+
+  /// Arriba de la lista: de primero si está fijado; si no, justo después de
+  /// los fijados.
+  void _alInicio(ChatResumen c) {
+    chats.remove(c);
+    chats.insert(c.fijado ? 0 : chats.where((x) => x.fijado).length, c);
+  }
+
+  /// En su lugar: fijado, de primero; si no, después de los fijados según la
+  /// fecha de su último mensaje.
+  void _colocar(ChatResumen c) {
+    chats.remove(c);
+    if (c.fijado) {
+      chats.insert(0, c);
+      return;
+    }
+    final f = c.fecha;
+    var i = chats.indexWhere((x) => !x.fijado && !x.fecha.isAfter(f));
+    if (i < 0) i = chats.length;
+    chats.insert(i, c);
+  }
+
+  ChatResumen _conCambiosEnVuelo(ChatResumen c) {
+    final prefijo = '${c.id}|';
+    for (final e in _enVuelo.entries) {
+      if (e.key.startsWith(prefijo)) e.value.$2(c);
+    }
+    return c;
+  }
+
+  /// Pone la versión del servidor de un chat en su lugar (o arriba si es
+  /// nuevo), sin perder lo que se está cambiando en el teléfono.
+  ChatResumen _poner(ChatResumen c) {
+    _conCambiosEnVuelo(c);
+    final i = chats.indexWhere((x) => x.id == c.id);
+    if (i >= 0) {
+      final antes = chats[i];
+      chats[i] = c;
+      if (antes.fijado != c.fijado) _colocar(c);
+    } else {
+      _alInicio(c);
+    }
+    return c;
+  }
+
   Future<String> abrirDirecto(String memberId) async {
+    // Si ya existe, se entra sin preguntarle al servidor.
+    final ya = directoCon(memberId);
+    if (ya != null) return ya;
     final r = await api.post<Map<String, dynamic>>('/m/chat/direct/$memberId');
-    final c = _resumen(r);
-    chats.removeWhere((x) => x.id == c.id);
-    chats.insert(0, c);
+    final c = _poner(_resumen(r));
     notifyListeners();
+    _guardarChatsLuego();
     return c.id;
   }
 
@@ -371,24 +664,380 @@ class ChatEngine extends ChangeNotifier {
       'memberIds': ids,
       'kind': canal ? 'CHANNEL' : 'GROUP',
     });
-    final c = _resumen(r);
-    chats.insert(0, c);
+    final c = _poner(_resumen(r));
     notifyListeners();
+    _guardarChatsLuego();
     return c.id;
+  }
+
+  static List<String> _omitidos(Object? r) =>
+      r is Map ? ((r['skipped'] as List?) ?? const []).map((e) => '$e').toList() : const [];
+
+  /// Crea un grupo o canal con un [id] hecho en el teléfono. Aparece en la
+  /// lista en el acto (con "Creando…") y se puede entrar y escribir de una
+  /// vez: los mensajes esperan a que el servidor lo cree. Si se repite con el
+  /// mismo id, el servidor devuelve el que ya existe (no lo duplica).
+  /// [alOmitir] recibe a quienes no quedaron por su privacidad.
+  Future<bool> crearGrupoYa({
+    required String id,
+    required String titulo,
+    required List<MiembroChat> miembros,
+    bool canal = false,
+    void Function(List<String> omitidos)? alOmitir,
+    String? accion,
+    VoidCallback? alAccion,
+  }) {
+    return optimista<Map<String, dynamic>>(
+      aplicar: () {
+        final antes = _creaciones[id];
+        if (antes == null || antes.isCompleted) {
+          final espera = Completer<void>();
+          // Si nadie alcanzó a escribir, que el fallo no quede suelto.
+          espera.future.ignore();
+          _creaciones[id] = espera;
+        }
+        if (chat(id) == null) {
+          _alInicio(ChatResumen(
+            id: id,
+            kind: canal ? 'CHANNEL' : 'GROUP',
+            title: titulo,
+            miembros: [...miembros],
+            noLeidos: 0,
+            soyAdmin: true,
+            actividad: DateTime.now(),
+            creando: true,
+          ));
+        }
+        notifyListeners();
+      },
+      tarea: () => api.post<Map<String, dynamic>>('/m/chat/groups', {
+        'id': id,
+        'title': titulo,
+        'memberIds': miembros.where((m) => m.id != _yo).map((m) => m.id).toList(),
+        'kind': canal ? 'CHANNEL' : 'GROUP',
+      }),
+      confirmar: (r) {
+        _poner(_resumen(r));
+        final espera = _creaciones.remove(id);
+        if (espera != null && !espera.isCompleted) espera.complete();
+        notifyListeners();
+        _guardarChatsLuego();
+        final omitidos = _omitidos(r);
+        if (omitidos.isNotEmpty) alOmitir?.call(omitidos);
+      },
+      revertir: (_) {
+        chats.removeWhere((c) => c.id == id && c.creando);
+        final espera = _creaciones.remove(id);
+        if (espera != null && !espera.isCompleted) espera.completeError(StateError('El grupo no se creó.'));
+        notifyListeners();
+      },
+      queFallo: canal ? 'No se pudo crear el canal' : 'No se pudo crear el grupo',
+      accion: accion,
+      alAccion: alAccion,
+    );
   }
 
   Future<void> refrescarChat(String id) async {
     try {
       final r = await api.get<Map<String, dynamic>>('/m/chat/$id');
-      final c = _resumen(r);
-      final i = chats.indexWhere((x) => x.id == id);
-      if (i >= 0) {
-        chats[i] = c;
-      } else {
-        chats.insert(0, c);
-      }
+      if (_ocultos.contains(id)) return;
+      _poner(_resumen(r));
       notifyListeners();
+      _guardarChatsLuego();
     } catch (_) {}
+  }
+
+  /* ───────────── Cambios inmediatos sobre un chat ───────────── */
+
+  /// Un cambio que se ve en el acto: el servidor lo confirma por detrás y, si
+  /// lo rechaza, vuelve exactamente a como estaba (con el aviso de
+  /// [optimista]). Dos cambios seguidos sobre lo mismo (archivar y deshacer)
+  /// salen en orden y manda el último.
+  Future<bool> _cambio<T>({
+    required String chatId,
+    required String campo,
+    required void Function(ChatResumen c) parche,
+    void Function(ChatResumen c)? mover,
+    required void Function(ChatResumen c) deshacer,
+    required Future<T> Function() tarea,
+    void Function(ChatResumen c, T r)? confirmar,
+    required String queFallo,
+  }) {
+    final clave = '$chatId|$campo';
+    var mio = 0;
+    return optimista<T>(
+      aplicar: () {
+        mio = ++_turno;
+        final c = chat(chatId);
+        if (c != null) {
+          parche(c);
+          mover?.call(c);
+        }
+        _enVuelo[clave] = (mio, parche);
+        notifyListeners();
+      },
+      tarea: () {
+        final antes = _filasDeCambios[clave] ?? Future<void>.value();
+        final esta = antes.then((_) => tarea());
+        _filasDeCambios[clave] = esta.then((_) {}, onError: (Object _) {});
+        return esta;
+      },
+      confirmar: (r) {
+        final ultimo = _enVuelo[clave]?.$1 == mio;
+        if (ultimo) _enVuelo.remove(clave);
+        final c = chat(chatId);
+        if (c != null && ultimo) confirmar?.call(c, r);
+        notifyListeners();
+        _guardarChatsLuego();
+      },
+      revertir: (_) {
+        // Si después se pidió otro cambio sobre lo mismo, manda ese.
+        if (_enVuelo[clave]?.$1 != mio) return;
+        _enVuelo.remove(clave);
+        final c = chat(chatId);
+        if (c != null) deshacer(c);
+        notifyListeners();
+      },
+      queFallo: queFallo,
+    );
+  }
+
+  static MiembroChat? _miembro(ChatResumen c, String id) => c.miembros.where((m) => m.id == id).firstOrNull;
+
+  /// Silencia el chat: '8h', '1w' o 'always'. El servidor deja de mandar
+  /// avisos de él a este hermano.
+  Future<bool> silenciar(String chatId, String duracion) {
+    final ahora = DateTime.now();
+    final hasta = switch (duracion) {
+      '8h' => ahora.add(const Duration(hours: 8)),
+      '1w' => ahora.add(const Duration(days: 7)),
+      _ => null,
+    };
+    ({bool si, DateTime? hasta})? antes;
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'silencio',
+      parche: (c) {
+        antes ??= (si: c.silenciado, hasta: c.silenciadoHasta);
+        c.silenciado = true;
+        c.silenciadoHasta = hasta;
+      },
+      deshacer: (c) {
+        c.silenciado = antes?.si ?? false;
+        c.silenciadoHasta = antes?.hasta;
+      },
+      tarea: () => api.put<dynamic>('/m/chat/$chatId/mute', {'duration': duracion}),
+      confirmar: (c, r) {
+        if (r is Map && r['muted'] is bool) {
+          c.silenciado = r['muted'] as bool;
+          c.silenciadoHasta = DateTime.tryParse(r['mutedUntil'] as String? ?? '')?.toLocal();
+        }
+      },
+      queFallo: 'No se pudo silenciar el chat',
+    );
+  }
+
+  Future<bool> dejarDeSilenciar(String chatId) {
+    ({bool si, DateTime? hasta})? antes;
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'silencio',
+      parche: (c) {
+        antes ??= (si: c.silenciado, hasta: c.silenciadoHasta);
+        c.silenciado = false;
+        c.silenciadoHasta = null;
+      },
+      deshacer: (c) {
+        c.silenciado = antes?.si ?? true;
+        c.silenciadoHasta = antes?.hasta;
+      },
+      tarea: () => api.delete<dynamic>('/m/chat/$chatId/mute'),
+      queFallo: 'No se pudieron activar los avisos del chat',
+    );
+  }
+
+  /// Fija o desfija. Al fijarlo sube de primero; si el servidor no lo acepta
+  /// (por ejemplo, ya hay tres), vuelve al mismo lugar.
+  Future<bool> fijar(String chatId, bool si) {
+    var donde = -1;
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'fijado',
+      parche: (c) => c.fijado = si,
+      mover: (c) {
+        // El lugar se mira antes de mover (aplicar ya cambió el dato, no la lista).
+        donde = chats.indexOf(c);
+        _colocar(c);
+      },
+      deshacer: (c) {
+        c.fijado = !si;
+        if (donde < 0) return;
+        chats.remove(c);
+        chats.insert(donde.clamp(0, chats.length), c);
+      },
+      tarea: () => si ? api.put<dynamic>('/m/chat/$chatId/pin') : api.delete<dynamic>('/m/chat/$chatId/pin'),
+      confirmar: (c, r) {
+        if (r is Map && r['pinned'] is bool && r['pinned'] != c.fijado) {
+          c.fijado = r['pinned'] as bool;
+          _colocar(c);
+        }
+      },
+      queFallo: si ? 'No se pudo fijar el chat' : 'No se pudo desfijar el chat',
+    );
+  }
+
+  /// Archiva o saca de Archivados. Un mensaje nuevo de otra persona lo saca
+  /// solo (el servidor hace lo mismo).
+  Future<bool> archivar(String chatId, bool si) => _cambio<dynamic>(
+        chatId: chatId,
+        campo: 'archivo',
+        parche: (c) => c.archivado = si,
+        deshacer: (c) => c.archivado = !si,
+        tarea: () => si ? api.put<dynamic>('/m/chat/$chatId/archive') : api.delete<dynamic>('/m/chat/$chatId/archive'),
+        confirmar: (c, r) {
+          if (r is Map && r['archived'] is bool) c.archivado = r['archived'] as bool;
+        },
+        queFallo: si ? 'No se pudo archivar el chat' : 'No se pudo sacar el chat de Archivados',
+      );
+
+  /// Cambia el nombre de un grupo o canal (solo administradores).
+  Future<bool> renombrar(String chatId, String titulo) {
+    ({String? t})? antes;
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'titulo',
+      parche: (c) {
+        antes ??= (t: c.title);
+        c.title = titulo;
+      },
+      deshacer: (c) {
+        final a = antes;
+        if (a != null) c.title = a.t;
+      },
+      tarea: () => api.patch<dynamic>('/m/chat/$chatId', {'title': titulo}),
+      confirmar: (c, r) {
+        // El servidor devuelve el chat ya cambiado: no hace falta pedirlo otra vez.
+        if (r is Map) _poner(_resumen(r.cast<String, dynamic>()));
+      },
+      queFallo: 'No se pudo cambiar el nombre',
+    );
+  }
+
+  /// Agrega hermanos a un grupo: aparecen en el acto (atenuados) y se
+  /// confirman con lo que devuelva el servidor. [alOmitir] recibe a quienes
+  /// no se pudo agregar por su privacidad.
+  Future<bool> agregarMiembros(
+    String chatId,
+    List<MiembroChat> nuevos, {
+    void Function(List<String> omitidos)? alOmitir,
+  }) {
+    final ids = nuevos.map((m) => m.id).toList();
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'agregar:${ids.join(',')}',
+      parche: (c) {
+        for (final n in nuevos) {
+          if (c.miembros.any((m) => m.id == n.id)) continue;
+          c.miembros = [
+            ...c.miembros,
+            MiembroChat(id: n.id, displayName: n.displayName, photoUrl: n.photoUrl, admin: false)..agregando = true,
+          ];
+        }
+      },
+      deshacer: (c) {
+        c.miembros = c.miembros.where((m) => !(m.agregando && ids.contains(m.id))).toList();
+        // Un servidor anterior pudo agregar a unos sí y a otros no: se trae
+        // cómo quedó de verdad.
+        unawaited(refrescarChat(chatId));
+      },
+      tarea: () => api.post<dynamic>('/m/chat/$chatId/members', {'memberIds': ids}),
+      confirmar: (c, r) {
+        if (r is Map) {
+          _poner(_resumen(r.cast<String, dynamic>()));
+        } else {
+          for (final m in c.miembros) {
+            if (ids.contains(m.id)) m.agregando = false;
+          }
+          unawaited(refrescarChat(chatId));
+        }
+        final omitidos = _omitidos(r);
+        if (omitidos.isNotEmpty) alOmitir?.call(omitidos);
+      },
+      queFallo: ids.length == 1 ? 'No se pudo agregar a esa persona' : 'No se pudo agregar a los hermanos',
+    );
+  }
+
+  /// Saca a alguien del grupo: su fila se pliega en el acto y, si el servidor
+  /// no lo acepta, vuelve a su lugar.
+  Future<bool> sacarMiembro(String chatId, String memberId) {
+    final c0 = chat(chatId);
+    final nombre = c0 == null ? null : _miembro(c0, memberId)?.displayName;
+    return _cambio<dynamic>(
+      chatId: chatId,
+      campo: 'sacar:$memberId',
+      parche: (c) => _miembro(c, memberId)?.saliendo = true,
+      deshacer: (c) => _miembro(c, memberId)?.saliendo = false,
+      tarea: () => api.delete<dynamic>('/m/chat/$chatId/members/$memberId'),
+      confirmar: (c, _) {
+        c.miembros = c.miembros.where((m) => m.id != memberId).toList();
+        // Si se fue el último administrador, el servidor nombra a otro.
+        unawaited(refrescarChat(chatId));
+      },
+      queFallo: nombre == null ? 'No se pudo sacar a esa persona del grupo' : 'No se pudo sacar a $nombre del grupo',
+    );
+  }
+
+  /// Nombra o quita de administrador.
+  Future<bool> cambiarRol(String chatId, String memberId, bool admin) => _cambio<dynamic>(
+        chatId: chatId,
+        campo: 'rol:$memberId',
+        parche: (c) {
+          final m = _miembro(c, memberId);
+          if (m == null) return;
+          m.admin = admin;
+          m.cambiandoRol = true;
+        },
+        deshacer: (c) {
+          final m = _miembro(c, memberId);
+          if (m == null) return;
+          m.admin = !admin;
+          m.cambiandoRol = false;
+        },
+        tarea: () => api.put<dynamic>('/m/chat/$chatId/members/$memberId/role', {'role': admin ? 'ADMIN' : 'MEMBER'}),
+        confirmar: (c, _) => _miembro(c, memberId)?.cambiandoRol = false,
+        queFallo: admin ? 'No se pudo nombrar administrador' : 'No se pudo quitar de administradores',
+      );
+
+  /// Salir de un grupo o canal: desaparece de la lista en el acto; si el
+  /// servidor no lo acepta, vuelve a su mismo lugar.
+  Future<bool> salir(String chatId) {
+    ChatResumen? quitado;
+    var donde = 0;
+    return optimista<dynamic>(
+      aplicar: () {
+        final c = chat(chatId);
+        _ocultos.add(chatId);
+        if (c == null) return;
+        quitado = c;
+        donde = chats.indexOf(c);
+        chats.remove(c);
+        notifyListeners();
+      },
+      tarea: () => api.delete<dynamic>('/m/chat/$chatId/members/$_yo'),
+      confirmar: (_) {
+        _ocultos.remove(chatId);
+        chats.removeWhere((c) => c.id == chatId);
+        notifyListeners();
+        _guardarChatsLuego();
+      },
+      revertir: (_) {
+        _ocultos.remove(chatId);
+        final c = quitado;
+        if (c != null && chat(chatId) == null) chats.insert(donde.clamp(0, chats.length), c);
+        notifyListeners();
+      },
+      queFallo: 'No se pudo salir del grupo',
+    );
   }
 
   /* ───────────── Mensajes en el teléfono ───────────── */
@@ -413,9 +1062,11 @@ class ChatEngine extends ChangeNotifier {
     await _st?.escribir('chat_$chatId', {'m': recorte.map((m) => m.toJson()).toList()});
   }
 
-  Future<void> _agregar(MensajeLocal m) async {
+  /// Agrega un mensaje y avisa a la pantalla antes de guardarlo cifrado, para
+  /// que la burbuja salga en el mismo instante. Devuelve false si ya estaba.
+  Future<bool> _agregar(MensajeLocal m) async {
     final l = await mensajes(m.chatId);
-    if (l.any((x) => x.id == m.id)) return;
+    if (l.any((x) => x.id == m.id)) return false;
     l.add(m);
     l.sort((a, b) => a.creado.compareTo(b.creado));
     _ultimos[m.chatId] = l.last;
@@ -423,15 +1074,19 @@ class ChatEngine extends ChangeNotifier {
     if (c != null) {
       c.ultimo = l.last;
       if (!m.mio && chatAbierto != m.chatId) c.noLeidos++;
-      chats
-        ..remove(c)
-        ..insert(0, c);
+      // Un mensaje nuevo de otra persona saca el chat de Archivados (el
+      // servidor hace lo mismo), salvo que se esté archivando justo ahora.
+      if (!m.mio && m.tipo != 'sistema' && c.archivado && !enVuelo(c.id, 'archivo')) c.archivado = false;
+      // Los fijados no se mueven entre sí; los demás suben.
+      if (!c.fijado) _alInicio(c);
+      _guardarChatsLuego();
     } else {
       unawaited(refrescarChat(m.chatId));
     }
+    notifyListeners();
     await _guardarChat(m.chatId);
     await _guardarIndice();
-    notifyListeners();
+    return true;
   }
 
   /* ───────────── Enviar ───────────── */
@@ -457,7 +1112,10 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> reintentar(MensajeLocal m) async {
     m.estado = EstadoMensaje.enviando;
+    // Vuelve a la fila: si tampoco hay señal ahora, sale solo al reconectar.
+    _pendientes.add('${m.chatId}/${m.id}');
     notifyListeners();
+    await _guardarIndice();
     await _despachar(m);
   }
 
@@ -473,6 +1131,9 @@ class ChatEngine extends ChangeNotifier {
         m.media = {...m.media!, 'url': r['url'], 'clave': c.clave, 'nonce': c.nonce, 'sha': c.sha};
         await _guardarChat(m.chatId);
       }
+      // Grupo recién creado en el teléfono: se espera a que el servidor lo cree.
+      final creando = _creaciones[m.chatId];
+      if (creando != null) await creando.future;
       final carga = utf8.encode(jsonEncode({
         'v': 1,
         't': m.tipo,
@@ -573,11 +1234,18 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _conectar() async {
     if (!_activo) return;
     try {
+      // Al abrir con llaves guardadas, el registro quedó para este momento.
+      if (!_registrado) {
+        await _registrarDispositivo();
+        _registrado = true;
+      }
       await _sincronizar();
       _corte = CancelToken();
       final r = await api.stream('/m/chat/stream', cancel: _corte);
       conectado = true;
       notifyListeners();
+      // Volvió la señal: la lista se pone al día (y se quita el aviso).
+      if (sinRed) unawaited(cargarChats());
       // Red de seguridad: si algún aviso en vivo se pierde, el mensaje igual
       // llega en la siguiente revisión de la bandeja.
       _revision?.cancel();
@@ -586,6 +1254,7 @@ class ChatEngine extends ChangeNotifier {
       });
       unawaited(_reenviarPendientes());
       unawaited(_ponerseAlDia());
+      unawaited(_repetirLecturas());
       var evento = '';
       final datos = StringBuffer();
       final lineas = r.data!.stream.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
@@ -637,6 +1306,7 @@ class ChatEngine extends ChangeNotifier {
         if (d['removed'] == true) {
           chats.removeWhere((c) => c.id == d['chatId']);
           notifyListeners();
+          _guardarChatsLuego();
         } else {
           await refrescarChat(d['chatId'] as String);
           // Si cambiaron los miembros, la lista de teléfonos se vuelve a pedir al enviar.
@@ -692,13 +1362,20 @@ class ChatEngine extends ChangeNotifier {
         creado: creado,
       );
     }
-    await _agregar(m);
+    await _alLlegar(m, confirmar: confirmar);
+  }
+
+  /// Lo que pasa con un mensaje ya descifrado: se agrega, se confirma la
+  /// entrega y, si su chat está abierto, queda leído.
+  Future<void> _alLlegar(MensajeLocal m, {required bool confirmar}) async {
+    final nuevo = await _agregar(m);
+    if (nuevo && !m.mio && m.tipo != 'sistema') _llegadas.add(m);
     if (confirmar) {
       try {
-        await api.post<void>('/m/chat/inbox/ack', {'messageIds': [id]});
+        await api.post<void>('/m/chat/inbox/ack', {'messageIds': [m.id]});
       } catch (_) {}
     }
-    if (chatAbierto == chatId) unawaited(marcarLeido(chatId));
+    if (chatAbierto == m.chatId) unawaited(marcarLeido(m.chatId));
   }
 
   Future<List<int>> _descifrar(String autor, String dev, Sobre sobre) async {
@@ -780,7 +1457,7 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<void> _avisoSistema(String memberId, String texto) async {
-    for (final c in chats.where((c) => c.miembros.any((m) => m.id == memberId))) {
+    for (final c in chats.where((c) => c.miembros.any((m) => m.id == memberId)).toList()) {
       await _agregar(MensajeLocal(
         id: _uuid.v4(),
         chatId: c.id,
@@ -840,32 +1517,65 @@ class ChatEngine extends ChangeNotifier {
     final l = await mensajes(chatId);
     final sinLeer = l.where((m) => !m.mio && !m.leido && m.tipo != 'sistema').toList();
     final c = chat(chatId);
-    if (c != null && c.noLeidos != 0) {
+    final contaba = c != null && c.noLeidos != 0;
+    if (contaba) {
       c.noLeidos = 0;
       notifyListeners();
     }
-    if (sinLeer.isEmpty) return;
-    for (final m in sinLeer) {
-      m.leido = true;
+    String? hasta;
+    if (sinLeer.isNotEmpty) {
+      for (final m in sinLeer) {
+        m.leido = true;
+      }
+      await _guardarChat(chatId);
+      hasta = sinLeer.last.id;
+    } else if (contaba) {
+      // El servidor aún cuenta como sin leer algo que aquí ya se vio (un aviso
+      // anterior no llegó): se le repite hasta el último recibido.
+      hasta = l.where((m) => !m.mio && m.tipo != 'sistema').lastOrNull?.id;
     }
-    await _guardarChat(chatId);
+    if (hasta != null) await _avisarLeido(chatId, hasta);
+  }
+
+  Future<void> _avisarLeido(String chatId, String hasta) async {
     try {
-      await api.post<void>('/m/chat/$chatId/read', {'upTo': sinLeer.last.id});
-    } catch (_) {}
+      await api.post<void>('/m/chat/$chatId/read', {'upTo': hasta});
+      _lecturasPendientes.remove(chatId);
+    } catch (_) {
+      // Se repite al reconectar: si no, el contador volvería y quien escribió
+      // no vería los chulitos azules.
+      _lecturasPendientes[chatId] = hasta;
+    }
+  }
+
+  Future<void> _repetirLecturas() async {
+    for (final e in Map.of(_lecturasPendientes).entries) {
+      await _avisarLeido(e.key, e.value);
+    }
   }
 
   /* ───────────── Archivos ───────────── */
 
+  /// ¿El adjunto ya está en el teléfono (propio o bajado antes)? Con el ahorro
+  /// de datos, solo esos se abren solos.
+  Future<bool> archivoEnTelefono(Map<String, dynamic> media, String mensajeId) async {
+    final local = media['local'] as String?;
+    if (local != null && await File(local).exists()) return true;
+    final st = _st;
+    if (st == null) return false;
+    return st.cacheMedia(mensajeId).exists();
+  }
+
   Future<Uint8List> archivo(Map<String, dynamic> media, String mensajeId) async {
     final local = media['local'] as String?;
     if (local != null && await File(local).exists()) return File(local).readAsBytes();
-    final cache = _st!.cacheMedia(mensajeId);
+    final cache = _st?.cacheMedia(mensajeId);
     final Uint8List cifrado;
-    if (await cache.exists()) {
+    if (cache != null && await cache.exists()) {
       cifrado = await cache.readAsBytes();
     } else {
       cifrado = Uint8List.fromList(await api.bytes(media['url'] as String));
-      await cache.writeAsBytes(cifrado, flush: true);
+      await cache?.writeAsBytes(cifrado, flush: true);
     }
     return descifrarArchivo(cifrado,
         clave: media['clave'] as String, nonce: media['nonce'] as String, sha: media['sha'] as String?);
@@ -897,7 +1607,7 @@ class ChatEngine extends ChangeNotifier {
   /// teléfono nuevo tiene claves nuevas). Sin el PIN nadie la puede abrir.
   Future<void> respaldar(String pin) async {
     final todo = <String, dynamic>{};
-    for (final c in chats) {
+    for (final c in chats.where((c) => !c.creando).toList()) {
       todo[c.id] = (await mensajes(c.id)).where((m) => m.tipo != 'error').map((m) {
         final j = m.toJson();
         (j['m'] as Map?)?.remove('local');
@@ -944,5 +1654,63 @@ class ChatEngine extends ChangeNotifier {
     await _guardarIndice();
     await cargarChats();
     return n;
+  }
+
+  /* ───────────── Pruebas ───────────── */
+
+  /// Deja el motor listo sin disco ni llaves, con [chats] y [mensajes] dados.
+  /// Sirve para probar las pantallas: un texto a un chat sin teléfonos
+  /// registrados sale sin cifrar nada.
+  @visibleForTesting
+  void prepararParaPruebas(
+    String yo, {
+    List<ChatResumen> chats = const [],
+    Map<String, List<MensajeLocal>> mensajes = const {},
+  }) {
+    detener();
+    _guardarLista?.cancel();
+    _st = null;
+    _yo = yo;
+    _registrado = true;
+    listo = true;
+    error = null;
+    conectado = true;
+    chatAbierto = null;
+    chatsCargados = true;
+    sinRed = false;
+    _cola = Future.value();
+    _sesiones.clear();
+    _dispositivos.clear();
+    _pendientes.clear();
+    _enVuelo.clear();
+    _filasDeCambios.clear();
+    _ocultos.clear();
+    _creaciones.clear();
+    _lecturasPendientes.clear();
+    _mensajes
+      ..clear()
+      ..addAll(mensajes.map((k, v) => MapEntry(k, [...v])));
+    _ultimos.clear();
+    for (final e in _mensajes.entries) {
+      if (e.value.isNotEmpty) _ultimos[e.key] = e.value.last;
+    }
+    this.chats = [...chats];
+    for (final c in this.chats) {
+      c.ultimo = _ultimos[c.id];
+    }
+    notifyListeners();
+  }
+
+  /// Para pruebas: un mensaje de otra persona que acaba de llegar (ya
+  /// descifrado), por el mismo camino que uno real.
+  @visibleForTesting
+  Future<void> simularLlegada(MensajeLocal m) => _alLlegar(m, confirmar: false);
+
+  @override
+  void dispose() {
+    detener();
+    _guardarLista?.cancel();
+    unawaited(_llegadas.close());
+    super.dispose();
   }
 }

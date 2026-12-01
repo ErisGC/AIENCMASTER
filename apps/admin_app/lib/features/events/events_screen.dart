@@ -3,16 +3,25 @@ import 'package:intl/intl.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
+import '../../core/services/data_services.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import 'event_edit_screen.dart';
+import 'evento_borrador.dart';
+import 'preferencias_eventos.dart';
 
 /// Cronograma: calendario del mes con puntos de color, agenda por día y la
 /// bandeja de avisos con los eventos que hoy tienen cruces de horario.
 ///
 /// Pensado para personas que no manejan sistemas: un mes a la vista, se toca
 /// un día y abajo aparece lo que hay ese día; el botón grande crea uno nuevo.
+///
+/// Todo responde al instante: el mes sale de la memoria del teléfono mientras
+/// llega lo nuevo, y lo que se crea, cambia o elimina se ve enseguida (tenue
+/// mientras el servidor lo confirma, con el indicador de la esquina girando).
 class EventsScreen extends StatefulWidget {
   /// Se llama con el número de eventos con cruce, para la insignia de la
   /// pestaña.
@@ -30,13 +39,44 @@ class _EventsScreenState extends State<EventsScreen> {
   DateTime? _selectedDay;
   EventScope? _alcance; // null = todos
 
-  List<ChurchEvent> _events = [];
+  /// Eventos de la ventana [_ventanaDe] (el mes ± 7 días), tal como llegaron
+  /// del servidor o de la memoria del teléfono. La lista puede ser de solo
+  /// lectura: se reemplaza entera, nunca se modifica en su lugar.
+  List<ChurchEvent> _events = const [];
+
+  /// De qué mes son [_events] ("2026-12"); null mientras no hay nada.
+  String? _ventanaDe;
   EventAlerts? _alerts;
   List<Church> _churches = [];
-  bool _loading = true;
   bool _alertasAbiertas = false;
+
+  /// Solo cuando no hay nada que mostrar de este mes.
   String? _error;
+
+  /// Lo que se ve viene de la memoria porque no hubo conexión.
+  bool _sinConexion = false;
   int _cargaVigente = 0;
+
+  // ── Lo que va camino al servidor ──
+
+  /// Eventos nuevos que se ven mientras el servidor los confirma.
+  final List<ChurchEvent> _creando = [];
+
+  /// Versión provisional de los eventos que se están editando, por id.
+  final Map<String, ChurchEvent> _editando = {};
+
+  /// Eventos que se están eliminando: se ven plegados hasta confirmar.
+  final Set<String> _borrando = {};
+
+  // ── Lo confirmado en esta sesión ──
+  // Sirve para que lo guardado en el teléfono antes del cambio no muestre
+  // por un instante un evento ya eliminado ni esconda uno recién creado.
+
+  final Set<String> _eliminados = {};
+  final Set<String> _seriesEliminadas = {};
+  final Map<String, ChurchEvent> _confirmados = {};
+
+  int _secuencia = 0;
 
   @override
   void initState() {
@@ -44,43 +84,115 @@ class _EventsScreenState extends State<EventsScreen> {
     final hoy = DateTime.now();
     _year = hoy.year;
     _month = hoy.month;
+    PreferenciasEventos.I.addListener(_preferenciasCambiaron);
+    PreferenciasEventos.I.cargar();
     _load();
     _loadAlerts();
     _loadChurches();
   }
 
+  @override
+  void dispose() {
+    PreferenciasEventos.I.removeListener(_preferenciasCambiaron);
+    super.dispose();
+  }
+
+  void _preferenciasCambiaron() {
+    if (mounted) setState(() {});
+  }
+
   // ── Datos ────────────────────────────────────────────────────────────────
 
-  Future<void> _load() async {
+  String get _ventana => '$_year-$_month';
+  DateTime get _desde =>
+      DateTime(_year, _month, 1).subtract(const Duration(days: 7));
+  DateTime get _hasta =>
+      DateTime(_year, _month + 1, 0).add(const Duration(days: 7));
+
+  /// ¿Cae dentro de la ventana que se carga para el mes visible?
+  bool _enVentana(ChurchEvent e) {
+    final dia = DateTime(e.startsAt.year, e.startsAt.month, e.startsAt.day);
+    return !dia.isBefore(_desde) && !dia.isAfter(_hasta);
+  }
+
+  /// Trae los eventos del mes visible. Primero lo guardado en el teléfono
+  /// (si de este mes todavía no se ve nada) y luego lo del servidor, con el
+  /// indicador de la esquina girando mientras tanto.
+  ///
+  /// Con [avisar] en falso (el refresco que sigue a un cambio ya confirmado)
+  /// un fallo no molesta: lo que se ve ya está bien.
+  Future<void> _load({bool avisar = true}) async {
     final mia = ++_cargaVigente;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final ventana = _ventana;
+    if (_error != null && _ventanaDe != ventana) setState(() => _error = null);
     try {
-      final desde = DateTime(
-        _year,
-        _month,
-        1,
-      ).subtract(const Duration(days: 7));
-      final hasta = DateTime(_year, _month + 1, 0).add(const Duration(days: 7));
-      final lista = await Locator.events.list(from: desde, to: hasta);
+      final lista = await Locator.events.list(
+        from: _desde,
+        to: _hasta,
+        enCache: (guardada) {
+          // Lo guardado no pisa lo que ya se ve de este mismo mes.
+          if (!mounted || mia != _cargaVigente || _ventanaDe == ventana) {
+            return;
+          }
+          setState(() {
+            _events = _corregirMemoria(guardada);
+            _ventanaDe = ventana;
+          });
+        },
+      );
       if (!mounted || mia != _cargaVigente) return;
-      setState(() => _events = lista);
+      setState(() {
+        _events = lista;
+        _ventanaDe = ventana;
+        _sinConexion = false;
+        _error = null;
+      });
     } catch (e) {
       if (!mounted || mia != _cargaVigente) return;
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted && mia == _cargaVigente) setState(() => _loading = false);
+      if (_ventanaDe == ventana) {
+        // Hay algo a la vista: se queda, con un aviso discreto.
+        if (Sincronia.esDeRed(e)) {
+          setState(() => _sinConexion = true);
+        } else if (avisar) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                'No se pudo actualizar el cronograma. ${Sincronia.motivoDe(e)}',
+              ),
+            ),
+          );
+        }
+      } else {
+        setState(() {
+          _error = Sincronia.motivoDe(e);
+          _sinConexion = Sincronia.esDeRed(e);
+        });
+      }
     }
+  }
+
+  /// Lo guardado en el teléfono puede ser de antes de un cambio confirmado
+  /// en esta sesión: se le aplica lo que ya se sabe.
+  List<ChurchEvent> _corregirMemoria(List<ChurchEvent> guardada) {
+    final out = [for (final e in guardada) _confirmados[e.id] ?? e];
+    for (final c in _confirmados.values) {
+      if (_enVentana(c) && !out.any((e) => e.id == c.id)) out.add(c);
+    }
+    return out;
   }
 
   Future<void> _loadAlerts() async {
     try {
-      final a = await Locator.events.alerts();
+      final a = await Locator.events.alerts(
+        enCache: (guardada) {
+          if (!mounted || _alerts != null) return;
+          setState(() => _alerts = guardada);
+          _avisarCuenta();
+        },
+      );
       if (!mounted) return;
       setState(() => _alerts = a);
-      widget.onAlertsCount?.call(a.count);
+      _avisarCuenta();
     } catch (_) {
       // La bandeja es un extra: si falla, no estorba el cronograma.
     }
@@ -88,7 +200,13 @@ class _EventsScreenState extends State<EventsScreen> {
 
   Future<void> _loadChurches() async {
     try {
-      final lista = await Locator.churches.list();
+      final lista = await Locator.churches.list(
+        enCache: (guardada) {
+          if (mounted && _churches.isEmpty) {
+            setState(() => _churches = guardada);
+          }
+        },
+      );
       if (mounted) setState(() => _churches = lista);
     } catch (_) {
       // Sin listado (o sin permiso) se trabaja con las iglesias asignadas.
@@ -96,6 +214,25 @@ class _EventsScreenState extends State<EventsScreen> {
   }
 
   Future<void> _refresh() => Future.wait([_load(), _loadAlerts()]);
+
+  /// Un cambio ya confirmado: la memoria del teléfono quedó vieja y los
+  /// cruces los calcula el servidor. Se trae todo de nuevo sin tocar lo que
+  /// se ve; el indicador sigue girando hasta que llega.
+  void _refrescarTrasCambio() {
+    if (!mounted) return;
+    Sincronia.I
+        .seguir(
+          Future.wait([_load(avisar: false), _loadAlerts()]),
+          silencioso: true,
+        )
+        .then((_) {}, onError: (Object _) {});
+  }
+
+  /// Número de eventos con cruce para la insignia de la pestaña, sin contar
+  /// los que se están eliminando.
+  void _avisarCuenta() {
+    widget.onAlertsCount?.call(_alertasVisibles?.count ?? 0);
+  }
 
   // ── Permisos ─────────────────────────────────────────────────────────────
 
@@ -130,15 +267,30 @@ class _EventsScreenState extends State<EventsScreen> {
 
   bool get _puedeCrear => _gestionables.isNotEmpty || _canGlobal;
 
+  String? _nombreIglesia(String? id) {
+    if (id == null) return null;
+    for (final c in _todas) {
+      if (c.id == id) return c.name;
+    }
+    return null;
+  }
+
   // ── Acciones ─────────────────────────────────────────────────────────────
 
-  Future<void> _openEditor({ChurchEvent? existing}) async {
+  Future<void> _openEditor({
+    ChurchEvent? existing,
+    EventoBorrador? borrador,
+    List<ConflictsForDate>? cruces,
+  }) async {
+    // La hora habitual de los eventos nuevos sale de Ajustes.
+    await PreferenciasEventos.I.cargar();
+    if (!mounted) return;
     final gestionables = _gestionables;
     final activa = Locator.authState.activeChurchId;
     final porDefecto = gestionables.any((c) => c.id == activa)
         ? activa!
         : (gestionables.isNotEmpty ? gestionables.first.id : null);
-    final changed = await Navigator.of(context).push<bool>(
+    final guardado = await Navigator.of(context).push<EventoGuardado>(
       MaterialPageRoute(
         builder: (_) => EventEditScreen(
           existing: existing,
@@ -147,10 +299,123 @@ class _EventsScreenState extends State<EventsScreen> {
           canGlobal: _canGlobal,
           defaultChurchId: porDefecto,
           defaultDay: _selectedDay,
+          borrador: borrador,
+          crucesIniciales: cruces,
         ),
       ),
     );
-    if (changed == true) await _refresh();
+    if (guardado == null || !mounted) return;
+    if (guardado.borrador.esNuevo) {
+      _crear(guardado);
+    } else {
+      _editar(guardado);
+    }
+  }
+
+  /// "Revisar" en el aviso de un guardado que falló: vuelve a abrir el
+  /// formulario con lo escrito (y los cruces, si fue por eso).
+  void _revisarBorrador(EventoBorrador b, List<ConflictsForDate>? cruces) {
+    if (!mounted) return;
+    _openEditor(existing: b.original, borrador: b, cruces: cruces);
+  }
+
+  /// Evento nuevo (o la primera fecha de una serie): se ve enseguida como
+  /// pendiente y se reemplaza por lo que devuelva el servidor.
+  void _crear(EventoGuardado g) {
+    final b = g.borrador;
+    final provisional = b.provisional(
+      id: 'tmp-${++_secuencia}-${DateTime.now().microsecondsSinceEpoch}',
+      churchName: _nombreIglesia(b.churchId),
+    );
+    List<ConflictsForDate>? cruces;
+    optimista<CreatedEvents>(
+      aplicar: () {
+        cruces = null;
+        if (!mounted) return;
+        setState(() => _creando.add(provisional));
+        _verEnCalendario(provisional);
+      },
+      tarea: () => b.crear(reconocer: g.reconocerCruces),
+      confirmar: (out) {
+        for (final e in out.events) {
+          _confirmados[e.id] = e;
+        }
+        if (!mounted) return;
+        setState(() {
+          _creando.remove(provisional);
+          if (_ventanaDe == _ventana) {
+            _events = [
+              ..._events,
+              for (final e in out.events)
+                if (_enVentana(e) && !_events.any((x) => x.id == e.id)) e,
+            ];
+          }
+        });
+        if (out.events.length > 1) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                'Se programaron ${out.events.length} fechas de "${b.title}".',
+              ),
+            ),
+          );
+        }
+        _refrescarTrasCambio();
+      },
+      revertir: (e) {
+        if (e is CruceAlGuardar) cruces = e.cruces;
+        if (!mounted) return;
+        setState(() => _creando.remove(provisional));
+        // Crear no se repite solo (duplicaría). Si la respuesta se perdió en
+        // el camino quizá sí quedó guardado: se mira la lista por si aparece.
+        if (e is! CruceAlGuardar) _refrescarTrasCambio();
+      },
+      queFallo: 'No se pudo programar "${b.title}"',
+      accion: 'Revisar',
+      alAccion: () => _revisarBorrador(b, cruces),
+    );
+  }
+
+  /// Cambios a un evento: se ven enseguida; si el servidor no los acepta,
+  /// vuelve a verse como estaba.
+  void _editar(EventoGuardado g) {
+    final b = g.borrador;
+    final original = b.original!;
+    final provisional = b.provisional(
+      id: original.id,
+      churchName: _nombreIglesia(b.churchId),
+    );
+    List<ConflictsForDate>? cruces;
+    optimista<ChurchEvent>(
+      aplicar: () {
+        cruces = null;
+        if (!mounted) return;
+        setState(() => _editando[original.id] = provisional);
+        _verEnCalendario(provisional);
+      },
+      tarea: () => b.actualizar(reconocer: g.reconocerCruces),
+      confirmar: (ev) {
+        _confirmados[ev.id] = ev;
+        if (!mounted) return;
+        setState(() {
+          _editando.remove(original.id);
+          if (_events.any((x) => x.id == ev.id)) {
+            _events = [for (final x in _events) x.id == ev.id ? ev : x];
+          } else if (_ventanaDe == _ventana && _enVentana(ev)) {
+            _events = [..._events, ev];
+          }
+        });
+        _refrescarTrasCambio();
+      },
+      revertir: (e) {
+        if (e is CruceAlGuardar) cruces = e.cruces;
+        if (!mounted) return;
+        setState(() => _editando.remove(original.id));
+      },
+      queFallo: 'No se pudieron guardar los cambios de "${b.title}"',
+      accion: 'Revisar',
+      alAccion: () => _revisarBorrador(b, cruces),
+    );
   }
 
   Future<void> _delete(ChurchEvent e) async {
@@ -196,27 +461,75 @@ class _EventsScreenState extends State<EventsScreen> {
         ],
       ),
     );
-    if (todaLaSerie == null) return;
-    try {
-      final n = await Locator.events.delete(e.id, wholeSeries: todaLaSerie);
-      await _refresh();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            n > 1
-                ? 'Se eliminaron $n fechas de "${e.title}".'
-                : 'Se eliminó "${e.title}".',
-          ),
-        ),
-      );
-    } catch (err) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(userMessageFor(err))));
-    }
+    if (todaLaSerie == null || !mounted) return;
+    // Mientras tanto pudo empezar otra acción sobre el mismo evento.
+    if (_ocupado(e.id)) return;
+    final serie = todaLaSerie ? e.seriesId : null;
+    var marcados = <String>{};
+    optimista<int>(
+      aplicar: () {
+        // Toda la serie: se pliegan todas las fechas que se ven.
+        marcados = {
+          e.id,
+          if (serie != null)
+            for (final x in _visibles)
+              if (x.seriesId == serie) x.id,
+        };
+        if (!mounted) return;
+        setState(() => _borrando.addAll(marcados));
+        _avisarCuenta();
+      },
+      tarea: () async {
+        try {
+          return await Locator.events.delete(e.id, wholeSeries: todaLaSerie);
+        } on ApiException catch (err) {
+          // Ya no estaba (404): es lo que se quería.
+          if (err.statusCode == 404) return 0;
+          rethrow;
+        }
+      },
+      confirmar: (n) {
+        _eliminados.addAll(marcados);
+        if (serie != null) _seriesEliminadas.add(serie);
+        for (final id in marcados) {
+          _confirmados.remove(id);
+        }
+        if (!mounted) return;
+        setState(() {
+          _borrando.removeAll(marcados);
+          _events = [
+            for (final x in _events)
+              if (!marcados.contains(x.id) &&
+                  (serie == null || x.seriesId != serie))
+                x,
+          ];
+        });
+        _avisarCuenta();
+        if (n > 1) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text('Se eliminaron $n fechas de "${e.title}".')),
+          );
+        }
+        _refrescarTrasCambio();
+      },
+      revertir: (_) {
+        // Nunca salió de la lista: vuelve a desplegarse en su lugar.
+        if (!mounted) return;
+        setState(() => _borrando.removeAll(marcados));
+        _avisarCuenta();
+      },
+      queFallo: todaLaSerie
+          ? 'No se pudo eliminar la serie "${e.title}"'
+          : 'No se pudo eliminar "${e.title}"',
+    );
   }
+
+  /// ¿Hay algo en camino para este evento? Entonces no se puede editar ni
+  /// eliminar todavía (se evitan dos pedidos encontrados).
+  bool _ocupado(String id) =>
+      _editando.containsKey(id) ||
+      _borrando.contains(id) ||
+      _creando.any((p) => p.id == id);
 
   void _irA(int delta) {
     final d = DateTime(_year, _month + delta, 1);
@@ -250,22 +563,59 @@ class _EventsScreenState extends State<EventsScreen> {
         e.startsAt.day,
       );
       _alertasAbiertas = false;
+      // Que el filtro no esconda justo lo que se quiere ver.
+      if (_alcance != null && _alcance != e.scope) _alcance = null;
     });
     if (cambiaMes) _load();
   }
 
   // ── Derivados ────────────────────────────────────────────────────────────
 
-  Set<String> get _conCruce => {
-    for (final it in _alerts?.items ?? const <EventAlertItem>[]) it.event.id,
+  /// Lo que se ve del mes: lo del servidor con lo que está en camino encima.
+  List<ChurchEvent> get _visibles {
+    final base = _ventanaDe == _ventana ? _events : const <ChurchEvent>[];
+    final out = <ChurchEvent>[
+      for (final e in base)
+        if (!_eliminados.contains(e.id) &&
+            !(e.seriesId != null && _seriesEliminadas.contains(e.seriesId)))
+          _editando[e.id] ?? e,
+    ];
+    // Un evento editado que se movió a este mes, y los nuevos.
+    for (final p in [..._editando.values, ..._creando]) {
+      if (_enVentana(p) && !out.any((e) => e.id == p.id)) out.add(p);
+    }
+    return out;
+  }
+
+  EventAlerts? get _alertasVisibles {
+    final a = _alerts;
+    if (a == null) return null;
+    bool fuera(ChurchEvent e) =>
+        _borrando.contains(e.id) ||
+        _eliminados.contains(e.id) ||
+        (e.seriesId != null && _seriesEliminadas.contains(e.seriesId));
+    final items = [
+      for (final it in a.items)
+        if (!fuera(it.event)) it,
+    ];
+    if (items.length == a.items.length) return a;
+    final quitados = a.items.length - items.length;
+    return EventAlerts(
+      count: a.count - quitados < 0 ? 0 : a.count - quitados,
+      items: items,
+    );
+  }
+
+  Set<String> _conCruce(EventAlerts? alerts) => {
+    for (final it in alerts?.items ?? const <EventAlertItem>[]) it.event.id,
   };
 
-  List<ChurchEvent> get _filtrados => _alcance == null
-      ? _events
-      : _events.where((e) => e.scope == _alcance).toList();
+  List<ChurchEvent> _filtrados(List<ChurchEvent> visibles) => _alcance == null
+      ? visibles
+      : visibles.where((e) => e.scope == _alcance).toList();
 
-  List<ChurchEvent> get _agenda {
-    final ordenados = [..._filtrados]
+  List<ChurchEvent> _agenda(List<ChurchEvent> filtrados) {
+    final ordenados = [...filtrados]
       ..sort((a, b) => a.startsAt.compareTo(b.startsAt));
     final sel = _selectedDay;
     if (sel != null) {
@@ -298,9 +648,12 @@ class _EventsScreenState extends State<EventsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final agenda = _agenda;
-    final conCruce = _conCruce;
-    final alerts = _alerts;
+    final visibles = _visibles;
+    final filtrados = _filtrados(visibles);
+    final agenda = _agenda(filtrados);
+    final alerts = _alertasVisibles;
+    final conCruce = _conCruce(alerts);
+    final mesCargado = _ventanaDe == _ventana;
 
     return Stack(
       children: [
@@ -343,11 +696,12 @@ class _EventsScreenState extends State<EventsScreen> {
               child: RefreshIndicator(
                 onRefresh: _refresh,
                 child: ListView(
+                  physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
                   children: [
-                    if (_error != null) ...[
-                      GemErrorBanner(message: _error!),
-                      const SizedBox(height: 10),
+                    if (_sinConexion && mesCargado) ...[
+                      const AvisoSinConexion(),
+                      const SizedBox(height: 6),
                     ],
                     if (alerts != null && alerts.count > 0) ...[
                       _AlertsBanner(
@@ -365,10 +719,13 @@ class _EventsScreenState extends State<EventsScreen> {
                     _MonthGrid(
                       year: _year,
                       month: _month,
-                      events: _filtrados,
+                      events: [
+                        for (final e in filtrados)
+                          if (!_borrando.contains(e.id)) e,
+                      ],
                       selectedDay: _selectedDay,
                       conflictIds: conCruce,
-                      loading: _loading,
+                      semanaEnLunes: PreferenciasEventos.I.semanaEnLunes,
                       onPrev: () => _irA(-1),
                       onNext: () => _irA(1),
                       onToday: _irAHoy,
@@ -400,14 +757,25 @@ class _EventsScreenState extends State<EventsScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    if (agenda.isEmpty)
+                    if (agenda.isEmpty && !mesCargado && _error != null)
+                      _ErrorDelMes(
+                        mensaje: _error!,
+                        sinConexion: _sinConexion,
+                        onReintentar: _load,
+                      )
+                    else if (agenda.isEmpty && !mesCargado)
+                      // La primera vez que se abre este mes: la silueta de
+                      // la lista, no una rueda.
+                      const SizedBox(
+                        height: 3 * 72 + 24,
+                        child: Esqueleto(filas: 3, conAvatar: false),
+                      )
+                    else if (agenda.isEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 18),
                         child: Text(
                           _selectedDay != null
                               ? 'No hay eventos ese día.'
-                              : _loading
-                              ? 'Cargando…'
                               : 'No hay eventos próximos.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
@@ -443,13 +811,18 @@ class _EventsScreenState extends State<EventsScreen> {
   List<Widget> _agendaPorDia(List<ChurchEvent> agenda, Set<String> conCruce) {
     final out = <Widget>[];
     DateTime? dia;
+    var hayTarjetas = false;
     for (final e in agenda) {
+      final borrando = _borrando.contains(e.id);
+      // Un día cuyo único evento se está eliminando pierde su título.
       if (_selectedDay == null &&
+          !borrando &&
           (dia == null || !_mismoDia(dia, e.startsAt))) {
         dia = e.startsAt;
         out.add(
           Padding(
-            padding: EdgeInsets.only(top: out.isEmpty ? 0 : 12, bottom: 6),
+            key: ValueKey('dia-${e.startsAt.year}-${e.startsAt.month}-${e.startsAt.day}'),
+            padding: EdgeInsets.only(top: hayTarjetas ? 12 : 0, bottom: 6),
             child: Text(
               _diaLargo(dia).toUpperCase(),
               style: TextStyle(
@@ -462,20 +835,70 @@ class _EventsScreenState extends State<EventsScreen> {
           ),
         );
       }
-      out.add(
-        Padding(
+      final creando = _creando.contains(e);
+      final pendiente = creando || _editando.containsKey(e.id);
+      final libre = e.editable && !_ocupado(e.id);
+      Widget tarjeta = MarcaPendiente(
+        pendiente: pendiente,
+        borrando: borrando,
+        child: Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: _EventCard(
             item: e,
             conCruce: conCruce.contains(e.id),
             rango: _rango(e),
-            onEdit: e.editable ? () => _openEditor(existing: e) : null,
-            onDelete: e.editable ? () => _delete(e) : null,
+            pendiente: pendiente,
+            onEdit: libre ? () => _openEditor(existing: e) : null,
+            onDelete: libre ? () => _delete(e) : null,
           ),
         ),
       );
+      if (creando) tarjeta = AparecerSuave(child: tarjeta);
+      out.add(KeyedSubtree(key: ValueKey('evento-${e.id}'), child: tarjeta));
+      if (!borrando) hayTarjetas = true;
     }
     return out;
+  }
+}
+
+/// El mes no se pudo cargar y no hay nada guardado que mostrar.
+class _ErrorDelMes extends StatelessWidget {
+  const _ErrorDelMes({
+    required this.mensaje,
+    required this.sinConexion,
+    required this.onReintentar,
+  });
+
+  final String mensaje;
+  final bool sinConexion;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Column(
+        children: [
+          Icon(
+            sinConexion ? Icons.cloud_off_rounded : Icons.error_outline,
+            size: 36,
+            color: GemPalette.textMuted,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'No se pudieron cargar los eventos de este mes. $mensaje',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: GemPalette.textMuted, height: 1.5),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: onReintentar,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Reintentar'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -598,7 +1021,7 @@ class _MonthGrid extends StatelessWidget {
   final List<ChurchEvent> events;
   final DateTime? selectedDay;
   final Set<String> conflictIds;
-  final bool loading;
+  final bool semanaEnLunes;
   final VoidCallback onPrev;
   final VoidCallback onNext;
   final VoidCallback onToday;
@@ -610,22 +1033,25 @@ class _MonthGrid extends StatelessWidget {
     required this.events,
     required this.selectedDay,
     required this.conflictIds,
-    required this.loading,
+    required this.semanaEnLunes,
     required this.onPrev,
     required this.onNext,
     required this.onToday,
     required this.onSelect,
   });
 
-  static const _iniciales = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+  static const _inicialesDomingo = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+  static const _inicialesLunes = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
 
   @override
   Widget build(BuildContext context) {
     final hoy = DateTime.now();
     final primero = DateTime(year, month, 1);
     final diasDelMes = DateTime(year, month + 1, 0).day;
-    // DateTime.weekday: lunes=1 … domingo=7. La semana empieza en domingo.
-    final huecos = primero.weekday % 7;
+    // DateTime.weekday: lunes=1 … domingo=7. La semana empieza en domingo
+    // o en lunes, según Ajustes.
+    final huecos = semanaEnLunes ? primero.weekday - 1 : primero.weekday % 7;
+    final iniciales = semanaEnLunes ? _inicialesLunes : _inicialesDomingo;
 
     final porDia = <int, List<ChurchEvent>>{};
     for (final e in events) {
@@ -666,16 +1092,10 @@ class _MonthGrid extends StatelessWidget {
               TextButton(onPressed: onToday, child: const Text('Hoy')),
             ],
           ),
-          if (loading)
-            LinearProgressIndicator(
-              minHeight: 2,
-              color: GemPalette.emerald,
-              backgroundColor: Colors.transparent,
-            ),
           const SizedBox(height: 4),
           Row(
             children: [
-              for (final i in _iniciales)
+              for (final i in iniciales)
                 Expanded(
                   child: Text(
                     i,
@@ -850,6 +1270,9 @@ class _EventCard extends StatelessWidget {
   final ChurchEvent item;
   final bool conCruce;
   final String rango;
+
+  /// Todavía no lo confirma el servidor.
+  final bool pendiente;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
@@ -857,6 +1280,7 @@ class _EventCard extends StatelessWidget {
     required this.item,
     required this.conCruce,
     required this.rango,
+    required this.pendiente,
     required this.onEdit,
     required this.onDelete,
   });
@@ -941,9 +1365,33 @@ class _EventCard extends StatelessWidget {
                   ),
                 ),
               ),
-            if (onEdit != null || onDelete != null)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+            if (pendiente)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Icon(
+                      Icons.schedule_rounded,
+                      size: 14,
+                      color: GemPalette.textMuted,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Guardando…',
+                      style: TextStyle(
+                        color: GemPalette.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (onEdit != null || onDelete != null)
+              // Wrap y no Row: con la letra grande (Ajustes) en un teléfono
+              // angosto los dos botones no caben en una línea.
+              Wrap(
+                alignment: WrapAlignment.end,
                 children: [
                   TextButton.icon(
                     icon: const Icon(Icons.edit_outlined, size: 16),

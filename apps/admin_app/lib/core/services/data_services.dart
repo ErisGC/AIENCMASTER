@@ -34,6 +34,7 @@ class ChurchService {
     String? city,
     String? address,
     int? avgAttendance,
+    bool clearAvgAttendance = false,
     bool? isActive,
     double? mapsLat,
     double? mapsLng,
@@ -46,7 +47,10 @@ class ChurchService {
     if (name != null) fields['name'] = name.trim();
     if (city != null) fields['city'] = city.trim();
     if (address != null) fields['address'] = address.trim();
-    if (avgAttendance != null) {
+    // Vacío = quitar la asistencia (el servidor lo guarda como sin dato).
+    if (clearAvgAttendance) {
+      fields['avgAttendance'] = '';
+    } else if (avgAttendance != null) {
       fields['avgAttendance'] = avgAttendance.toString();
     }
     if (isActive != null) fields['isActive'] = isActive ? 'true' : 'false';

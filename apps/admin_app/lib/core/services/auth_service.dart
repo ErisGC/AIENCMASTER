@@ -80,7 +80,11 @@ class AuthService {
 
   Future<void> logout() async {
     try {
-      await _api.postJson<dynamic>('/admin/auth/logout');
+      // Cinco segundos como máximo: salir no puede quedarse esperando al
+      // servidor (antes podía tardar hasta 42 s sin red).
+      await _api
+          .postJson<dynamic>('/admin/auth/logout')
+          .timeout(const Duration(seconds: 5));
     } catch (_) {
       // Cerrar sesión en el dispositivo no puede depender de que el servidor
       // responda: si falla, igual limpiamos las cookies locales.

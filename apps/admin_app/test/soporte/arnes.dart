@@ -7,6 +7,10 @@
 //   setUpAll(() => prepararApp(admin: admin, hermano: hermano));
 //   setUp(() { admin.limpiar(); hermano.limpiar(); Sincronia.I.reiniciar(); });
 //
+// Para empezar una prueba con la memoria vacía usa `CacheLocal.admin.olvidar()`
+// (o vuelve a llamar `entrarComoAdmin()`), no `vaciar()`: vaciar reabre la
+// carpeta fuera del reloj falso.
+//
 //   testWidgets('...', (t) async {
 //     admin.al('GET', '/admin/churches', (_) => [...], demora: Duration(seconds: 2));
 //     await t.pumpWidget(envolver(const ChurchesScreen()));
@@ -209,6 +213,9 @@ Future<void> prepararApp({
 /// Entra al modo administración con [cuenta] (sin pasar por el servidor).
 Future<void> entrarComoAdmin([AdminAccount? cuenta]) async {
   final c = cuenta ?? cuentaDePrueba();
+  // La memoria se abre dentro de la prueba actual: la apertura de la prueba
+  // anterior pertenece a otro reloj falso y esperarla dejaría todo colgado.
+  await CacheLocal.admin.olvidar();
   await Locator.authState.onLoginSuccess(c);
   await CacheLocal.admin.usarCuenta(c.id);
 }

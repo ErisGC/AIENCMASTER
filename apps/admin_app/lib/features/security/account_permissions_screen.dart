@@ -4,8 +4,10 @@ import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
+import 'servidor_admin.dart';
 
 /// Panel para editar los permisos de una cuenta de administrador.
 ///
@@ -15,6 +17,11 @@ import '../../core/widgets/theme_toggle.dart';
 ///     ya devuelve la cuenta enriquecida)
 ///
 /// Para ROOT no se muestra nada editable — su nota explica el motivo.
+///
+/// Lo que cambia permisos espera la respuesta del servidor antes de darse por
+/// hecho (es seguridad: nunca se muestra como guardado algo que el servidor no
+/// aceptó), pero sin bloquear la pantalla: el botón o la tarjeta muestran que
+/// están en curso y el indicador de la esquina gira.
 class AccountPermissionsScreen extends StatefulWidget {
   final String accountId;
   const AccountPermissionsScreen({super.key, required this.accountId});
@@ -27,16 +34,32 @@ class AccountPermissionsScreen extends StatefulWidget {
 class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
   AdminAccount? _account;
   PermissionsCatalog? _catalog;
-  List<Church> _allChurches = [];
+  List<Church>? _allChurches;
 
+  /// Lo que el servidor confirmó y lo que se está editando. Si difieren, hay
+  /// cambios sin guardar y un refresco no los pisa.
+  Set<GlobalPermission> _confirmadoGlobal = {};
   Set<GlobalPermission> _draftGlobal = {};
+  final Map<String, Set<ChurchPermission>> _confirmadoIglesia = {};
   // Drafts por iglesia: churchId → set de permisos en edición.
   final Map<String, Set<ChurchPermission>> _draftChurchPerms = {};
 
-  bool _loading = true;
+  /// Iglesias asignadas tal como se ven, incluidas las que se están
+  /// asignando o quitando en este momento.
+  List<ChurchAssignment> _asignaciones = [];
+  final Set<String> _asignando = {};
+  final Set<String> _quitando = {};
+  final Set<String> _saliendo = {};
+
   String? _error;
+  bool _sinRed = false;
   bool _savingGlobal = false;
-  String? _savingChurchId;
+
+  /// Cada iglesia se guarda por su lado: antes guardar una bloqueaba las demás.
+  final Set<String> _savingChurch = {};
+
+  bool get _listo =>
+      _account != null && _catalog != null && _allChurches != null;
 
   @override
   void initState() {
@@ -44,88 +67,144 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
     _load();
   }
 
+  /// Primera carga o refresco por detrás. Lo guardado en el teléfono se ve al
+  /// instante; lo nuevo del servidor se mezcla sin tocar lo que se está
+  /// editando en otras tarjetas.
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
     try {
       final results = await Future.wait([
-        Locator.security.accountHistory(widget.accountId),
-        Locator.security.catalog(),
-        Locator.churches.list(),
+        Locator.security.accountHistory(
+          widget.accountId,
+          enCache: (h) {
+            if (!mounted || _account != null) return;
+            setState(() => _aplicarCuenta(h.account));
+          },
+        ),
+        Locator.security.catalog(
+          enCache: (c) {
+            if (!mounted || _catalog != null) return;
+            setState(() => _catalog = c);
+          },
+        ),
+        Locator.churches.list(
+          enCache: (l) {
+            if (!mounted || _allChurches != null) return;
+            setState(() => _allChurches = l);
+          },
+        ),
       ]);
-      final history = results[0] as AccountHistoryResponse;
-      final catalog = results[1] as PermissionsCatalog;
-      final churches = results[2] as List<Church>;
-      if (mounted) {
-        setState(() {
-          _account = history.account;
-          _catalog = catalog;
-          _allChurches = churches;
-          _draftGlobal = history.account.globalPermissions.toSet();
-          _draftChurchPerms.clear();
-          for (final a in history.account.churchAssignments) {
-            _draftChurchPerms[a.churchId] = a.permissions.toSet();
-          }
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _aplicarCuenta((results[0] as AccountHistoryResponse).account);
+        _catalog = results[1] as PermissionsCatalog;
+        _allChurches = results[2] as List<Church>;
+        _error = null;
+        _sinRed = false;
+      });
     } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted) return;
+      if (!_listo) {
+        setState(() => _error = userMessageFor(e));
+      } else {
+        final red = refrescoFallido(e);
+        setState(() => _sinRed = red);
+      }
     }
+  }
+
+  static bool _mismos<T>(Set<T> a, Set<T> b) =>
+      a.length == b.length && a.containsAll(b);
+
+  /// Pone en pantalla la cuenta que dio el servidor sin perder los borradores
+  /// de las tarjetas que tienen cambios sin guardar.
+  void _aplicarCuenta(AdminAccount a) {
+    _account = a;
+    final global = a.globalPermissions.toSet();
+    if (!_savingGlobal && _mismos(_draftGlobal, _confirmadoGlobal)) {
+      _draftGlobal = {...global};
+    }
+    _confirmadoGlobal = global;
+
+    final vistas = <ChurchAssignment>[];
+    for (final x in a.churchAssignments) {
+      final confirmado = x.permissions.toSet();
+      final draft = _draftChurchPerms[x.churchId];
+      final sinCambios =
+          draft == null ||
+          (!_savingChurch.contains(x.churchId) &&
+              _mismos(draft, _confirmadoIglesia[x.churchId] ?? const {}));
+      if (sinCambios) _draftChurchPerms[x.churchId] = {...confirmado};
+      _confirmadoIglesia[x.churchId] = confirmado;
+      vistas.add(x);
+    }
+    // Las que se están asignando aún no vienen del servidor: siguen al final.
+    for (final x in _asignaciones) {
+      if (_asignando.contains(x.churchId) &&
+          !vistas.any((v) => v.churchId == x.churchId)) {
+        vistas.add(x);
+      }
+    }
+    _asignaciones = vistas;
+    final ids = vistas.map((v) => v.churchId).toSet();
+    _draftChurchPerms.removeWhere((k, _) => !ids.contains(k));
+    _confirmadoIglesia.removeWhere((k, _) => !ids.contains(k));
   }
 
   Future<void> _saveGlobal() async {
     if (_savingGlobal) return;
+    final enviar = {..._draftGlobal};
     setState(() => _savingGlobal = true);
-    try {
-      await Locator.security.updateGlobalPermissions(
+    final ok = await esperarServidor(
+      tarea: () => Locator.security.updateGlobalPermissions(
         widget.accountId,
-        _draftGlobal.toList(),
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Permisos globales actualizados.')),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userMessageFor(e))),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _savingGlobal = false);
+        enviar.toList(),
+      ),
+      queFallo: 'No se pudieron guardar los permisos globales',
+      reintentar: () {
+        if (mounted) _saveGlobal();
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _savingGlobal = false;
+      if (ok) _confirmadoGlobal = enviar;
+    });
+    if (ok) {
+      avisarListo('Permisos globales actualizados.');
+      _load();
     }
   }
 
   Future<void> _saveChurch(String churchId) async {
-    if (_savingChurchId != null) return;
-    setState(() => _savingChurchId = churchId);
-    try {
-      final perms = _draftChurchPerms[churchId] ?? <ChurchPermission>{};
-      await Locator.security.updateChurchPermissions(
+    if (_savingChurch.contains(churchId) || _quitando.contains(churchId)) return;
+    final perms = {...(_draftChurchPerms[churchId] ?? <ChurchPermission>{})};
+    setState(() => _savingChurch.add(churchId));
+    final ok = await esperarServidor(
+      tarea: () => Locator.security.updateChurchPermissions(
         widget.accountId,
         churchId: churchId,
         permissions: perms.toList(),
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Permisos de iglesia actualizados.')),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userMessageFor(e))),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _savingChurchId = null);
+      ),
+      queFallo: 'No se pudieron guardar los permisos de la iglesia',
+      reintentar: () {
+        if (mounted) _saveChurch(churchId);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _savingChurch.remove(churchId);
+      if (ok) _confirmadoIglesia[churchId] = perms;
+    });
+    if (ok) {
+      avisarListo('Permisos de iglesia actualizados.');
+      _load();
     }
   }
 
   Future<void> _removeChurch(ChurchAssignment a) async {
+    if (_quitando.contains(a.churchId) || _asignando.contains(a.churchId)) {
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -145,71 +224,132 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
         ],
       ),
     );
-    if (ok != true) return;
-    try {
-      await Locator.security.removeChurchAssignment(
-        widget.accountId,
-        churchId: a.churchId,
-      );
-      await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userMessageFor(e))),
-        );
-      }
-    }
+    if (ok != true || !mounted) return;
+    await _quitar(a);
   }
 
-  Future<void> _addChurch() async {
+  /// Quitar el acceso es seguridad: la tarjeta queda en "Quitando…" hasta
+  /// que el servidor lo confirma; solo entonces se pliega.
+  Future<void> _quitar(ChurchAssignment a) async {
+    setState(() => _quitando.add(a.churchId));
+    final ok = await esperarServidor(
+      tarea: () => Locator.security.removeChurchAssignment(
+        widget.accountId,
+        churchId: a.churchId,
+      ),
+      queFallo: 'No se pudo quitar la iglesia',
+      reintentar: () {
+        if (mounted && !_quitando.contains(a.churchId)) _quitar(a);
+      },
+    );
+    if (!mounted) return;
+    if (!ok) {
+      setState(() => _quitando.remove(a.churchId));
+      return;
+    }
+    setState(() => _saliendo.add(a.churchId));
+    await Future<void>.delayed(duracionSuave(context));
+    if (!mounted) return;
+    setState(() {
+      _quitando.remove(a.churchId);
+      _saliendo.remove(a.churchId);
+      _asignaciones = _asignaciones
+          .where((x) => x.churchId != a.churchId)
+          .toList();
+      _draftChurchPerms.remove(a.churchId);
+      _confirmadoIglesia.remove(a.churchId);
+    });
+    _load();
+  }
+
+  Future<void> _addChurch({_AssignResult? inicial, String? errorPrevio}) async {
     final cat = _catalog;
-    if (cat == null) return;
-    final assigned = _draftChurchPerms.keys.toSet();
-    final available =
-        _allChurches.where((c) => !assigned.contains(c.id)).toList();
+    final todas = _allChurches;
+    if (cat == null || todas == null) return;
+    final assigned = _asignaciones.map((a) => a.churchId).toSet();
+    final available = todas.where((c) => !assigned.contains(c.id)).toList();
     if (available.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text(
-                'Esta cuenta ya tiene todas las iglesias asignadas.')),
+          content: Text('Esta cuenta ya tiene todas las iglesias asignadas.'),
+        ),
       );
       return;
     }
     final result = await Navigator.of(context).push<_AssignResult>(
       MaterialPageRoute(
-        builder: (_) =>
-            _AssignChurchScreen(churches: available, catalog: cat),
+        builder: (_) => _AssignChurchScreen(
+          churches: available,
+          catalog: cat,
+          inicial: inicial,
+          errorPrevio: errorPrevio,
+        ),
       ),
     );
-    if (result == null) return;
-    try {
-      await Locator.security.assignChurch(
+    if (result == null || !mounted) return;
+    await _asignar(result);
+  }
+
+  /// La tarjeta nueva aparece enseguida como "Asignando…" y queda quieta
+  /// hasta que el servidor la acepta. Si falla, desaparece y "Revisar" abre
+  /// otra vez el formulario con lo elegido.
+  Future<void> _asignar(_AssignResult r) async {
+    if (_asignando.contains(r.churchId)) return;
+    final nombre = _allChurches
+        ?.where((c) => c.id == r.churchId)
+        .map((c) => c.name)
+        .firstOrNull;
+    final provisional = ChurchAssignment(
+      id: 'local-${r.churchId}',
+      churchId: r.churchId,
+      churchName: nombre,
+      permissions: r.permissions,
+    );
+    setState(() {
+      _asignando.add(r.churchId);
+      _asignaciones = [..._asignaciones, provisional];
+      _draftChurchPerms[r.churchId] = {...r.permissions};
+      _confirmadoIglesia[r.churchId] = {...r.permissions};
+    });
+    String? motivo;
+    final ok = await esperarServidor(
+      tarea: () => Locator.security.assignChurch(
         widget.accountId,
-        churchId: result.churchId,
-        permissions: result.permissions,
-      );
-      await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(userMessageFor(e))),
-        );
+        churchId: r.churchId,
+        permissions: r.permissions,
+      ),
+      queFallo: 'No se pudo asignar la iglesia',
+      // "Revisar" vuelve al formulario con lo elegido y el motivo.
+      accion: 'Revisar',
+      alAccion: () {
+        if (mounted) _addChurch(inicial: r, errorPrevio: motivo);
+      },
+      alFallar: (e) => motivo = motivoServidor(e),
+    );
+    if (!mounted) return;
+    setState(() {
+      _asignando.remove(r.churchId);
+      if (!ok) {
+        _asignaciones = _asignaciones
+            .where((x) => x.churchId != r.churchId)
+            .toList();
+        _draftChurchPerms.remove(r.churchId);
+        _confirmadoIglesia.remove(r.churchId);
       }
-    }
+    });
+    // Si la respuesta se perdió pero sí quedó asignada, el refresco la trae.
+    _load();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: GemAppBar(title: const Text('Permisos')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null && _account == null
-              ? Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: GemErrorBanner(message: _error!),
-                )
-              : _buildBody(),
+      body: !_listo
+          ? (_error != null
+                ? GemListMessage(message: _error!, isError: true, onRetry: _load)
+                : const Esqueleto(conAvatar: false, filas: 5))
+          : _buildBody(),
     );
   }
 
@@ -249,130 +389,170 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
         cat.catalog.where((d) => d.group == 'global').toList();
     final churchDescriptors =
         cat.catalog.where((d) => d.group == 'church').toList();
+    final globalSinGuardar = !_mismos(_draftGlobal, _confirmadoGlobal);
 
     return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          GemCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(account.displayName,
-                    style: Theme.of(context).textTheme.titleLarge),
-                Text('@${account.username}',
-                    style: TextStyle(
-                        color: GemPalette.textMuted, fontSize: 13)),
-              ],
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (_sinRed) const AvisoSinConexion(),
+            GemCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(account.displayName,
+                      style: Theme.of(context).textTheme.titleLarge),
+                  Text('@${account.username}',
+                      style: TextStyle(
+                          color: GemPalette.textMuted, fontSize: 13)),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
+            const SizedBox(height: 14),
 
-          // ── Permisos globales ──
-          GemCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Permisos globales',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  'Estos permisos aplican a todo el sistema (no a una '
-                  'iglesia en particular).',
-                  style:
-                      TextStyle(color: GemPalette.textMuted, fontSize: 12.5),
-                ),
-                const SizedBox(height: 8),
-                ...globalDescriptors.map((d) {
-                  final perm = globalPermissionFromString(d.key);
-                  if (perm == null) return const SizedBox.shrink();
-                  return CheckboxListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    activeColor: GemPalette.emerald,
-                    value: _draftGlobal.contains(perm),
-                    onChanged: (v) => setState(() {
-                      if (v == true) {
-                        _draftGlobal.add(perm);
-                      } else {
-                        _draftGlobal.remove(perm);
-                      }
-                    }),
-                    title: Text(d.label,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 14)),
-                    subtitle: Text(d.description,
-                        style: TextStyle(
-                            color: GemPalette.textMuted, fontSize: 12)),
-                  );
-                }),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: GemPrimaryButton(
-                    label: 'Guardar permisos globales',
-                    loading: _savingGlobal,
-                    onPressed: _saveGlobal,
+            // ── Permisos globales ──
+            GemCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Permisos globales',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Estos permisos aplican a todo el sistema (no a una '
+                    'iglesia en particular).',
+                    style:
+                        TextStyle(color: GemPalette.textMuted, fontSize: 12.5),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  ...globalDescriptors.map((d) {
+                    final perm = globalPermissionFromString(d.key);
+                    if (perm == null) return const SizedBox.shrink();
+                    return CheckboxListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      activeColor: GemPalette.emerald,
+                      value: _draftGlobal.contains(perm),
+                      // Mientras se guarda no se cambia: lo que viaja es lo
+                      // que se ve.
+                      onChanged: _savingGlobal
+                          ? null
+                          : (v) => setState(() {
+                                if (v == true) {
+                                  _draftGlobal.add(perm);
+                                } else {
+                                  _draftGlobal.remove(perm);
+                                }
+                              }),
+                      title: Text(d.label,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w600, fontSize: 14)),
+                      subtitle: Text(d.description,
+                          style: TextStyle(
+                              color: GemPalette.textMuted, fontSize: 12)),
+                    );
+                  }),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: globalSinGuardar && !_savingGlobal
+                            ? Text(
+                                'Cambios sin guardar',
+                                style: TextStyle(
+                                  color: GemPalette.topazText,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      GemPrimaryButton(
+                        label: 'Guardar permisos globales',
+                        loading: _savingGlobal,
+                        onPressed: _saveGlobal,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
+            const SizedBox(height: 14),
 
-          // ── Iglesias asignadas ──
-          GemCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text('Iglesias asignadas',
-                          style:
-                              Theme.of(context).textTheme.titleMedium),
-                    ),
-                    TextButton.icon(
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('Asignar otra'),
-                      onPressed: _addChurch,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                if (account.churchAssignments.isEmpty)
-                  Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Text(
-                      'Esta cuenta aún no tiene iglesias asignadas. Asigna '
-                      'al menos una para que pueda operar.',
-                      style: TextStyle(color: GemPalette.textMuted),
-                    ),
-                  )
-                else
-                  ...account.churchAssignments.map((a) => _ChurchAssignmentCard(
-                        assignment: a,
-                        descriptors: churchDescriptors,
-                        currentPerms: _draftChurchPerms[a.churchId] ??
-                            <ChurchPermission>{},
-                        onToggle: (p, v) => setState(() {
-                          final s = _draftChurchPerms.putIfAbsent(
-                              a.churchId, () => <ChurchPermission>{});
-                          if (v) {
-                            s.add(p);
-                          } else {
-                            s.remove(p);
-                          }
-                        }),
-                        onSave: () => _saveChurch(a.churchId),
-                        saving: _savingChurchId == a.churchId,
-                        onRemove: () => _removeChurch(a),
-                      )),
-              ],
+            // ── Iglesias asignadas ──
+            GemCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text('Iglesias asignadas',
+                            style:
+                                Theme.of(context).textTheme.titleMedium),
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('Asignar otra'),
+                        onPressed: () => _addChurch(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  if (_asignaciones.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text(
+                        'Esta cuenta aún no tiene iglesias asignadas. Asigna '
+                        'al menos una para que pueda operar.',
+                        style: TextStyle(color: GemPalette.textMuted),
+                      ),
+                    )
+                  else
+                    for (final a in _asignaciones)
+                      MarcaPendiente(
+                        key: ValueKey('asignacion-${a.churchId}'),
+                        borrando: _saliendo.contains(a.churchId),
+                        pendiente: _asignando.contains(a.churchId) ||
+                            _quitando.contains(a.churchId),
+                        child: _ChurchAssignmentCard(
+                          assignment: a,
+                          descriptors: churchDescriptors,
+                          currentPerms: _draftChurchPerms[a.churchId] ??
+                              <ChurchPermission>{},
+                          sinGuardar: !_mismos(
+                            _draftChurchPerms[a.churchId] ??
+                                const <ChurchPermission>{},
+                            _confirmadoIglesia[a.churchId] ??
+                                const <ChurchPermission>{},
+                          ),
+                          enCurso: _asignando.contains(a.churchId)
+                              ? 'Asignando…'
+                              : _quitando.contains(a.churchId)
+                              ? 'Quitando…'
+                              : null,
+                          onToggle: (p, v) => setState(() {
+                            final s = _draftChurchPerms.putIfAbsent(
+                                a.churchId, () => <ChurchPermission>{});
+                            if (v) {
+                              s.add(p);
+                            } else {
+                              s.remove(p);
+                            }
+                          }),
+                          onSave: () => _saveChurch(a.churchId),
+                          saving: _savingChurch.contains(a.churchId),
+                          onRemove: () => _removeChurch(a),
+                        ),
+                      ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -386,6 +566,10 @@ class _ChurchAssignmentCard extends StatelessWidget {
   final VoidCallback onSave;
   final VoidCallback onRemove;
   final bool saving;
+  final bool sinGuardar;
+
+  /// "Asignando…" o "Quitando…": la tarjeta espera al servidor y no se toca.
+  final String? enCurso;
 
   const _ChurchAssignmentCard({
     required this.assignment,
@@ -395,10 +579,13 @@ class _ChurchAssignmentCard extends StatelessWidget {
     required this.onSave,
     required this.onRemove,
     required this.saving,
+    this.sinGuardar = false,
+    this.enCurso,
   });
 
   @override
   Widget build(BuildContext context) {
+    final quieta = enCurso != null;
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: GemCard(
@@ -417,13 +604,19 @@ class _ChurchAssignmentCard extends StatelessWidget {
                         fontWeight: FontWeight.w700, fontSize: 15),
                   ),
                 ),
-                TextButton.icon(
-                  icon: Icon(Icons.delete_outline,
-                      size: 16, color: GemPalette.danger),
-                  label: Text('Quitar',
-                      style: TextStyle(color: GemPalette.danger)),
-                  onPressed: onRemove,
-                ),
+                if (quieta)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: EtiquetaEnCurso(enCurso!),
+                  )
+                else
+                  TextButton.icon(
+                    icon: Icon(Icons.delete_outline,
+                        size: 16, color: GemPalette.danger),
+                    label: Text('Quitar',
+                        style: TextStyle(color: GemPalette.danger)),
+                    onPressed: saving ? null : onRemove,
+                  ),
               ],
             ),
             const SizedBox(height: 4),
@@ -436,7 +629,9 @@ class _ChurchAssignmentCard extends StatelessWidget {
                 controlAffinity: ListTileControlAffinity.leading,
                 activeColor: GemPalette.emerald,
                 value: currentPerms.contains(perm),
-                onChanged: (v) => onToggle(perm, v ?? false),
+                onChanged: quieta || saving
+                    ? null
+                    : (v) => onToggle(perm, v ?? false),
                 title: Text(d.label,
                     style: const TextStyle(
                         fontWeight: FontWeight.w600, fontSize: 13.5)),
@@ -446,13 +641,26 @@ class _ChurchAssignmentCard extends StatelessWidget {
               );
             }),
             const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: GemPrimaryButton(
-                label: 'Guardar',
-                loading: saving,
-                onPressed: onSave,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: sinGuardar && !saving && !quieta
+                      ? Text(
+                          'Cambios sin guardar',
+                          style: TextStyle(
+                            color: GemPalette.topazText,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                GemPrimaryButton(
+                  label: 'Guardar',
+                  loading: saving,
+                  onPressed: quieta ? null : onSave,
+                ),
+              ],
             ),
           ],
         ),
@@ -464,13 +672,24 @@ class _ChurchAssignmentCard extends StatelessWidget {
 class _AssignResult {
   final String churchId;
   final List<ChurchPermission> permissions;
-  _AssignResult(this.churchId, this.permissions);
+  final String templateKey;
+  _AssignResult(this.churchId, this.permissions, [this.templateKey = 'CUSTOM']);
 }
 
 class _AssignChurchScreen extends StatefulWidget {
   final List<Church> churches;
   final PermissionsCatalog catalog;
-  const _AssignChurchScreen({required this.churches, required this.catalog});
+
+  /// Lo que se había elegido, si se vuelve aquí desde "Revisar".
+  final _AssignResult? inicial;
+  final String? errorPrevio;
+
+  const _AssignChurchScreen({
+    required this.churches,
+    required this.catalog,
+    this.inicial,
+    this.errorPrevio,
+  });
 
   @override
   State<_AssignChurchScreen> createState() => _AssignChurchScreenState();
@@ -485,6 +704,17 @@ class _AssignChurchScreenState extends State<_AssignChurchScreen> {
   @override
   void initState() {
     super.initState();
+    final previo = widget.inicial;
+    if (previo != null) {
+      // Solo si la iglesia sigue disponible: si no, el selector no la tiene.
+      if (widget.churches.any((c) => c.id == previo.churchId)) {
+        _churchId = previo.churchId;
+      }
+      _templateKey = previo.templateKey;
+      _perms = previo.permissions.toSet();
+      _error = widget.errorPrevio;
+      return;
+    }
     final pastor = widget.catalog.templates.firstWhere(
       (t) => t.key == 'PASTOR',
       orElse: () => widget.catalog.templates.first,
@@ -516,7 +746,10 @@ class _AssignChurchScreenState extends State<_AssignChurchScreen> {
       setState(() => _error = 'Selecciona una iglesia.');
       return;
     }
-    Navigator.pop(context, _AssignResult(_churchId!, _perms.toList()));
+    Navigator.pop(
+      context,
+      _AssignResult(_churchId!, _perms.toList(), _templateKey),
+    );
   }
 
   @override

@@ -8,6 +8,7 @@ import {
 import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import multipart from "@fastify/multipart";
+import { ampliarLimiteDelRespaldo } from "./modules/members/chat-backup-limit";
 
 async function bootstrap() {
   const logger = new Logger("Bootstrap");
@@ -44,6 +45,11 @@ async function bootstrap() {
       }
       done();
     });
+
+  // El respaldo cifrado del chat pasa del tope de 1 MiB de Fastify: se amplía
+  // solo para esa ruta (y solo con sesión). Va antes de listen(), que es
+  // cuando Nest registra las rutas.
+  ampliarLimiteDelRespaldo(app);
 
   await app.register(cookie);
   await app.register(multipart, {

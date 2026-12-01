@@ -185,6 +185,14 @@ export class ReadNotificationsDto {
 
 /** Campos de una publicación nueva (llegan por multipart, con las fotos). */
 export class CreatePostDto {
+  /**
+   * Id que genera el teléfono una vez por publicación: si la respuesta se
+   * pierde y la app reintenta, no se duplica la publicación ni sus fotos.
+   */
+  @IsOptional()
+  @IsUUID("4")
+  id?: string;
+
   @IsIn([PostKind.POST, PostKind.PRAYER])
   kind!: PostKind.POST | PostKind.PRAYER;
 
@@ -207,7 +215,18 @@ export class BodyDto {
   body!: string;
 }
 
+/** "Actualización de: (motivo)", con el mismo id opcional del teléfono. */
+export class NewUpdateDto extends BodyDto {
+  @IsOptional()
+  @IsUUID("4")
+  id?: string;
+}
+
 export class CommentDto {
+  @IsOptional()
+  @IsUUID("4")
+  id?: string;
+
   @IsString()
   @MinLength(1)
   @MaxLength(2000)

@@ -233,6 +233,11 @@ class Ajustes extends ChangeNotifier {
         if (k == '${_p}bloqueo' || k == '${_p}bloqueo_tras' || k == '${_p}admin_tras') continue;
         p.remove(k);
       }
+      // Filtros y vistas recordados dentro de las pantallas del panel.
+      const otras = ['aienc_informes_', 'aienc_nuevo_informe_', 'aienc_panel_', 'aienc_estadisticas_'];
+      for (final k in p.getKeys().where((k) => otras.any(k.startsWith)).toList()) {
+        p.remove(k);
+      }
     });
   }
 }

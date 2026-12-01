@@ -41,6 +41,7 @@ import {
   type MemberContext,
   type MemberRequest,
 } from "./member-auth";
+import { MUTE_DURATIONS, type MuteDuration } from "./members.rules";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
 
@@ -93,6 +94,11 @@ export class PreKeysDto {
 }
 
 export class CreateGroupDto {
+  /** Id que genera el teléfono: un reintento devuelve el mismo grupo. */
+  @IsOptional()
+  @IsUUID("4")
+  id?: string;
+
   @IsString()
   @MinLength(2)
   @MaxLength(80)
@@ -165,10 +171,18 @@ export class StatusDto {
   messageIds!: string[];
 }
 
+/** Tope del respaldo cifrado (ver chat-backup-limit.ts para el cuerpo HTTP). */
+export const MAX_BACKUP_CHARS = 20 * 1024 * 1024;
+
 export class BackupDto {
   @IsString()
-  @MaxLength(20 * 1024 * 1024)
+  @MaxLength(MAX_BACKUP_CHARS)
   blob!: string;
+}
+
+export class MuteDto {
+  @IsIn(MUTE_DURATIONS)
+  duration!: MuteDuration;
 }
 
 /* ───────────────────────── Rutas ───────────────────────── */
@@ -351,6 +365,56 @@ export class ChatController {
     @Body() dto: RoleDto,
   ) {
     await this.chat.setRole(ctx.member, chatId, memberId, dto.role);
+  }
+
+  /** Silenciar este chat: 8 horas, una semana o siempre. */
+  @Put(":chatId/mute")
+  mute(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+    @Body() dto: MuteDto,
+  ) {
+    return this.chat.setMuted(ctx.member, chatId, dto.duration);
+  }
+
+  @Delete(":chatId/mute")
+  unmute(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+  ) {
+    return this.chat.setMuted(ctx.member, chatId, null);
+  }
+
+  @Put(":chatId/pin")
+  pin(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+  ) {
+    return this.chat.setPinned(ctx.member, chatId, true);
+  }
+
+  @Delete(":chatId/pin")
+  unpin(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+  ) {
+    return this.chat.setPinned(ctx.member, chatId, false);
+  }
+
+  @Put(":chatId/archive")
+  archive(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+  ) {
+    return this.chat.setArchived(ctx.member, chatId, true);
+  }
+
+  @Delete(":chatId/archive")
+  unarchive(
+    @CurrentMember() ctx: MemberContext,
+    @Param("chatId", uuid) chatId: string,
+  ) {
+    return this.chat.setArchived(ctx.member, chatId, false);
   }
 
   @Post(":chatId/messages")

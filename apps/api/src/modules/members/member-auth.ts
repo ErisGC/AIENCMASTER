@@ -5,16 +5,19 @@ import {
   ExecutionContext,
   ForbiddenException,
   Injectable,
+  NotFoundException,
   SetMetadata,
   UnauthorizedException,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { InjectRepository } from "@nestjs/typeorm";
+import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
 import * as bcrypt from "bcryptjs";
 import type { FastifyRequest } from "fastify";
-import { IsNull, MoreThan, Repository } from "typeorm";
+import { DataSource, IsNull, MoreThan, Repository } from "typeorm";
 
 import { Church } from "../churches/church.entity";
+import { ChatHub } from "./chat.service";
+import { filas } from "./members.db";
 import {
   Member,
   MemberJoinCode,
@@ -86,6 +89,8 @@ export class MemberAuthService {
     @InjectRepository(MemberJoinCode)
     private readonly codes: Repository<MemberJoinCode>,
     @InjectRepository(Church) private readonly churches: Repository<Church>,
+    @InjectDataSource() private readonly db: DataSource,
+    private readonly hub: ChatHub,
   ) {}
 
   hashPassword(password: string) {
@@ -272,17 +277,99 @@ export class MemberAuthService {
   }
 
   async logout(sessionId: string) {
-    await this.sessions.update(sessionId, { revokedAt: new Date() });
+    await this.db.query(
+      `UPDATE member_sessions SET "revokedAt" = now() WHERE id = $1 AND "revokedAt" IS NULL`,
+      [sessionId],
+    );
+    await this.cerrarSesiones([sessionId]);
   }
 
+  /**
+   * Cierra todas las sesiones de la persona (menos la indicada). Devuelve
+   * cuántas seguían vigentes; las vencidas también se marcan, para limpiar
+   * sus tokens de push.
+   */
   async revokeAll(memberId: string, exceptSessionId?: string) {
-    const qb = this.sessions
-      .createQueryBuilder()
-      .update()
-      .set({ revokedAt: () => "now()" })
-      .where(`"memberId" = :memberId AND "revokedAt" IS NULL`, { memberId });
-    if (exceptSessionId) qb.andWhere("id <> :id", { id: exceptSessionId });
-    await qb.execute();
+    const cerradas = await filas<{ id: string; vigente: boolean }>(
+      this.db,
+      `UPDATE member_sessions SET "revokedAt" = now()
+        WHERE "memberId" = $1 AND "revokedAt" IS NULL AND ($2::uuid IS NULL OR id <> $2::uuid)
+        RETURNING id, "expiresAt" > now() AS vigente`,
+      [memberId, exceptSessionId ?? null],
+    );
+    await this.cerrarSesiones(cerradas.map((c) => c.id));
+    return cerradas.filter((c) => c.vigente).length;
+  }
+
+  /**
+   * Lo que antes quedaba vivo al cerrar una sesión: sus tokens de push (el
+   * teléfono seguía recibiendo avisos) y su canal de chat en tiempo real.
+   */
+  private async cerrarSesiones(ids: string[]) {
+    if (ids.length === 0) return;
+    await this.db.query(
+      `DELETE FROM member_push_tokens WHERE "sessionId" = ANY($1::uuid[])`,
+      [ids],
+    );
+    const dispositivos = await filas<{ id: string }>(
+      this.db,
+      `SELECT id FROM member_devices WHERE "sessionId" = ANY($1::uuid[])`,
+      [ids],
+    );
+    for (const d of dispositivos) this.hub.desconectar(d.id);
+  }
+
+  /** Mis sesiones abiertas (teléfonos donde entré), la más nueva primero. */
+  async listSessions(memberId: string, currentSessionId: string) {
+    const rows = await filas<{
+      id: string;
+      deviceName: string;
+      platform: string;
+      createdAt: Date;
+      lastUsedAt: Date;
+    }>(
+      this.db,
+      // lastUsedAt de la sesión solo se renueva cada 6 horas; el canal del
+      // chat marca el dispositivo cada vez que se conecta, que es más fino.
+      `SELECT s.id, s."deviceName", s.platform, s."createdAt",
+              GREATEST(s."lastUsedAt", d."lastSeenAt") AS "lastUsedAt"
+         FROM member_sessions s LEFT JOIN member_devices d ON d."sessionId" = s.id
+        WHERE s."memberId" = $1 AND s."revokedAt" IS NULL AND s."expiresAt" > now()
+        ORDER BY s."createdAt" DESC
+        LIMIT 100`,
+      [memberId],
+    );
+    const ahora = new Date();
+    return rows.map((r) => {
+      const current = r.id === currentSessionId;
+      return {
+        id: r.id,
+        deviceName: r.deviceName,
+        platform: r.platform || null,
+        createdAt: r.createdAt,
+        // Este teléfono se está usando justo ahora.
+        lastUsedAt: current ? ahora : r.lastUsedAt,
+        current,
+      };
+    });
+  }
+
+  /**
+   * Cierra una sesión mía. Repetirlo no falla (la app puede reintentar) y la
+   * de otra persona responde 404, como si no existiera.
+   */
+  async revokeSession(memberId: string, sessionId: string) {
+    const [s] = await filas<{ id: string }>(
+      this.db,
+      `SELECT id FROM member_sessions WHERE id = $1 AND "memberId" = $2`,
+      [sessionId, memberId],
+    );
+    if (!s) throw new NotFoundException("No encontramos esa sesión.");
+    await this.db.query(
+      `UPDATE member_sessions SET "revokedAt" = now() WHERE id = $1 AND "revokedAt" IS NULL`,
+      [s.id],
+    );
+    await this.cerrarSesiones([s.id]);
   }
 
   async changePassword(

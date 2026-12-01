@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/services/local_auth_service.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
+import 'servidor_admin.dart';
 
 /// Resultado de la hoja de aprobación.
 enum ApprovalOutcome { approved, rejected, dismissed }
@@ -61,6 +65,12 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
   bool _busy = false;
   String? _error;
 
+  /// El número que se está verificando con el servidor (gira dentro de su
+  /// botón) o si se está rechazando. Aprobar es seguridad: el aviso no se da
+  /// por resuelto hasta que el servidor lo confirma.
+  String? _elegido;
+  bool _rechazando = false;
+
   /// La solicitud ya no se puede aprobar (número equivocado o vencida): solo
   /// queda cerrar el aviso.
   bool _cancelada = false;
@@ -92,7 +102,7 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
 
   Future<void> _elegir(String codigo) async {
     if (_busy || _cancelada) return;
-    HapticFeedback.selectionClick();
+    Ajustes.I.tocar();
     final ok = await confirmarIdentidad(
       context,
       'Confirma que eres tú para aprobar el ingreso',
@@ -100,22 +110,23 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
     if (!ok || !mounted) return;
     setState(() {
       _busy = true;
+      _elegido = codigo;
       _error = null;
     });
     try {
-      await Locator.linkedDevices.approve(widget.request.id, codigo);
-      HapticFeedback.lightImpact();
+      // Nunca se repite sola: es una aprobación con número de un solo uso.
+      await Sincronia.I.seguir(
+        Locator.linkedDevices.approve(widget.request.id, codigo),
+      );
+      Ajustes.I.tocar();
       if (mounted) Navigator.pop(context, ApprovalOutcome.approved);
     } on ApiException catch (e) {
       // El servidor explica qué pasó (número equivocado, ya venció...).
-      final raw = e.raw;
-      final msg = raw is Map && raw['message'] is String
-          ? raw['message'] as String
-          : e.message;
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = msg;
+          _elegido = null;
+          _error = motivoServidor(e);
           _cancelada = e.statusCode == 400 || e.statusCode == 409;
         });
       }
@@ -123,7 +134,8 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = userMessageFor(e);
+          _elegido = null;
+          _error = motivoServidor(e);
         });
       }
     }
@@ -131,15 +143,20 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
 
   Future<void> _rechazar() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _rechazando = true;
+      _error = null;
+    });
     try {
-      await Locator.linkedDevices.reject(widget.request.id);
+      await Sincronia.I.seguir(Locator.linkedDevices.reject(widget.request.id));
       if (mounted) Navigator.pop(context, ApprovalOutcome.rejected);
     } catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = userMessageFor(e);
+          _rechazando = false;
+          _error = motivoServidor(e);
         });
       }
     }
@@ -205,6 +222,8 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
                 Expanded(
                   child: _BotonNumero(
                     numero: c,
+                    verificando: _elegido == c,
+                    apagado: _busy && _elegido != c,
                     onTap: _busy || _cancelada ? null : () => _elegir(c),
                   ),
                 ),
@@ -222,16 +241,19 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
               ),
             ),
           ],
+          if (_elegido != null) ...[
+            const SizedBox(height: 12),
+            const EtiquetaEnCurso('Confirmando el ingreso…'),
+          ],
           const SizedBox(height: 18),
-          if (_busy)
-            const Center(child: CircularProgressIndicator())
-          else if (_cancelada)
+          if (_cancelada)
             FilledButton(
               onPressed: () =>
                   Navigator.pop(context, ApprovalOutcome.dismissed),
               child: const Text('Cerrar'),
             )
           else
+            // Los botones no desaparecen mientras se verifica: solo esperan.
             Row(
               children: [
                 Expanded(
@@ -239,16 +261,20 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: GemPalette.danger,
                     ),
-                    icon: const Icon(Icons.block),
-                    label: const Text('No fui yo'),
-                    onPressed: _rechazar,
+                    icon: _rechazando
+                        ? RuedaBoton(color: GemPalette.danger)
+                        : const Icon(Icons.block),
+                    label: Text(_rechazando ? 'Rechazando…' : 'No fui yo'),
+                    onPressed: _busy ? null : _rechazar,
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: TextButton(
-                    onPressed: () =>
-                        Navigator.pop(context, ApprovalOutcome.dismissed),
+                    onPressed: _busy
+                        ? null
+                        : () =>
+                              Navigator.pop(context, ApprovalOutcome.dismissed),
                     child: const Text('Ahora no'),
                   ),
                 ),
@@ -261,32 +287,63 @@ class _ApprovalSheetState extends State<_ApprovalSheet> {
 }
 
 class _BotonNumero extends StatelessWidget {
-  const _BotonNumero({required this.numero, required this.onTap});
+  const _BotonNumero({
+    required this.numero,
+    required this.onTap,
+    this.verificando = false,
+    this.apagado = false,
+  });
   final String numero;
   final VoidCallback? onTap;
 
+  /// Es el número que se tocó y el servidor lo está verificando.
+  final bool verificando;
+
+  /// Otro número se está verificando: este se atenúa.
+  final bool apagado;
+
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: GemPalette.surface,
-      borderRadius: BorderRadius.circular(18),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: 76,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: GemPalette.borderSoft, width: 1.5),
-          ),
-          child: Text(
-            numero,
-            semanticsLabel: 'Número $numero',
-            style: TextStyle(
-              fontSize: 32,
-              fontWeight: FontWeight.w800,
-              color: GemPalette.sapphire,
+    return AnimatedOpacity(
+      opacity: apagado ? 0.4 : 1,
+      duration: duracionSuave(context, 180),
+      child: Material(
+        color: verificando
+            ? GemPalette.sapphire.withValues(alpha: 0.1)
+            : GemPalette.surface,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: 76,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: verificando ? GemPalette.sapphire : GemPalette.borderSoft,
+                width: 1.5,
+              ),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Text(
+                  numero,
+                  semanticsLabel: 'Número $numero',
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                    color: GemPalette.sapphire,
+                  ),
+                ),
+                if (verificando)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: RuedaBoton(color: GemPalette.sapphire, tamano: 14),
+                  ),
+              ],
             ),
           ),
         ),
@@ -401,6 +458,10 @@ class _PanelRequestSheetState extends State<_PanelRequestSheet> {
   String? _error;
   Timer? _vigencia;
 
+  /// true mientras se aprueba, false mientras se rechaza: el botón tocado
+  /// gira y el aviso solo se cierra cuando el servidor lo confirma.
+  bool? _resolviendo;
+
   @override
   void initState() {
     super.initState();
@@ -434,14 +495,16 @@ class _PanelRequestSheetState extends State<_PanelRequestSheet> {
     if (!mounted) return;
     setState(() {
       _busy = true;
+      _resolviendo = aprobar;
       _error = null;
     });
     try {
-      if (aprobar) {
-        await Locator.linkedDevices.panelApprove(widget.request.id);
-      } else {
-        await Locator.linkedDevices.panelReject(widget.request.id);
-      }
+      await Sincronia.I.seguir(
+        aprobar
+            ? Locator.linkedDevices.panelApprove(widget.request.id)
+            : Locator.linkedDevices.panelReject(widget.request.id),
+      );
+      Ajustes.I.tocar();
       if (mounted) {
         Navigator.pop(
           context,
@@ -452,7 +515,8 @@ class _PanelRequestSheetState extends State<_PanelRequestSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = userMessageFor(e);
+          _resolviendo = null;
+          _error = motivoServidor(e);
         });
       }
     }
@@ -515,43 +579,69 @@ class _PanelRequestSheetState extends State<_PanelRequestSheet> {
             ),
           ],
           const SizedBox(height: 18),
-          if (_busy)
-            const Center(child: CircularProgressIndicator())
-          else ...[
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: GemPalette.emerald,
-                foregroundColor: Colors.white,
-                minimumSize: const Size(0, 50),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: GemPalette.emerald,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: GemPalette.emerald.withValues(alpha: 0.55),
+              disabledForegroundColor: Colors.white,
+              minimumSize: const Size(0, 50),
+            ),
+            onPressed: _busy ? null : () => _resolver(true),
+            child: _ConRueda(
+              texto: _resolviendo == true ? 'Aprobando…' : 'Aprobar',
+              girando: _resolviendo == true,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: GemPalette.danger,
+                  ),
+                  onPressed: _busy ? null : () => _resolver(false),
+                  child: _ConRueda(
+                    texto: _resolviendo == false ? 'Rechazando…' : 'Rechazar',
+                    girando: _resolviendo == false,
+                    color: GemPalette.danger,
+                  ),
+                ),
               ),
-              onPressed: () => _resolver(true),
-              child: const Text('Aprobar'),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: GemPalette.danger,
-                    ),
-                    onPressed: () => _resolver(false),
-                    child: const Text('Rechazar'),
-                  ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => Navigator.pop(context, ApprovalOutcome.dismissed),
+                  child: const Text('Ahora no'),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextButton(
-                    onPressed: () =>
-                        Navigator.pop(context, ApprovalOutcome.dismissed),
-                    child: const Text('Ahora no'),
-                  ),
-                ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ],
       ),
+    );
+  }
+}
+
+/// Texto de un botón con la rueda delante mientras espera al servidor.
+class _ConRueda extends StatelessWidget {
+  const _ConRueda({required this.texto, required this.girando, this.color});
+  final String texto;
+  final bool girando;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (girando) ...[RuedaBoton(color: color), const SizedBox(width: 8)],
+        Flexible(child: Text(texto, overflow: TextOverflow.ellipsis)),
+      ],
     );
   }
 }

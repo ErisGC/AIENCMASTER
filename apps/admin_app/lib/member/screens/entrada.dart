@@ -4,7 +4,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../bloqueo_hermanos.dart';
 import '../member_api.dart';
 import '../member_models.dart';
 import '../member_session.dart';
@@ -58,6 +60,24 @@ class _Logo extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Regla de la contraseña nueva, la misma en el registro, el cambio
+/// obligatorio y el cambio desde Cuenta (acepta tildes y la ñ).
+String? problemaDeClave(String c) {
+  if (c.length < 10 || !RegExp(r'\d').hasMatch(c) || !RegExp(r'[a-zA-ZáéíóúñÁÉÍÓÚÑüÜ]').hasMatch(c)) {
+    return 'La contraseña debe tener al menos 10 caracteres, con letras y números.';
+  }
+  return null;
+}
+
+/// Progreso dentro de un botón mientras se espera al servidor.
+class _ProgresoBoton extends StatelessWidget {
+  const _ProgresoBoton();
+
+  @override
+  Widget build(BuildContext context) =>
+      const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4));
 }
 
 /* ───────────────────────── Elegir modo ───────────────────────── */
@@ -213,7 +233,9 @@ class _MemberLoginScreenState extends State<MemberLoginScreen> {
       _error = null;
     });
     try {
-      await Locator.member.login(_correo.text, _clave.text);
+      // Entrar necesita la respuesta del servidor: el botón muestra el
+      // progreso y la esquina también.
+      await Sincronia.I.seguir(Locator.member.login(_correo.text, _clave.text), silencioso: true);
     } catch (e) {
       if (mounted) setState(() => _error = mensajeDe(e));
     } finally {
@@ -282,7 +304,7 @@ class _MemberLoginScreenState extends State<MemberLoginScreen> {
             onPressed: _cargando ? null : _entrar,
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             child: _cargando
-                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                ? const _ProgresoBoton()
                 : const Text('Entrar', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           ),
           const SizedBox(height: 10),
@@ -330,7 +352,10 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
 
   bool _conCodigo = true;
   String? _iglesiaCodigo;
-  List<IglesiaBreve> _iglesias = const [];
+  bool _revisandoCodigo = false;
+  String? _codigoRevisado;
+  List<IglesiaBreve>? _iglesias;
+  bool _errorIglesias = false;
   String? _iglesiaId;
   bool _adulto = false;
   bool _acepta = false;
@@ -340,9 +365,17 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
   @override
   void initState() {
     super.initState();
-    Locator.m.churches().then((l) {
+    _cargarIglesias();
+  }
+
+  Future<void> _cargarIglesias() async {
+    if (mounted && _errorIglesias) setState(() => _errorIglesias = false);
+    try {
+      final l = await Locator.m.churches();
       if (mounted) setState(() => _iglesias = l);
-    }).catchError((_) {});
+    } catch (_) {
+      if (mounted) setState(() => _errorIglesias = true);
+    }
   }
 
   @override
@@ -353,19 +386,30 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
     super.dispose();
   }
 
+  /// Revisa el código al salir del campo. Solo el servidor sabe si sirve:
+  /// mientras responde, un círculo pequeño en el campo; al validar, un
+  /// chulito y el nombre de la iglesia.
   Future<void> _revisarCodigo() async {
-    if (_codigo.text.trim().isEmpty) return;
+    final codigo = _codigo.text.trim();
+    if (codigo.isEmpty || codigo == _codigoRevisado || _revisandoCodigo) return;
+    setState(() => _revisandoCodigo = true);
     try {
-      final r = await Locator.m.checkCode(_codigo.text);
+      final r = await Locator.m.checkCode(codigo);
+      if (!mounted) return;
       setState(() {
+        _codigoRevisado = codigo;
         _iglesiaCodigo = r.churchName;
         _error = null;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
+        _codigoRevisado = null;
         _iglesiaCodigo = null;
         _error = mensajeDe(e);
       });
+    } finally {
+      if (mounted) setState(() => _revisandoCodigo = false);
     }
   }
 
@@ -374,10 +418,8 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_correo.text.trim())) {
       return 'El correo no es válido.';
     }
-    final c = _clave.text;
-    if (c.length < 10 || !RegExp(r'\d').hasMatch(c) || !RegExp(r'[a-zA-ZáéíóúñÁÉÍÓÚÑ]').hasMatch(c)) {
-      return 'La contraseña debe tener al menos 10 caracteres, con letras y números.';
-    }
+    final clave = problemaDeClave(_clave.text);
+    if (clave != null) return clave;
     if (_conCodigo && _codigo.text.trim().isEmpty) return 'Escribe el código que te dio tu pastor.';
     if (!_conCodigo && _iglesiaId == null) return 'Elige tu iglesia.';
     if (!_adulto) return 'Por ahora la app es solo para mayores de edad.';
@@ -396,13 +438,16 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
       _error = null;
     });
     try {
-      await Locator.member.register(
-        displayName: _nombre.text,
-        email: _correo.text,
-        password: _clave.text,
-        phone: _telefono.text,
-        code: _conCodigo ? _codigo.text : null,
-        churchId: _conCodigo ? null : _iglesiaId,
+      await Sincronia.I.seguir(
+        Locator.member.register(
+          displayName: _nombre.text,
+          email: _correo.text,
+          password: _clave.text,
+          phone: _telefono.text,
+          code: _conCodigo ? _codigo.text : null,
+          churchId: _conCodigo ? null : _iglesiaId,
+        ),
+        silencioso: true,
       );
     } catch (e) {
       if (mounted) setState(() => _error = mensajeDe(e));
@@ -443,26 +488,66 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
               child: TextField(
                 controller: _codigo,
                 textCapitalization: TextCapitalization.characters,
+                onChanged: (v) {
+                  if (_iglesiaCodigo != null && v.trim() != _codigoRevisado) {
+                    setState(() {
+                      _iglesiaCodigo = null;
+                      _codigoRevisado = null;
+                    });
+                  }
+                },
+                onSubmitted: (_) => _revisarCodigo(),
                 decoration: InputDecoration(
                   labelText: 'Código de tu iglesia',
                   hintText: 'XXXX-XXXX-XXXX',
                   prefixIcon: const Icon(Icons.key_rounded),
+                  suffixIcon: _revisandoCodigo
+                      ? const Padding(
+                          padding: EdgeInsets.all(14),
+                          child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                        )
+                      : _iglesiaCodigo != null
+                          ? Icon(Icons.check_circle_rounded, color: GemPalette.emerald, semanticLabel: 'Código válido')
+                          : null,
                   helperText: _iglesiaCodigo == null ? null : 'Código de $_iglesiaCodigo',
                   helperStyle: TextStyle(color: GemPalette.emerald, fontWeight: FontWeight.w700),
                 ),
               ),
             ),
-          ] else
+          ] else ...[
             DropdownButtonFormField<String>(
               initialValue: _iglesiaId,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Tu iglesia', prefixIcon: Icon(Icons.church_rounded)),
+              decoration: InputDecoration(
+                labelText: 'Tu iglesia',
+                prefixIcon: const Icon(Icons.church_rounded),
+                helperText: _iglesias == null && !_errorIglesias ? 'Cargando las iglesias' : null,
+                suffixIcon: _iglesias == null && !_errorIglesias
+                    ? const Padding(
+                        padding: EdgeInsets.all(14),
+                        child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    : null,
+              ),
               items: [
-                for (final i in _iglesias)
+                for (final i in _iglesias ?? const <IglesiaBreve>[])
                   DropdownMenuItem(value: i.id, child: Text('${i.name} · ${i.city}', overflow: TextOverflow.ellipsis)),
               ],
               onChanged: (v) => setState(() => _iglesiaId = v),
             ),
+            if (_errorIglesias)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'No pudimos traer la lista de iglesias.',
+                      style: TextStyle(color: GemPalette.danger, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(onPressed: _cargarIglesias, child: const Text('Reintentar')),
+                ],
+              ),
+          ],
           const SizedBox(height: 14),
           TextField(
             controller: _nombre,
@@ -510,9 +595,11 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
             controlAffinity: ListTileControlAffinity.leading,
             title: const Text('Acepto los términos y la política de tratamiento de datos'),
             subtitle: GestureDetector(
-              onTap: () => launchUrl(
-                Uri.parse('${AppConfig.webBaseUrl}/politica-de-datos'),
-                mode: LaunchMode.externalApplication,
+              onTap: () => BloqueoHermanos.I.sinBloquear(
+                () => launchUrl(
+                  Uri.parse('${AppConfig.webBaseUrl}/politica-de-datos'),
+                  mode: LaunchMode.externalApplication,
+                ),
               ),
               child: Text(
                 'Leer la política',
@@ -529,7 +616,7 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
             onPressed: _cargando ? null : _crear,
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             child: _cargando
-                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                ? const _ProgresoBoton()
                 : const Text('Crear mi cuenta', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           ),
         ],
@@ -551,9 +638,10 @@ class _MemberPendingScreenState extends State<MemberPendingScreen> {
   bool _revisando = false;
 
   Future<void> _revisar() async {
+    if (_revisando) return;
     setState(() => _revisando = true);
     try {
-      await Locator.member.refresh();
+      await Sincronia.I.seguir(Locator.member.refresh(), silencioso: true);
       if (mounted && Locator.member.phase == MemberPhase.pending) {
         avisar(context, 'Tu iglesia todavía no aprueba la solicitud.');
       }
@@ -590,8 +678,10 @@ class _MemberPendingScreenState extends State<MemberPendingScreen> {
             const SizedBox(height: 28),
             FilledButton.icon(
               onPressed: _revisando ? null : _revisar,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('Ya me aprobaron'),
+              icon: _revisando
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.refresh_rounded),
+              label: Text(_revisando ? 'Revisando' : 'Ya me aprobaron'),
             ),
             const SizedBox(height: 8),
             TextButton(
@@ -630,9 +720,11 @@ class _ForcePasswordScreenState extends State<ForcePasswordScreen> {
   }
 
   Future<void> _guardar() async {
+    if (_cargando) return;
     final n = _nueva.text;
-    if (n.length < 10 || !RegExp(r'\d').hasMatch(n) || !RegExp(r'[a-zA-Z]').hasMatch(n)) {
-      setState(() => _error = 'Al menos 10 caracteres, con letras y números.');
+    final problema = problemaDeClave(n);
+    if (problema != null) {
+      setState(() => _error = problema);
       return;
     }
     if (n != _otra.text) {
@@ -644,7 +736,7 @@ class _ForcePasswordScreenState extends State<ForcePasswordScreen> {
       _error = null;
     });
     try {
-      await Locator.member.changePassword(_actual.text, n);
+      await Sincronia.I.seguir(Locator.member.changePassword(_actual.text, n), silencioso: true);
     } catch (e) {
       if (mounted) setState(() => _error = mensajeDe(e));
     } finally {
@@ -692,7 +784,7 @@ class _ForcePasswordScreenState extends State<ForcePasswordScreen> {
           FilledButton(
             onPressed: _cargando ? null : _guardar,
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-            child: const Text('Guardar'),
+            child: _cargando ? const _ProgresoBoton() : const Text('Guardar'),
           ),
           TextButton(onPressed: () => Locator.member.logout(), child: const Text('Cerrar sesión')),
         ],

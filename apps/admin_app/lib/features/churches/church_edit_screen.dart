@@ -1,22 +1,23 @@
 import 'dart:io';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../core/api/api_client.dart';
+import '../../core/ajustes/ajustes_app.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
+import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import 'church_announcements_screen.dart';
 import 'directors_screen.dart';
+import 'iglesias_almacen.dart';
 import 'studies_screen.dart';
 import '../../core/widgets/theme_toggle.dart';
 
@@ -27,6 +28,11 @@ import '../../core/widgets/theme_toggle.dart';
 ///   - Activar / desactivar
 ///   - Imágenes (logo + portada) via image_picker
 ///   - Ubicación en mapa (tap = poner marker, "Usar mi ubicación", quitar)
+///
+/// Se pinta al instante con lo que ya se sabe de la iglesia (la lista o la
+/// memoria del teléfono) y se pone al día por detrás sin pisar lo que la
+/// persona ya cambió. Guardar se cierra enseguida: la tarjeta de la lista
+/// muestra lo nuevo mientras se envía (ver `guardarIglesia`).
 class ChurchEditScreen extends StatefulWidget {
   final String churchId;
   const ChurchEditScreen({super.key, required this.churchId});
@@ -53,19 +59,61 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
   LatLng? _point;
   bool _locationCleared = false;
 
-  bool _loading = true;
-  bool _saving = false;
-  bool _toggling = false;
+  /// Ya hay datos en el formulario (de la lista, del teléfono o del
+  /// servidor). Mientras no, se ve la silueta.
+  bool _cargado = false;
+
+  /// La primera carga falló y no había nada que mostrar.
+  Object? _errorCarga;
+
+  /// El último refresco no tuvo red: se ve lo que ya se sabía.
+  bool _sinConexion = false;
+
+  /// El cambio de estado se está guardando: el servidor solo sabe invertirlo,
+  /// así que no se ofrece otro hasta que responda.
+  bool _cambiandoEstado = false;
+
+  /// Ya se tocó Guardar (un segundo toque no debe cerrar otra pantalla).
+  bool _cerrando = false;
+
   bool _locating = false;
   String? _error;
+
+  /// Campos que la persona ya cambió: un refresco que llegue después no los
+  /// pisa. [_rellenando] distingue lo que escribe la app de lo que escribe
+  /// la persona.
+  final Set<TextEditingController> _tocados = {};
+  final Map<TextEditingController, String> _puesto = {};
+  bool _rellenando = false;
+  bool _puntoTocado = false;
 
   final MapController _mapController = MapController();
   final ImagePicker _picker = ImagePicker();
 
+  String get _id => widget.churchId;
+
+  bool get _hayCambios =>
+      _tocados.isNotEmpty ||
+      _puntoTocado ||
+      _newMainImage != null ||
+      _newCoverImage != null;
+
   @override
   void initState() {
     super.initState();
-    _load();
+    for (final c in [_nameCtrl, _cityCtrl, _addressCtrl, _avgAttendanceCtrl]) {
+      c.addListener(() {
+        if (_rellenando || _tocados.contains(c)) return;
+        // Tocar el campo sin escribir (mover el cursor) no cuenta.
+        if (c.text == (_puesto[c] ?? '')) return;
+        if (mounted) setState(() => _tocados.add(c));
+      });
+    }
+    final conocida = Iglesias.conocida(_id);
+    if (conocida != null) _rellenar(conocida);
+    final borrador = Iglesias.tomarBorrador(_id);
+    if (borrador != null) _aplicarBorrador(borrador);
+    _cargar();
   }
 
   @override
@@ -78,29 +126,96 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final c = await Locator.churches.get(widget.churchId);
-      _initial = c;
-      _nameCtrl.text = c.name;
-      _cityCtrl.text = c.city;
-      _addressCtrl.text = c.address ?? '';
-      _avgAttendanceCtrl.text = c.avgAttendance != null
-          ? c.avgAttendance.toString()
-          : '';
-      _isActive = c.isActive;
-      if (c.mapsLat != null && c.mapsLng != null) {
-        _point = LatLng(c.mapsLat!, c.mapsLng!);
-      }
-    } catch (e) {
-      _error = userMessageFor(e);
-    } finally {
-      if (mounted) setState(() => _loading = false);
+  /// Pone los datos de [c] en el formulario, salvo lo que la persona ya
+  /// cambió.
+  void _rellenar(Church c) {
+    _initial = c;
+    _rellenando = true;
+    void poner(TextEditingController ctrl, String v) {
+      if (_tocados.contains(ctrl)) return;
+      _puesto[ctrl] = v;
+      if (ctrl.text != v) ctrl.text = v;
     }
+
+    poner(_nameCtrl, c.name);
+    poner(_cityCtrl, c.city);
+    poner(_addressCtrl, c.address ?? '');
+    poner(
+      _avgAttendanceCtrl,
+      c.avgAttendance != null ? c.avgAttendance.toString() : '',
+    );
+    _rellenando = false;
+    if (!_cambiandoEstado) _isActive = c.isActive;
+    if (!_puntoTocado) {
+      _point = c.mapsLat != null && c.mapsLng != null
+          ? LatLng(c.mapsLat!, c.mapsLng!)
+          : null;
+    }
+    _cargado = true;
+  }
+
+  /// Lo que quedó de un guardado que el servidor no aceptó ("Revisar").
+  void _aplicarBorrador(BorradorIglesia b) {
+    _rellenando = true;
+    _nameCtrl.text = b.nombre;
+    _cityCtrl.text = b.ciudad;
+    _addressCtrl.text = b.direccion;
+    _avgAttendanceCtrl.text = b.asistenciaTexto;
+    _rellenando = false;
+    _tocados.addAll([_nameCtrl, _cityCtrl, _addressCtrl, _avgAttendanceCtrl]);
+    if (b.quitarUbicacion) {
+      _point = null;
+      _locationCleared = true;
+      _puntoTocado = true;
+    } else if (b.lat != null && b.lng != null) {
+      _point = LatLng(b.lat!, b.lng!);
+      _puntoTocado = true;
+    }
+    _newMainImage = b.principal;
+    _newMainImageName = b.nombrePrincipal;
+    _newCoverImage = b.portada;
+    _newCoverImageName = b.nombrePortada;
+  }
+
+  Future<void> _cargar() async {
+    final lista = Iglesias.lista;
+    final desde = lista.marca();
+    try {
+      final c = await Locator.churches.get(
+        _id,
+        enCache: (g) {
+          if (!mounted || _cargado) return;
+          setState(() => _rellenar(g));
+        },
+      );
+      if (!mounted) return;
+      Iglesias.recordarFicha(c);
+      lista.refrescarUno(c, desde: desde);
+      // Con un guardado en curso, lo del servidor todavía es lo viejo.
+      final vista = lista.pendiente(_id) ? (Iglesias.conocida(_id) ?? c) : c;
+      setState(() {
+        _rellenar(vista);
+        _errorCarga = null;
+        _sinConexion = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (_cargado) {
+          _sinConexion = Sincronia.esDeRed(e);
+        } else {
+          _errorCarga = e;
+        }
+      });
+      if (_cargado && !Sincronia.esDeRed(e)) {
+        Sincronia.I.avisarFallo('No se pudo actualizar la iglesia', e);
+      }
+    }
+  }
+
+  Future<void> _reintentar() async {
+    setState(() => _errorCarga = null);
+    await _cargar();
   }
 
   Future<void> _pickImage(bool isCover) async {
@@ -110,7 +225,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
         maxWidth: 2400,
         imageQuality: 88,
       );
-      if (picked == null) return;
+      if (picked == null || !mounted) return;
       setState(() {
         if (isCover) {
           _newCoverImage = File(picked.path);
@@ -121,7 +236,9 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
         }
       });
     } catch (_) {
-      setState(() => _error = 'No se pudo abrir el selector de imágenes.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo abrir el selector de imágenes.');
+      }
     }
   }
 
@@ -137,6 +254,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
       if (perm == LocationPermission.denied) {
         perm = await Geolocator.requestPermission();
       }
+      if (!mounted) return;
       if (perm == LocationPermission.denied ||
           perm == LocationPermission.deniedForever) {
         setState(
@@ -146,6 +264,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
         return;
       }
       final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!mounted) return;
       if (!enabled) {
         setState(
           () => _error =
@@ -159,9 +278,12 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
           timeLimit: Duration(seconds: 12),
         ),
       );
+      if (!mounted) return;
       _setPoint(LatLng(pos.latitude, pos.longitude), recenter: true);
     } catch (_) {
-      setState(() => _error = 'No se pudo obtener la ubicación actual.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo obtener la ubicación actual.');
+      }
     } finally {
       if (mounted) setState(() => _locating = false);
     }
@@ -174,6 +296,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
         double.parse(p.longitude.toStringAsFixed(7)),
       );
       _locationCleared = false;
+      _puntoTocado = true;
     });
     if (recenter) _mapController.move(_point!, 15);
   }
@@ -182,6 +305,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
     setState(() {
       _point = null;
       _locationCleared = true;
+      _puntoTocado = true;
     });
   }
 
@@ -194,77 +318,56 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
     await launchUrl(url, mode: LaunchMode.externalApplication);
   }
 
-  Future<void> _save() async {
-    if (_saving) return;
+  void _save() {
+    if (_cerrando) return;
     final name = _nameCtrl.text.trim();
     final city = _cityCtrl.text.trim();
     if (name.isEmpty || city.isEmpty) {
       setState(() => _error = 'Nombre y ciudad son obligatorios.');
       return;
     }
-    int? avg;
-    if (_avgAttendanceCtrl.text.trim().isNotEmpty) {
-      avg = int.tryParse(_avgAttendanceCtrl.text.trim());
+    final avgTexto = _avgAttendanceCtrl.text.trim();
+    if (avgTexto.isNotEmpty) {
+      final avg = int.tryParse(avgTexto);
       if (avg == null || avg < 0) {
         setState(() => _error = 'Asistencia promedio inválida.');
         return;
       }
     }
-
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      MultipartFile? mainImg;
-      MultipartFile? coverImg;
-      if (_newMainImage != null) {
-        mainImg = await MultipartFile.fromFile(
-          _newMainImage!.path,
-          filename: _newMainImageName,
-        );
-      }
-      if (_newCoverImage != null) {
-        coverImg = await MultipartFile.fromFile(
-          _newCoverImage!.path,
-          filename: _newCoverImageName,
-        );
-      }
-
-      final updated = await Locator.churches.update(
-        widget.churchId,
-        name: name,
-        city: city,
-        address: _addressCtrl.text.trim(),
-        avgAttendance: avg,
-        isActive: _isActive,
-        mapsLat: _point?.latitude,
-        mapsLng: _point?.longitude,
-        clearLocation: _locationCleared && _point == null,
-        mainImage: mainImg,
-        coverImage: coverImg,
-      );
-      _initial = updated;
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Cambios guardados.')));
-      context.pop(true);
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+    _cerrando = true;
+    final nav = Navigator.of(context);
+    // El estado activa/inactiva no viaja aquí: se guarda aparte en cuanto
+    // se cambia, y así Guardar no puede deshacerlo con un valor viejo.
+    guardarIglesia(
+      BorradorIglesia(
+        id: _id,
+        nombre: name,
+        ciudad: city,
+        direccion: _addressCtrl.text.trim(),
+        asistenciaTexto: avgTexto,
+        lat: _point?.latitude,
+        lng: _point?.longitude,
+        quitarUbicacion: _locationCleared && _point == null,
+        principal: _newMainImage,
+        nombrePrincipal: _newMainImageName,
+        portada: _newCoverImage,
+        nombrePortada: _newCoverImageName,
+      ),
+      nav: nav,
+    );
+    // Se cierra ya: la lista muestra lo nuevo y lo envía por detrás.
+    nav.pop();
   }
 
   Future<void> _toggle() async {
-    if (_toggling) return;
+    if (_cambiandoEstado) return;
+    final activa = _isActive;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(_isActive ? 'Marcar como inactiva' : 'Reactivar iglesia'),
+        title: Text(activa ? 'Marcar como inactiva' : 'Reactivar iglesia'),
         content: Text(
-          _isActive
+          activa
               ? '¿Confirmas que esta iglesia ya no está activa? Dejará de aparecer en el listado público.'
               : '¿Reactivar esta iglesia para que vuelva a aparecer en el listado público?',
         ),
@@ -280,78 +383,108 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
         ],
       ),
     );
-    if (ok != true) return;
-    setState(() => _toggling = true);
-    try {
-      final updated = await Locator.churches.toggleActive(widget.churchId);
-      setState(() {
-        _initial = updated;
-        _isActive = updated.isActive;
-      });
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            updated.isActive
-                ? 'Iglesia reactivada.'
-                : 'Iglesia marcada como inactiva.',
-          ),
-        ),
-      );
-    } catch (e) {
-      setState(() => _error = userMessageFor(e));
-    } finally {
-      if (mounted) setState(() => _toggling = false);
-    }
+    if (ok != true || !mounted || _cambiandoEstado) return;
+    final objetivo = !activa;
+    final lista = Iglesias.lista;
+    int? op;
+    await optimista<Church>(
+      aplicar: () {
+        if (mounted) {
+          setState(() {
+            _isActive = objetivo;
+            _cambiandoEstado = true;
+          });
+        }
+        op = lista.cambiar(_id, (c) => c.conEstado(objetivo));
+      },
+      tarea: () => lista.enFila(_id, () => ponerEstadoIglesia(_id, objetivo)),
+      confirmar: (c) {
+        Iglesias.fichaConfirmada(c);
+        lista.confirmarCambio(op!, _id, c);
+        if (mounted) {
+          setState(() {
+            _isActive = c.isActive;
+            _cambiandoEstado = false;
+          });
+        }
+      },
+      revertir: (_) {
+        lista.revertirCambio(op!, _id);
+        if (mounted) {
+          setState(() {
+            _isActive = activa;
+            _cambiandoEstado = false;
+          });
+        }
+      },
+      queFallo: objetivo
+          ? 'No se pudo reactivar la iglesia'
+          : 'No se pudo marcar la iglesia como inactiva',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: GemAppBar(title: Text(_initial?.name ?? 'Editar iglesia')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildDataCard(),
-                    const SizedBox(height: 14),
-                    _buildManageCard(),
-                    const SizedBox(height: 14),
-                    _buildImagesCard(),
-                    const SizedBox(height: 14),
-                    _buildMapCard(),
-                    if (_error != null) ...[
-                      const SizedBox(height: 12),
-                      GemErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 16),
-                    GemPrimaryButton(
-                      label: 'Guardar cambios',
-                      loading: _saving,
-                      onPressed: _save,
-                    ),
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      icon: Icon(
-                        _isActive
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
-                      ),
-                      label: Text(
-                        _isActive
-                            ? 'Marcar como inactiva'
-                            : 'Reactivar iglesia',
-                      ),
-                      onPressed: _toggling ? null : _toggle,
-                    ),
-                  ],
-                ),
+    final Widget cuerpo;
+    if (!_cargado) {
+      final e = _errorCarga;
+      cuerpo = e != null
+          ? GemListMessage(
+              message: Sincronia.motivoDe(e),
+              isError: true,
+              onRetry: _reintentar,
+            )
+          : const Esqueleto(conAvatar: false, filas: 5, alto: 64);
+    } else {
+      cuerpo = SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_sinConexion) ...[
+                const AvisoSinConexion(),
+                const SizedBox(height: 6),
+              ],
+              _buildDataCard(),
+              const SizedBox(height: 14),
+              _buildManageCard(),
+              const SizedBox(height: 14),
+              _buildImagesCard(),
+              const SizedBox(height: 14),
+              _buildMapCard(),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                GemErrorBanner(message: _error!),
+              ],
+              const SizedBox(height: 16),
+              GemPrimaryButton(
+                label: 'Guardar cambios',
+                onPressed: _save,
               ),
-            ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                icon: Icon(
+                  _isActive
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                label: Text(
+                  _isActive ? 'Marcar como inactiva' : 'Reactivar iglesia',
+                ),
+                onPressed: _cambiandoEstado ? null : _toggle,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return DiscardGuard(
+      dirty: _hayCambios,
+      child: Scaffold(
+        appBar: GemAppBar(title: Text(_initial?.name ?? 'Editar iglesia')),
+        body: cuerpo,
+      ),
     );
   }
 
@@ -466,13 +599,17 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           ),
           const SizedBox(height: 16),
+          // Antes este interruptor solo cambiaba el formulario y el botón de
+          // abajo invertía el estado en el servidor: juntos podían dejarla al
+          // revés de lo anunciado. Ahora los dos hacen lo mismo, al instante.
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
             value: _isActive,
-            onChanged: (v) => setState(() => _isActive = v),
+            onChanged: _cambiandoEstado ? null : (_) => _toggle(),
             title: const Text('Iglesia activa'),
             subtitle: Text(
-              'Si está inactiva no aparece en el listado público.',
+              'Si está inactiva no aparece en el listado público. '
+              'El cambio se aplica enseguida, sin tocar Guardar.',
               style: TextStyle(color: GemPalette.textMuted, fontSize: 12),
             ),
           ),
@@ -501,6 +638,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
           _ImageSlot(
             label: 'Principal (tarjeta)',
             currentUrl: _initial?.mainImageUrl,
+            uploading: Iglesias.imagenLocal(_id),
             newFile: _newMainImage,
             onPick: () => _pickImage(false),
             onClear: _newMainImage != null
@@ -511,6 +649,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
           _ImageSlot(
             label: 'Portada (detalle)',
             currentUrl: _initial?.coverImageUrl,
+            uploading: Iglesias.portadaLocal(_id),
             newFile: _newCoverImage,
             onPick: () => _pickImage(true),
             onClear: _newCoverImage != null
@@ -660,6 +799,9 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
 class _ImageSlot extends StatelessWidget {
   final String label;
   final String? currentUrl;
+
+  /// Imagen de un guardado anterior que todavía se está subiendo.
+  final File? uploading;
   final File? newFile;
   final VoidCallback onPick;
   final VoidCallback? onClear;
@@ -667,6 +809,7 @@ class _ImageSlot extends StatelessWidget {
   const _ImageSlot({
     required this.label,
     required this.currentUrl,
+    this.uploading,
     required this.newFile,
     required this.onPick,
     required this.onClear,
@@ -711,8 +854,10 @@ class _ImageSlot extends StatelessWidget {
             Expanded(
               child: Text(
                 newFile != null
-                    ? 'Nueva imagen seleccionada — se subirá al guardar'
-                    : (currentUrl != null ? 'Imagen actual' : 'Sin imagen'),
+                    ? 'Nueva imagen seleccionada. Se sube al guardar.'
+                    : uploading != null
+                        ? 'Subiendo la imagen nueva…'
+                        : (currentUrl != null ? 'Imagen actual' : 'Sin imagen'),
                 style: TextStyle(
                   color: newFile != null
                       ? GemPalette.emerald
@@ -731,7 +876,9 @@ class _ImageSlot extends StatelessWidget {
               label: Text(
                 newFile != null
                     ? 'Otra'
-                    : (currentUrl != null ? 'Cambiar' : 'Subir'),
+                    : (currentUrl != null || uploading != null
+                        ? 'Cambiar'
+                        : 'Subir'),
               ),
               onPressed: onPick,
             ),
@@ -743,8 +890,10 @@ class _ImageSlot extends StatelessWidget {
 
   ImageProvider? _imageProvider() {
     if (newFile != null) return FileImage(newFile!);
+    if (uploading != null) return FileImage(uploading!);
     if (currentUrl != null && currentUrl!.isNotEmpty) {
-      return NetworkImage(currentUrl!);
+      // Con el ahorro de datos, la versión liviana de Cloudinary.
+      return NetworkImage(Ajustes.I.foto(currentUrl!, ancho: 1200));
     }
     return null;
   }
