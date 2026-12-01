@@ -30,6 +30,7 @@ export enum ChurchPermission {
   EDIT_CHURCH_INFO = "EDIT_CHURCH_INFO",
   MANAGE_DIRECTORS = "MANAGE_DIRECTORS",
   MANAGE_EVENTS = "MANAGE_EVENTS",
+  MANAGE_MEMBERS = "MANAGE_MEMBERS",
 }
 
 /**
@@ -116,6 +117,13 @@ export const PERMISSION_CATALOG: PermissionDescriptor[] = [
       "Programar, editar y eliminar los cultos y actividades de esta iglesia en el cronograma. El sistema avisa si se cruzan con eventos globales.",
     group: "church",
   },
+  {
+    key: ChurchPermission.MANAGE_MEMBERS,
+    label: "Gestionar hermanos",
+    description:
+      "Aprobar a los hermanos que piden unirse a la iglesia, entregar códigos de ingreso, aprobar oraciones urgentes y moderar lo que se publica en la app.",
+    group: "church",
+  },
 ];
 
 /** Set helper: todos los permisos globales (los que tiene ROOT). */
@@ -152,6 +160,7 @@ export const PERMISSION_TEMPLATES: PermissionTemplate[] = [
       ChurchPermission.EDIT_CHURCH_INFO,
       ChurchPermission.MANAGE_DIRECTORS,
       ChurchPermission.MANAGE_EVENTS,
+      ChurchPermission.MANAGE_MEMBERS,
     ],
   },
   {

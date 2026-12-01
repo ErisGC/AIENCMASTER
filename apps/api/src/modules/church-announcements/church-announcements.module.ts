@@ -13,9 +13,11 @@ import {
   PublicChurchAnnouncementsController,
 } from "./church-announcements.controllers";
 import { ChurchAnnouncementsService } from "./church-announcements.service";
+import { MembersModule } from "../members/members.module";
 
 @Module({
   imports: [
+    MembersModule,
     TypeOrmModule.forFeature([
       ChurchAnnouncement,
       ChurchAnnouncementAttachment,

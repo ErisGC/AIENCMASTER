@@ -1,0 +1,685 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+
+import { validateDto } from "../../common/validation/validate-dto";
+import { validateMemberImage } from "../../common/validation/file-validation";
+import { AdminAuditService } from "../admin-security/admin-audit.service";
+import { AdminRateLimitService } from "../admin-security/admin-rate-limit.service";
+import type {
+  AdminRequest,
+  AuthenticatedAdminContext,
+} from "../admin-security/admin-security.types";
+import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
+import { AdminAuthGuard } from "../admin-security/guards/admin-auth.guard";
+import { AdminOriginGuard } from "../admin-security/guards/admin-origin.guard";
+import { Church } from "../churches/church.entity";
+import { AdminMembersService } from "./admin-members.service";
+import { FeedService, MAX_POST_IMAGES, type FeedFilter } from "./feed.service";
+import {
+  AllowPendingMember,
+  CurrentMember,
+  MemberAuthGuard,
+  MemberAuthService,
+  type MemberContext,
+  type MemberRequest,
+} from "./member-auth";
+import { MemberNotificationsService } from "./member-notifications.service";
+import {
+  AdminDecideDto,
+  AdminListMembersQuery,
+  BodyDto,
+  ChangePasswordDto,
+  CheckCodeDto,
+  CommentDto,
+  CreateJoinCodeDto,
+  CreatePostDto,
+  HidePostDto,
+  LoginMemberDto,
+  PasswordDto,
+  PushTokenDto,
+  ReadNotificationsDto,
+  RegisterMemberDto,
+  ReportDto,
+  ResolveReportDto,
+  UpdateProfileDto,
+  UpdateSettingsDto,
+  UrgentDecisionDto,
+} from "./members.dto";
+import { ReportStatus } from "./members.entities";
+import { MembersService } from "./members.service";
+
+const uuid = new ParseUUIDPipe({ version: "4" });
+
+function viewerOf(ctx: MemberContext) {
+  return { memberId: ctx.member.id, churchId: ctx.member.churchId };
+}
+
+/* ───────────────────────── Entrada ───────────────────────── */
+
+@Controller("m/auth")
+export class MemberAuthController {
+  constructor(
+    private readonly auth: MemberAuthService,
+    private readonly members: MembersService,
+    private readonly notifications: MemberNotificationsService,
+    private readonly rateLimit: AdminRateLimitService,
+    @InjectRepository(Church) private readonly churches: Repository<Church>,
+  ) {}
+
+  /** Iglesias para elegir al registrarse. */
+  @Get("churches")
+  async churchesList() {
+    const rows = await this.churches.find({
+      where: { isActive: true },
+      select: ["id", "name", "city"],
+      order: { name: "ASC" },
+    });
+    return rows;
+  }
+
+  /** Revisa un código antes de llenar el registro (dice de qué iglesia es). */
+  @Post("check-code")
+  @HttpCode(200)
+  async checkCode(@Body() dto: CheckCodeDto, @Req() req: MemberRequest) {
+    this.rateLimit.consume({
+      scope: "member-code",
+      windowSeconds: 60 * 60,
+      blockSeconds: 60 * 60,
+      message: "Demasiados intentos con códigos. Intenta de nuevo en una hora.",
+      dimensions: [{ label: "ip", value: req.ip, maxAttempts: 20 }],
+    });
+    const code = await this.auth.validCode(dto.code);
+    return {
+      churchId: code.churchId,
+      churchName: await this.members.churchName(code.churchId),
+    };
+  }
+
+  @Post("register")
+  async register(@Body() dto: RegisterMemberDto, @Req() req: MemberRequest) {
+    this.rateLimit.consume({
+      scope: "member-register",
+      windowSeconds: 60 * 60,
+      blockSeconds: 60 * 60,
+      message: "Demasiados registros desde esta conexión. Intenta más tarde.",
+      dimensions: [{ label: "ip", value: req.ip, maxAttempts: 10 }],
+    });
+    const r = await this.auth.register({
+      displayName: dto.displayName,
+      email: dto.email,
+      password: dto.password,
+      phone: dto.phone,
+      churchId: dto.churchId,
+      code: dto.code,
+      device: { deviceName: dto.deviceName, platform: dto.platform },
+    });
+    return {
+      token: r.token,
+      joinedWithCode: r.joinedWithCode,
+      member: await this.members.me(r.member),
+    };
+  }
+
+  @Post("login")
+  @HttpCode(200)
+  async login(@Body() dto: LoginMemberDto, @Req() req: MemberRequest) {
+    this.rateLimit.consume({
+      scope: "member-login",
+      windowSeconds: 15 * 60,
+      blockSeconds: 15 * 60,
+      message: "Demasiados intentos. Espera unos minutos y vuelve a intentar.",
+      dimensions: [
+        { label: "ip", value: req.ip, maxAttempts: 30 },
+        { label: "email", value: dto.email.toLowerCase(), maxAttempts: 8 },
+      ],
+    });
+    const r = await this.auth.login(dto.email, dto.password, {
+      deviceName: dto.deviceName,
+      platform: dto.platform,
+    });
+    return { token: r.token, member: await this.members.me(r.member) };
+  }
+
+  @Post("logout")
+  @HttpCode(204)
+  @UseGuards(MemberAuthGuard)
+  @AllowPendingMember()
+  async logout(@CurrentMember() ctx: MemberContext) {
+    await this.notifications.removeTokensOfSession(ctx.session.id);
+    await this.auth.logout(ctx.session.id);
+  }
+}
+
+/* ───────────────────────── Mi cuenta ───────────────────────── */
+
+@Controller("m/me")
+@UseGuards(MemberAuthGuard)
+export class MemberMeController {
+  constructor(
+    private readonly auth: MemberAuthService,
+    private readonly members: MembersService,
+    private readonly notifications: MemberNotificationsService,
+  ) {}
+
+  @Get()
+  @AllowPendingMember()
+  me(@CurrentMember() ctx: MemberContext) {
+    return this.members.me(ctx.member);
+  }
+
+  @Patch()
+  update(@CurrentMember() ctx: MemberContext, @Body() dto: UpdateProfileDto) {
+    return this.members.updateProfile(ctx.member, dto);
+  }
+
+  @Put("settings")
+  settings(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: UpdateSettingsDto,
+  ) {
+    return this.members.updateSettings(ctx.member, {
+      privacy: dto.privacy as never,
+      notificationPrefs: dto.notificationPrefs as never,
+    });
+  }
+
+  @Post("photo")
+  async photo(@CurrentMember() ctx: MemberContext, @Req() req: MemberRequest) {
+    let foto: { buffer: Buffer; mimetype: string; filename: string } | null =
+      null;
+    for await (const part of req.parts()) {
+      if (part.type === "file" && part.fieldname === "photo") {
+        foto = {
+          buffer: await part.toBuffer(),
+          mimetype: part.mimetype,
+          filename: part.filename,
+        };
+      } else if (part.type === "file") {
+        await part.toBuffer();
+      }
+    }
+    if (!foto) throw new BadRequestException("Elige una foto.");
+    validateMemberImage(foto);
+    return this.members.setPhoto(ctx.member, foto.buffer);
+  }
+
+  @Delete("photo")
+  @HttpCode(204)
+  async removePhoto(@CurrentMember() ctx: MemberContext) {
+    await this.members.removePhoto(ctx.member);
+  }
+
+  @Post("password")
+  @HttpCode(204)
+  async password(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    await this.auth.changePassword(
+      ctx.member,
+      dto.currentPassword,
+      dto.newPassword,
+      ctx.session.id,
+    );
+  }
+
+  /** Borrar la cuenta (exigido por Apple y Google). */
+  @Delete()
+  @HttpCode(204)
+  @AllowPendingMember()
+  async remove(@CurrentMember() ctx: MemberContext, @Body() dto: PasswordDto) {
+    await this.auth.verifyPassword(ctx.member, dto.password);
+    await this.members.deleteAccount(ctx.member);
+  }
+
+  @Post("push-tokens")
+  @HttpCode(204)
+  async pushToken(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: PushTokenDto,
+  ) {
+    await this.notifications.registerToken(
+      ctx.member.id,
+      ctx.session.id,
+      dto.token,
+      dto.platform,
+    );
+  }
+
+  @Get("notifications")
+  async notificationsList(
+    @CurrentMember() ctx: MemberContext,
+    @Query("before") before?: string,
+  ) {
+    const [items, unread] = await Promise.all([
+      this.notifications.list(ctx.member.id, before),
+      this.notifications.unreadCount(ctx.member.id),
+    ]);
+    return { items, unread };
+  }
+
+  @Get("notifications/unread-count")
+  async unread(@CurrentMember() ctx: MemberContext) {
+    return { unread: await this.notifications.unreadCount(ctx.member.id) };
+  }
+
+  @Post("notifications/read")
+  @HttpCode(204)
+  async read(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: ReadNotificationsDto,
+  ) {
+    await this.notifications.markRead(
+      ctx.member.id,
+      dto.all ? "all" : (dto.ids ?? []),
+    );
+  }
+}
+
+/* ───────────────────────── Hermanos y muro ───────────────────────── */
+
+@Controller("m")
+@UseGuards(MemberAuthGuard)
+export class MemberCommunityController {
+  constructor(
+    private readonly members: MembersService,
+    private readonly feed: FeedService,
+  ) {}
+
+  @Get("directory")
+  directory(
+    @CurrentMember() ctx: MemberContext,
+    @Query("q") q?: string,
+    @Query("churchId") churchId?: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.members.directory(viewerOf(ctx), {
+      q: q?.slice(0, 80),
+      churchId:
+        churchId && /^[0-9a-f-]{36}$/i.test(churchId) ? churchId : undefined,
+      offset: Number(offset) || 0,
+    });
+  }
+
+  @Get("birthdays")
+  birthdays(@CurrentMember() ctx: MemberContext, @Query("days") days?: string) {
+    return this.members.upcomingBirthdays(
+      viewerOf(ctx),
+      Math.min(Math.max(Number(days) || 30, 1), 120),
+    );
+  }
+
+  @Get("members/:id")
+  profile(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.members.profile(viewerOf(ctx), id);
+  }
+
+  @Get("members/:id/posts")
+  memberPosts(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+    @Query("before") before?: string,
+  ) {
+    return this.feed.feed(viewerOf(ctx), { authorId: id, before });
+  }
+
+  @Put("members/:id/block")
+  @HttpCode(204)
+  async block(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.members.block(ctx.member.id, id);
+  }
+
+  @Delete("members/:id/block")
+  @HttpCode(204)
+  async unblock(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.members.unblock(ctx.member.id, id);
+  }
+
+  @Get("blocks")
+  blocks(@CurrentMember() ctx: MemberContext) {
+    return this.members.listBlocked(viewerOf(ctx));
+  }
+
+  @Get("feed")
+  feedList(
+    @CurrentMember() ctx: MemberContext,
+    @Query("filter") filter?: string,
+    @Query("before") before?: string,
+  ) {
+    const f = ["all", "prayers", "posts", "church"].includes(filter ?? "")
+      ? (filter as FeedFilter)
+      : "all";
+    return this.feed.feed(viewerOf(ctx), { filter: f, before });
+  }
+
+  @Get("prayers/urgent")
+  urgent(@CurrentMember() ctx: MemberContext) {
+    return this.feed.urgent(viewerOf(ctx));
+  }
+
+  @Post("posts")
+  async create(@CurrentMember() ctx: MemberContext, @Req() req: MemberRequest) {
+    const campos: Record<string, unknown> = {};
+    const fotos: Array<{ buffer: Buffer; mimetype: string; filename: string }> =
+      [];
+    for await (const part of req.parts()) {
+      if (part.type === "file") {
+        const buffer = await part.toBuffer();
+        if (part.fieldname === "images") {
+          fotos.push({
+            buffer,
+            mimetype: part.mimetype,
+            filename: part.filename,
+          });
+        }
+      } else {
+        campos[part.fieldname] = part.value;
+      }
+    }
+    if (fotos.length > MAX_POST_IMAGES) {
+      throw new BadRequestException(
+        `Hasta ${MAX_POST_IMAGES} fotos por publicación.`,
+      );
+    }
+    fotos.forEach(validateMemberImage);
+    const dto = await validateDto(CreatePostDto, {
+      ...campos,
+      requestUrgent:
+        campos.requestUrgent === "true" || campos.requestUrgent === true,
+    });
+    return this.feed.create(ctx.member, {
+      kind: dto.kind,
+      body: dto.body,
+      visibility: dto.visibility,
+      requestUrgent: dto.requestUrgent,
+      images: fotos.map((f) => f.buffer),
+    });
+  }
+
+  @Get("posts/:id")
+  detail(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.feed.detail(viewerOf(ctx), id);
+  }
+
+  @Patch("posts/:id")
+  edit(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: BodyDto,
+  ) {
+    return this.feed.edit(ctx.member, id, dto.body);
+  }
+
+  @Delete("posts/:id")
+  @HttpCode(204)
+  async remove(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.feed.remove(ctx.member, id);
+  }
+
+  /** "Actualización de: (motivo)". */
+  @Post("posts/:id/updates")
+  addUpdate(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: BodyDto,
+  ) {
+    return this.feed.addUpdate(ctx.member, id, dto.body);
+  }
+
+  @Put("posts/:id/pray")
+  pray(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.feed.pray(ctx.member, id, true);
+  }
+
+  @Delete("posts/:id/pray")
+  unpray(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.feed.pray(ctx.member, id, false);
+  }
+
+  @Put("posts/:id/amen")
+  amen(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.feed.amen(ctx.member, id, true);
+  }
+
+  @Delete("posts/:id/amen")
+  unamen(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+    return this.feed.amen(ctx.member, id, false);
+  }
+
+  @Post("posts/:id/comments")
+  comment(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: CommentDto,
+  ) {
+    return this.feed.comment(ctx.member, id, dto.body);
+  }
+
+  @Delete("comments/:id")
+  @HttpCode(204)
+  async removeComment(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.feed.removeComment(ctx.member, id);
+  }
+
+  @Post("reports")
+  @HttpCode(204)
+  async report(@CurrentMember() ctx: MemberContext, @Body() dto: ReportDto) {
+    await this.feed.report(ctx.member, dto);
+  }
+}
+
+/* ───────────────────────── Administración ───────────────────────── */
+
+@Controller("admin/members")
+@UseGuards(AdminOriginGuard, AdminAuthGuard)
+export class AdminMembersController {
+  constructor(
+    private readonly service: AdminMembersService,
+    private readonly audit: AdminAuditService,
+  ) {}
+
+  private log(
+    req: AdminRequest,
+    actor: AuthenticatedAdminContext,
+    actionType: string,
+    targetId: string,
+    description: string,
+  ) {
+    return this.audit.log({
+      actorAdminAccountId: actor.account.id,
+      actorDeviceId: actor.device.id,
+      actionType,
+      targetType: "MEMBER",
+      targetId,
+      description,
+      ip: req.ip ?? null,
+      userAgent:
+        typeof req.headers["user-agent"] === "string"
+          ? req.headers["user-agent"]
+          : "",
+    });
+  }
+
+  @Get("summary")
+  summary(@AdminAuth() actor: AuthenticatedAdminContext) {
+    return this.service.summary(actor);
+  }
+
+  @Get()
+  list(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Query() q: AdminListMembersQuery,
+  ) {
+    return this.service.list(actor, q);
+  }
+
+  @Post(":id/decision")
+  @HttpCode(200)
+  async decide(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: AdminDecideDto,
+    @Req() req: AdminRequest,
+  ) {
+    const r = await this.service.decide(actor, id, dto.action);
+    await this.log(
+      req,
+      actor,
+      `MEMBER_${dto.action.toUpperCase()}`,
+      id,
+      `Hermano: ${dto.action}`,
+    );
+    return r;
+  }
+
+  @Post(":id/reset-password")
+  @HttpCode(200)
+  async resetPassword(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+    @Req() req: AdminRequest,
+  ) {
+    const r = await this.service.resetPassword(actor, id);
+    await this.log(
+      req,
+      actor,
+      "MEMBER_PASSWORD_RESET",
+      id,
+      "Contraseña temporal para un hermano",
+    );
+    return r;
+  }
+
+  @Get("codes")
+  codes(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Query("churchId") churchId?: string,
+  ) {
+    return this.service.listCodes(
+      actor,
+      churchId && /^[0-9a-f-]{36}$/i.test(churchId) ? churchId : undefined,
+    );
+  }
+
+  @Post("codes")
+  async createCode(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Body() dto: CreateJoinCodeDto,
+    @Req() req: AdminRequest,
+  ) {
+    const r = await this.service.createCode(actor, dto);
+    await this.log(
+      req,
+      actor,
+      "MEMBER_CODE_CREATED",
+      r.id,
+      `Código para unirse (${dto.maxUses} usos)`,
+    );
+    return r;
+  }
+
+  @Delete("codes/:id")
+  @HttpCode(204)
+  async revokeCode(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.service.revokeCode(actor, id);
+  }
+
+  @Get("urgent")
+  urgent(@AdminAuth() actor: AuthenticatedAdminContext) {
+    return this.service.urgentRequests(actor);
+  }
+
+  @Post("posts/:id/urgent")
+  @HttpCode(200)
+  async decideUrgent(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: UrgentDecisionDto,
+    @Req() req: AdminRequest,
+  ) {
+    const r = await this.service.decideUrgent(actor, id, dto.approve);
+    await this.log(
+      req,
+      actor,
+      dto.approve ? "PRAYER_URGENT_APPROVED" : "PRAYER_URGENT_REJECTED",
+      id,
+      "Oración urgente",
+    );
+    return r;
+  }
+
+  @Get("confidential")
+  confidential(@AdminAuth() actor: AuthenticatedAdminContext) {
+    return this.service.confidential(actor);
+  }
+
+  @Post("posts/:id/hidden")
+  @HttpCode(204)
+  async hide(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: HidePostDto,
+  ) {
+    await this.service.setPostHidden(actor, id, dto.hidden, dto.reason);
+  }
+
+  @Get("reports")
+  reports(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Query("status") status?: string,
+  ) {
+    const s = Object.values(ReportStatus).includes(status as ReportStatus)
+      ? (status as ReportStatus)
+      : ReportStatus.OPEN;
+    return this.service.listReports(actor, s);
+  }
+
+  @Post("reports/:id/resolve")
+  @HttpCode(204)
+  async resolve(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Param("id", uuid) id: string,
+    @Body() dto: ResolveReportDto,
+    @Req() req: AdminRequest,
+  ) {
+    await this.service.resolveReport(actor, id, dto.action, dto.note);
+    await this.log(
+      req,
+      actor,
+      `MEMBER_REPORT_${dto.action}`,
+      id,
+      "Denuncia resuelta",
+    );
+  }
+}

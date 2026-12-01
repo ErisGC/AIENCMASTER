@@ -1,10 +1,10 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { Test, TestingModule } from "@nestjs/testing";
 
-import { AdminAuthGuard } from '../admin-security/guards/admin-auth.guard';
-import { AnnouncementsController } from './announcements.controller';
-import { AnnouncementsService } from './announcements.service';
+import { AdminAuthGuard } from "../admin-security/guards/admin-auth.guard";
+import { AnnouncementsController } from "./announcements.controller";
+import { AnnouncementsService } from "./announcements.service";
 
-describe('AnnouncementsController', () => {
+describe("AnnouncementsController", () => {
   let controller: AnnouncementsController;
 
   beforeEach(async () => {
@@ -29,7 +29,7 @@ describe('AnnouncementsController', () => {
     controller = module.get<AnnouncementsController>(AnnouncementsController);
   });
 
-  it('should be defined', () => {
+  it("should be defined", () => {
     expect(controller).toBeDefined();
   });
 });

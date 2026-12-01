@@ -26,6 +26,8 @@ import { CreateEventDto } from "./dto/create-event.dto";
 import { QueryEventsDto } from "./dto/query-events.dto";
 import { UpdateEventDto } from "./dto/update-event.dto";
 import { EventsService } from "./events.service";
+import { MemberNotificationsService } from "../members/member-notifications.service";
+import { EventScope } from "./enums/event.enums";
 
 function userAgentDe(req: AdminRequest): string {
   const ua = req.headers["user-agent"];
@@ -67,6 +69,7 @@ export class AdminEventsController {
   constructor(
     private readonly service: EventsService,
     private readonly auditService: AdminAuditService,
+    private readonly memberNotifications: MemberNotificationsService,
   ) {}
 
   // Las rutas fijas van ANTES que `:id`, o `alerts` y `check` caerían en el
@@ -163,6 +166,26 @@ export class AdminEventsController {
         cruces: EventsService.resumenParaAuditoria(out.conflicts),
       },
     });
+
+    const cuando = new Intl.DateTimeFormat("es-CO", {
+      timeZone: "America/Bogota",
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(primero.startsAt));
+    this.memberNotifications.notify(
+      primero.churchId && primero.scope !== EventScope.GLOBAL
+        ? { churchId: primero.churchId }
+        : { everyone: true },
+      {
+        category: "EVENTS",
+        title: esSerie ? "Nuevos eventos programados" : "Nuevo evento",
+        body: `${primero.title} · ${cuando}`,
+        data: { route: "event", id: primero.id },
+      },
+    );
 
     return out;
   }

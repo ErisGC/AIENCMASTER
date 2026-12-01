@@ -12,12 +12,14 @@ import {
   PublicEventsController,
 } from "./events.controllers";
 import { EventsService } from "./events.service";
+import { MembersModule } from "../members/members.module";
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Event, EventCustomType, Church, ChurchDirector]),
     // Aporta PermissionsService, los guards y la auditoría ya instanciados.
     AdminSecurityModule,
+    MembersModule,
   ],
   controllers: [
     PublicEventsController,

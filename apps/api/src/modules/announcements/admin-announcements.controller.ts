@@ -28,6 +28,7 @@ import { GlobalPermission } from "../admin-security/permissions/permission.enums
 import { AnnouncementsService } from "./announcements.service";
 import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
+import { MemberNotificationsService } from "../members/member-notifications.service";
 
 type IncomingFile = {
   filename: string;
@@ -41,6 +42,7 @@ export class AdminAnnouncementsController {
   constructor(
     private readonly service: AnnouncementsService,
     private readonly auditService: AdminAuditService,
+    private readonly memberNotifications: MemberNotificationsService,
   ) {}
 
   // Listado para el panel/app admin. Cualquier admin autenticado puede ver
@@ -82,6 +84,17 @@ export class AdminAnnouncementsController {
     const announcement = await this.service.createWithFiles(
       validatedDto,
       files,
+    );
+
+    // Aviso a los hermanos (app), según lo que cada uno quiera recibir.
+    this.memberNotifications.notify(
+      { everyone: true },
+      {
+        category: "ANNOUNCEMENTS_GLOBAL",
+        title: "Nuevo anuncio de la AIENC",
+        body: announcement.title,
+        data: { route: "announcement", id: announcement.id },
+      },
     );
 
     await this.auditService.log({

@@ -1,0 +1,315 @@
+import { Transform, Type } from "class-transformer";
+import {
+  ArrayMaxSize,
+  Equals,
+  IsArray,
+  IsBoolean,
+  IsEmail,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateIf,
+} from "class-validator";
+
+import { ContrasenaFuerte } from "../admin-security/dto/contrasena-fuerte";
+import {
+  MemberStatus,
+  PostKind,
+  PostVisibility,
+  ReportTarget,
+} from "./members.entities";
+
+const recortar = ({ value }: { value: unknown }) =>
+  typeof value === "string" ? value.trim() : value;
+
+/* ───────────────────────── Cuenta ───────────────────────── */
+
+export class RegisterMemberDto {
+  @Transform(recortar)
+  @IsString()
+  @MinLength(2, { message: "Escribe tu nombre completo." })
+  @MaxLength(80)
+  displayName!: string;
+
+  @Transform(recortar)
+  @IsEmail({}, { message: "El correo no es válido." })
+  @MaxLength(150)
+  email!: string;
+
+  @ContrasenaFuerte()
+  password!: string;
+
+  @IsOptional()
+  @Transform(recortar)
+  @IsString()
+  @Matches(/^[+\d][\d\s-]{6,19}$/, { message: "El teléfono no es válido." })
+  phone?: string;
+
+  @IsOptional()
+  @IsUUID("4")
+  churchId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  code?: string;
+
+  @Equals(true, { message: "Por ahora la app es solo para mayores de edad." })
+  adult!: boolean;
+
+  @Equals(true, {
+    message: "Debes aceptar los términos y la política de datos.",
+  })
+  acceptTerms!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  deviceName?: string;
+
+  @IsOptional()
+  @IsIn(["android", "ios", "web"])
+  platform?: string;
+}
+
+export class LoginMemberDto {
+  @Transform(recortar)
+  @IsEmail({}, { message: "El correo no es válido." })
+  @MaxLength(150)
+  email!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  password!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  deviceName?: string;
+
+  @IsOptional()
+  @IsIn(["android", "ios", "web"])
+  platform?: string;
+}
+
+export class CheckCodeDto {
+  @IsString()
+  @MaxLength(20)
+  code!: string;
+}
+
+export class ChangePasswordDto {
+  @IsString()
+  @MaxLength(128)
+  currentPassword!: string;
+
+  @ContrasenaFuerte()
+  newPassword!: string;
+}
+
+export class PasswordDto {
+  @IsString()
+  @MaxLength(128)
+  password!: string;
+}
+
+export class UpdateProfileDto {
+  @IsOptional()
+  @Transform(recortar)
+  @IsString()
+  @MinLength(2)
+  @MaxLength(80)
+  displayName?: string;
+
+  @IsOptional()
+  @ValidateIf((o: UpdateProfileDto) => o.bio !== null)
+  @IsString()
+  @MaxLength(300)
+  bio?: string | null;
+
+  @IsOptional()
+  @ValidateIf((o: UpdateProfileDto) => o.phone !== null && o.phone !== "")
+  @IsString()
+  @Matches(/^[+\d][\d\s-]{6,19}$/, { message: "El teléfono no es válido." })
+  phone?: string | null;
+
+  @IsOptional()
+  @ValidateIf((o: UpdateProfileDto) => o.birthday !== null && o.birthday !== "")
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "La fecha no es válida." })
+  birthday?: string | null;
+}
+
+export class UpdateSettingsDto {
+  @IsOptional()
+  @IsObject()
+  privacy?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsObject()
+  notificationPrefs?: Record<string, unknown>;
+}
+
+export class PushTokenDto {
+  @IsString()
+  @MinLength(10)
+  @MaxLength(4096)
+  token!: string;
+
+  @IsIn(["android", "ios"])
+  platform!: string;
+}
+
+export class ReadNotificationsDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID("4", { each: true })
+  ids?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  all?: boolean;
+}
+
+/* ───────────────────────── Muro ───────────────────────── */
+
+/** Campos de una publicación nueva (llegan por multipart, con las fotos). */
+export class CreatePostDto {
+  @IsIn([PostKind.POST, PostKind.PRAYER])
+  kind!: PostKind.POST | PostKind.PRAYER;
+
+  @IsString()
+  @MaxLength(5000)
+  body!: string;
+
+  @IsEnum(PostVisibility)
+  visibility!: PostVisibility;
+
+  @IsOptional()
+  @IsBoolean()
+  requestUrgent?: boolean;
+}
+
+export class BodyDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(5000)
+  body!: string;
+}
+
+export class CommentDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2000)
+  body!: string;
+}
+
+export const REPORT_REASONS = [
+  "OFENSIVO",
+  "ACOSO",
+  "SPAM",
+  "CONTENIDO_SEXUAL",
+  "VIOLENCIA",
+  "SUPLANTACION",
+  "OTRO",
+] as const;
+
+export class ReportDto {
+  @IsEnum(ReportTarget)
+  targetType!: ReportTarget;
+
+  @IsUUID("4")
+  targetId!: string;
+
+  @IsIn(REPORT_REASONS)
+  reason!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  details?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  evidence?: string;
+}
+
+/* ───────────────────────── Administración ───────────────────────── */
+
+export class AdminListMembersQuery {
+  @IsOptional()
+  @IsEnum(MemberStatus)
+  status?: MemberStatus;
+
+  @IsOptional()
+  @IsUUID("4")
+  churchId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  q?: string;
+}
+
+export class AdminDecideDto {
+  @IsIn(["approve", "reject", "suspend", "reactivate"])
+  action!: "approve" | "reject" | "suspend" | "reactivate";
+}
+
+export class CreateJoinCodeDto {
+  @IsUUID("4")
+  churchId!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  label?: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  maxUses!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(90)
+  expiresInDays!: number;
+}
+
+export class UrgentDecisionDto {
+  @IsBoolean()
+  approve!: boolean;
+}
+
+export class ResolveReportDto {
+  @IsIn(["DISMISS", "HIDE", "SUSPEND"])
+  action!: "DISMISS" | "HIDE" | "SUSPEND";
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  note?: string;
+}
+
+export class HidePostDto {
+  @IsBoolean()
+  hidden!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}

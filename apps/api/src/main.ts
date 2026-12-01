@@ -26,6 +26,25 @@ async function bootstrap() {
     crossOriginResourcePolicy: { policy: "cross-origin" },
   });
 
+  // Un PUT o DELETE sin cuerpo pero con Content-Type JSON (como los manda la
+  // app móvil al orar, bloquear, etc.) se trata como petición sin cuerpo en
+  // vez de un error 400 "Body cannot be empty". El parser JSON de Nest no
+  // cambia: solo se quita el encabezado cuando de verdad no hay cuerpo.
+  app
+    .getHttpAdapter()
+    .getInstance()
+    .addHook("onRequest", (req, _reply, done) => {
+      const tipo = req.headers["content-type"] ?? "";
+      const largo = req.headers["content-length"];
+      const sinCuerpo =
+        largo === "0" ||
+        (largo === undefined && req.headers["transfer-encoding"] === undefined);
+      if (sinCuerpo && tipo.startsWith("application/json")) {
+        delete req.headers["content-type"];
+      }
+      done();
+    });
+
   await app.register(cookie);
   await app.register(multipart, {
     limits: {

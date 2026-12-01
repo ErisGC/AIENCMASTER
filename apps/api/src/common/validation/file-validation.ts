@@ -337,3 +337,18 @@ export function validateChurchImage(file: ValidatableFile): void {
     );
   }
 }
+
+/** Foto de perfil o de una publicación del modo feligrés. */
+export function validateMemberImage(file: ValidatableFile): void {
+  if (detectKind(file.mimetype) !== "image") {
+    throw new BadRequestException(
+      "Solo se pueden subir fotos (JPG, PNG o WebP).",
+    );
+  }
+  if (file.buffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new BadRequestException("Cada foto puede pesar hasta 10 MB.");
+  }
+  if (!verifyMagicBytes(file.buffer, file.mimetype)) {
+    throw new BadRequestException("Ese archivo no parece una foto válida.");
+  }
+}

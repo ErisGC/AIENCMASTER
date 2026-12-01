@@ -1,0 +1,98 @@
+# AIENC para hermanos: diseño de la expansión
+
+Rama de trabajo: `feature/feligreses`. Nada de esto llega a producción hasta que se apruebe y se fusione en `main`.
+
+## Decisiones aprobadas
+
+1. **Una sola app con dos modos.** Al abrirla se elige "Soy hermano" o "Administración". El modo administrador conserva todo lo que ya existe (aprobación de dispositivos desde la app principal, PIN o huella, reingreso con contraseña). El modo feligrés tiene su propia cuenta y su propia sesión.
+2. **Red cerrada.** Nadie entra sin el visto bueno de su iglesia: o con un código que entrega el pastor (queda activo de una vez) o con una solicitud que aprueba un administrador de esa iglesia.
+3. **Mayores de edad** en esta primera versión (se confirma al registrarse).
+4. **Respaldo del chat con PIN personal.** Sin el PIN, el historial no se recupera; así funciona el cifrado de punta a punta.
+5. **Alcance completo**, por fases.
+
+Ajustes pedidos sobre la propuesta:
+
+- La actualización de una petición de oración no se llama "Dios respondió": sale como **"Actualización de: (motivo)"**, y la persona cuenta si mejoró, empeoró o lo que sea.
+- **Urgente con moderación.** Quien pide oración puede solicitar que sea urgente. Mientras un administrador no lo apruebe, se ve como un motivo más. Al aprobarlo aparece la marca "Urgente" y sale la notificación.
+- **Directorio de hermanos** visible para todos, para facilitar el acercamiento, con lo que cada quien decida mostrar.
+- **Eventos con recordatorio**, alimentados por lo que configuran los administradores.
+
+## Arquitectura
+
+- **Servidor:** la misma API NestJS (Railway) y la misma base Postgres (Neon). Módulo nuevo `members` con su propia autenticación (token opaco por sesión, guardado como hash; nada de cookies, porque es para app móvil). Las rutas de feligrés van bajo `/m/...`; las de administración de feligreses, bajo `/admin/members/...` con los guardias de siempre.
+- **App:** la app Flutter actual pasa a ser "AIENC", para Android y iPhone. El modo feligrés vive en `lib/member/`. El modo administrador no cambia.
+- **Archivos:** fotos de perfil y de publicaciones en Cloudinary, como el resto. Los archivos del chat se cifran en el teléfono antes de subirse, así que en la nube solo hay bytes ilegibles.
+- **Notificaciones push:** Firebase Cloud Messaging (FCM sirve para Android y, por medio de APNs, para iPhone). El servidor decide si enviar según las preferencias y el horario de silencio de cada persona. Si Firebase no está configurado, todo sigue funcionando con la bandeja de notificaciones dentro de la app.
+- **Tiempo real del chat:** WebSocket en la misma API, con el push como respaldo cuando la app está cerrada.
+
+## Cifrado de punta a punta (fase 2)
+
+- **Primitivas:** paquete `cryptography` (Apache 2.0): X25519, Ed25519, HKDF-SHA256, HMAC-SHA256 y AES-256-GCM. No se inventa ninguna primitiva.
+- **Protocolo:** las especificaciones públicas de Signal. X3DH para abrir la conversación con cada dispositivo y Double Ratchet para cada mensaje, que da secreto hacia adelante. En grupos, Sender Keys: cada miembro reparte su clave de envío por los canales de persona a persona y la cambia cuando alguien sale.
+- **Por qué no una librería de chat completa:** las de Signal (libsignal) y Matrix (vodozemac para Dart) tienen licencia AGPL o GPL, que obligaría a publicar el código de la app, y además exigen compilar Rust. Queda escrito como decisión.
+- **Lo que el servidor sabe:** quién habla con quién y cuándo (necesario para entregar y para los chulitos), nunca el contenido.
+- **Lo que no puede hacer nadie, ni la AIENC:** leer o moderar un chat privado. Solo se modera lo que alguien denuncia y decide mostrar.
+- **Antes del lanzamiento:** revisión externa de la implementación del protocolo (fase 4).
+
+### Estados del mensaje (como WhatsApp)
+
+| Estado | Cuándo | Se ve |
+|---|---|---|
+| Enviando | Se tocó enviar; ya está en pantalla | reloj |
+| Enviado | El servidor lo recibió | ✓ gris |
+| Entregado | Llegó al teléfono del otro | ✓✓ gris |
+| Leído | El otro lo abrió | ✓✓ azul |
+
+El mensaje aparece apenas se toca enviar. Si no hay señal queda en cola y sale solo; si falla, se ofrece reintentar. En grupos, "leído" es cuando todos lo leyeron, y en la información del mensaje se ve quién. Quien apague la confirmación de lectura tampoco ve la de los demás.
+
+## Datos (fases 1 y 3)
+
+| Tabla | Para qué |
+|---|---|
+| `members` | Cuenta del hermano: iglesia, nombre, correo, teléfono, contraseña (hash), estado (pendiente, activo, suspendido, rechazado), perfil, privacidad, preferencias |
+| `member_sessions` | Sesiones de la app (hash del token, dispositivo, vencimiento) |
+| `member_join_codes` | Códigos para unirse a una iglesia (hash, usos, vencimiento) |
+| `member_posts` | Publicaciones, peticiones de oración y actualizaciones (`kind` = POST, PRAYER, UPDATE; `parentId` para la actualización) |
+| `member_post_prayers` | "Estoy orando por ti" (una por persona) |
+| `member_post_reactions` | "Amén" (una por persona) |
+| `member_comments` | Comentarios |
+| `member_reports` / `member_blocks` | Denuncias y bloqueos (exigidos por Apple y Google) |
+| `member_notifications` | Bandeja de notificaciones dentro de la app |
+| `member_push_tokens` | Tokens de FCM por sesión |
+
+### Quién ve qué
+
+- **Mi iglesia:** los hermanos de la iglesia de quien publica.
+- **Toda la asociación:** todos los hermanos activos.
+- **Solo los pastores:** quien publica y los administradores de su iglesia (motivos confidenciales).
+- Lo de alguien a quien bloqueé, o que me bloqueó, no se ve en ninguno de los dos sentidos.
+- Lo ocultado por un moderador solo lo sigue viendo su autor, con un aviso.
+
+### Directorio
+
+- Muestra nombre, foto, iglesia y presentación de todos los hermanos activos.
+- **Teléfono:** visible para nadie, para mi iglesia o para todos; por defecto, para mi iglesia.
+- **Cumpleaños:** se muestra solo día y mes, y la persona puede ocultarlo.
+
+### Notificaciones
+
+- **Categorías:** anuncios generales, anuncios de mi iglesia, eventos, oración, oración urgente, comentarios, "Amén" y oraciones por mis publicaciones, mensajes, grupos y avisos de la cuenta.
+- **Horario de silencio:** días de la semana y franja horaria, en hora de Colombia.
+- **"Urgente":** la oración urgente aprobada y los avisos marcados así por la cuenta principal pueden atravesar el silencio si la persona lo permite (encendido por defecto).
+- **Vista previa:** se puede ocultar en la pantalla bloqueada. Los mensajes cifrados nunca viajan legibles en el push: el teléfono los descifra al llegar.
+
+## Fases
+
+1. **Base feligrés:** cuentas, unión a iglesias, perfil, directorio, anuncios y eventos con recordatorio, push con preferencias y personalización de colores.
+2. **Mensajería cifrada:** chats, grupos y canales; voz, fotos, cámara y archivos; estados del mensaje; respaldo con PIN.
+3. **Muro y oración:** publicaciones, peticiones, actualizaciones, urgente moderado, comentarios, "Amén", denuncias y bloqueos.
+4. **Lanzamiento:** pruebas de carga, revisión de seguridad, fichas de Play Store y App Store, términos y política revisados por el abogado.
+
+El trabajo arranca por las fases 1 y 3 en el servidor, porque el chat se apoya en las cuentas, los perfiles y las notificaciones.
+
+## Para publicar en tiendas (lo aporta la AIENC)
+
+- **Cuentas de desarrollador:** Apple USD 99 al año y Google USD 25 una vez, a nombre de la AIENC, con número D-U-N-S.
+- **Proyecto de Firebase** a nombre de la AIENC, para el push.
+- **Un iPhone para pruebas.**
+- **Identificador de la app:** se cambiará de `co.aienc.admin` a uno definitivo (por ejemplo `org.aienc.app`) antes de crear las fichas.

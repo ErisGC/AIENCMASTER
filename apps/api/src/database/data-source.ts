@@ -29,6 +29,19 @@ import {
   AnalyticsPlaceDaily,
   AnalyticsPlace,
 } from "../modules/analytics/analytics.entities";
+import {
+  Member,
+  MemberBlock,
+  MemberComment,
+  MemberJoinCode,
+  MemberNotification,
+  MemberPost,
+  MemberPostPrayer,
+  MemberPostReaction,
+  MemberPushToken,
+  MemberReport,
+  MemberSession,
+} from "../modules/members/members.entities";
 
 function required(name: string) {
   const value = process.env[name]?.trim();
@@ -74,6 +87,17 @@ const ENTITIES = [
   AnalyticsVisitor,
   AnalyticsPlaceDaily,
   AnalyticsPlace,
+  Member,
+  MemberSession,
+  MemberJoinCode,
+  MemberNotification,
+  MemberPushToken,
+  MemberPost,
+  MemberPostPrayer,
+  MemberPostReaction,
+  MemberComment,
+  MemberReport,
+  MemberBlock,
 ];
 
 const databaseUrl = process.env.DATABASE_URL?.trim();

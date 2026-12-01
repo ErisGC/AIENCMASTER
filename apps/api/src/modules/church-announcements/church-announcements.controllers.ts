@@ -26,6 +26,7 @@ import { PermissionsService } from "../admin-security/permissions/permissions.se
 import { ChurchAnnouncementsService } from "./church-announcements.service";
 import { CreateChurchAnnouncementDto } from "./dto/create-church-announcement.dto";
 import { UpdateChurchAnnouncementDto } from "./dto/update-church-announcement.dto";
+import { MemberNotificationsService } from "../members/member-notifications.service";
 
 interface IncomingFile {
   filename: string;
@@ -60,6 +61,7 @@ export class AdminChurchAnnouncementsController {
     private readonly service: ChurchAnnouncementsService,
     private readonly permissions: PermissionsService,
     private readonly auditService: AdminAuditService,
+    private readonly memberNotifications: MemberNotificationsService,
   ) {}
 
   @Get()
@@ -145,6 +147,16 @@ export class AdminChurchAnnouncementsController {
           : "",
       metadata: { churchId },
     });
+
+    this.memberNotifications.notify(
+      { churchId },
+      {
+        category: "ANNOUNCEMENTS_CHURCH",
+        title: "Nuevo anuncio de tu iglesia",
+        body: announcement.title,
+        data: { route: "church-announcement", churchId, id: announcement.id },
+      },
+    );
 
     return announcement;
   }
