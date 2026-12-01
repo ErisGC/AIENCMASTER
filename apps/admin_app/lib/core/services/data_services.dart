@@ -102,12 +102,14 @@ class AnnouncementService {
     required String title,
     required String description,
     required String author,
+    required String authorPosition,
     List<MultipartFile> attachments = const [],
   }) async {
     final form = FormData.fromMap({
       'title': title.trim(),
       'description': description.trim(),
       'author': author.trim(),
+      'authorPosition': authorPosition.trim(),
       if (attachments.isNotEmpty)
         'attachments': attachments, // dio expande la lista a múltiples partes
     });
@@ -125,6 +127,7 @@ class AnnouncementService {
     required String title,
     required String description,
     required String author,
+    required String authorPosition,
   }) async {
     final data = await _api.patchJson<Map<String, dynamic>>(
       '/admin/announcements/$id',
@@ -132,6 +135,7 @@ class AnnouncementService {
         'title': title.trim(),
         'description': description.trim(),
         'author': author.trim(),
+        'authorPosition': authorPosition.trim(),
       },
     );
     return Announcement.fromJson(data);

@@ -287,7 +287,9 @@ class _AnnouncementCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Por ${item.author}',
+            item.authorPosition != null
+                ? 'Firma: ${item.author}, ${item.authorPosition}'
+                : 'Por ${item.author}',
             style: TextStyle(
               color: GemPalette.emerald,
               fontWeight: FontWeight.w700,

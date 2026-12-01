@@ -896,6 +896,8 @@ class Announcement {
   final String title;
   final String description;
   final String author;
+  /// Cargo de quien firma (solo anuncios globales; los viejos no lo tienen).
+  final String? authorPosition;
   final DateTime createdAt;
   final List<AnnouncementAttachment> attachments;
   final String? churchId; // null para global
@@ -905,6 +907,7 @@ class Announcement {
     required this.title,
     required this.description,
     required this.author,
+    this.authorPosition,
     required this.createdAt,
     this.attachments = const [],
     this.churchId,
@@ -915,6 +918,9 @@ class Announcement {
     title: j['title'] as String? ?? '',
     description: j['description'] as String? ?? '',
     author: j['author'] as String? ?? '',
+    authorPosition: (j['authorPosition'] as String?)?.trim().isEmpty ?? true
+        ? null
+        : (j['authorPosition'] as String).trim(),
     createdAt:
         DateTime.tryParse(j['createdAt'] as String? ?? '') ?? DateTime.now(),
     attachments: ((j['attachments'] as List?) ?? const [])

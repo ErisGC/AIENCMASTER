@@ -103,8 +103,14 @@ class _InviteScreenState extends State<InviteScreen> {
     if (_submitting) return;
     if (_preview == null || !_preview!.valid) return;
     final pwd = _passwordCtrl.text;
-    if (pwd.length < 8 || pwd.length > 128) {
-      setState(() => _error = 'La contraseña debe tener 8–128 caracteres.');
+    // Misma regla que el servidor para contraseñas nuevas.
+    if (pwd.length < 10 || pwd.length > 128) {
+      setState(() => _error = 'La contraseña debe tener entre 10 y 128 caracteres.');
+      return;
+    }
+    if (!RegExp(r'\p{L}', unicode: true).hasMatch(pwd) ||
+        !RegExp(r'\d').hasMatch(pwd)) {
+      setState(() => _error = 'La contraseña debe tener letras y números.');
       return;
     }
     if (pwd != _confirmCtrl.text) {
@@ -265,8 +271,9 @@ class _InviteScreenState extends State<InviteScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Mínimo 8 caracteres. Combina letras, números y '
-                        'símbolos. No podrás recuperarla sin ayuda del ROOT.',
+                        'Mínimo 10 caracteres, con letras y números (mejor si '
+                        'agregas símbolos). No podrás recuperarla sin ayuda '
+                        'del ROOT.',
                         style: TextStyle(
                           color: GemPalette.textMuted,
                           fontSize: 12.5,

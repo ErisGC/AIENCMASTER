@@ -35,7 +35,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
   bool _tocado = false;
 
   void _vigilarCambios() {
-    for (final c in [_title, _description, _author]) {
+    for (final c in [_title, _description, _author, _authorPosition]) {
       c.addListener(() {
         if (!_tocado && mounted) setState(() => _tocado = true);
       });
@@ -45,6 +45,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
   late final TextEditingController _title;
   late final TextEditingController _description;
   late final TextEditingController _author;
+  late final TextEditingController _authorPosition;
 
   /// Archivos seleccionados pero todavía no subidos.
   final List<PlatformFile> _pendingFiles = [];
@@ -62,6 +63,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
     _title = TextEditingController(text: ex?.title ?? '');
     _description = TextEditingController(text: ex?.description ?? '');
     _author = TextEditingController(text: ex?.author ?? '');
+    _authorPosition = TextEditingController(text: ex?.authorPosition ?? '');
     _vigilarCambios();
   }
 
@@ -70,6 +72,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
     _title.dispose();
     _description.dispose();
     _author.dispose();
+    _authorPosition.dispose();
     super.dispose();
   }
 
@@ -106,8 +109,14 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
     final title = _title.text.trim();
     final desc = _description.text.trim();
     final author = _author.text.trim();
+    final cargo = _authorPosition.text.trim();
     if (title.isEmpty || desc.isEmpty || author.isEmpty) {
       setState(() => _error = 'Título, descripción y autor son obligatorios.');
+      return;
+    }
+    // Los anuncios de la AIENC dicen quién los firma y en qué cargo.
+    if (_isGlobal && cargo.isEmpty) {
+      setState(() => _error = 'Escribe el cargo de quien firma.');
       return;
     }
     setState(() {
@@ -122,6 +131,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
             title: title,
             description: desc,
             author: author,
+            authorPosition: cargo,
           );
         } else {
           await Locator.announcements.updateForChurch(
@@ -146,6 +156,7 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
             title: title,
             description: desc,
             author: author,
+            authorPosition: cargo,
             attachments: files,
           );
         } else {
@@ -193,7 +204,11 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                 if (_isGlobal)
                   Text(
                     'Este anuncio se publicará a todos los usuarios del '
-                    'sitio público.',
+                    'sitio público. Publica solo información general: '
+                    'eventos, directrices de alcance general y avisos. No '
+                    'publiques circulares internas, actas, procesos '
+                    'disciplinarios ni datos de miembros. Si también se envía '
+                    'por correo o por Drive, usa exactamente el mismo texto.',
                     style:
                         TextStyle(color: GemPalette.textMuted, height: 1.45),
                   )
@@ -213,10 +228,21 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                 TextField(
                   controller: _author,
                   maxLength: 100,
-                  decoration: const InputDecoration(
-                    labelText: 'Autor (pastor / equipo)',
+                  decoration: InputDecoration(
+                    labelText: _isGlobal
+                        ? 'Quién firma (nombre completo)'
+                        : 'Autor (pastor / equipo)',
                   ),
                 ),
+                if (_isGlobal)
+                  TextField(
+                    controller: _authorPosition,
+                    maxLength: 120,
+                    decoration: const InputDecoration(
+                      labelText: 'Cargo de quien firma',
+                      hintText: 'Ej: Representante legal',
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: _description,
@@ -247,7 +273,9 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                       padding: EdgeInsets.symmetric(vertical: 6),
                       child: Text(
                         'Imágenes (jpg, png, webp) o documentos (pdf, doc). '
-                        'Opcional.',
+                        'Opcional. Si una foto muestra personas, súbela solo '
+                        'con su autorización (con menores de edad, la de sus '
+                        'padres o acudientes).',
                         style: TextStyle(
                             color: GemPalette.textMuted, fontSize: 12),
                       ),
