@@ -9,6 +9,9 @@ import '../services/linked_devices_service.dart';
 import '../services/local_auth_service.dart';
 import '../services/stats_service.dart';
 import '../theme/theme_controller.dart';
+import '../../member/member_api.dart';
+import '../../member/member_service.dart';
+import '../../member/member_session.dart';
 import 'auth_state.dart';
 
 /// Locator manual. Suficiente para un MVP — evita añadir get_it/riverpod.
@@ -34,6 +37,12 @@ class Locator {
   /// Tonalidad clara u oscura. Se crea y carga antes que todo lo demás para
   /// que la primera pantalla ya salga con la tonalidad guardada.
   static final ThemeController theme = ThemeController();
+
+  // Modo feligrés.
+  static late final MemberApi memberApi;
+  static late final MemberSession member;
+  static late final MemberService m;
+  static final AppModeController modo = AppModeController();
 
   static Future<void> init() async {
     // La versión real se resuelve ANTES de crear el cliente HTTP, que la usa
@@ -67,6 +76,13 @@ class Locator {
     linkedDevices = LinkedDevicesService(ApiClient.I);
     stats = StatsService(ApiClient.I);
     authState = AuthState(auth: auth, localAuth: localAuth);
+
+    memberApi = await MemberApi.create();
+    member = MemberSession(memberApi);
+    m = MemberService(memberApi);
+    // Quien ya configuró el bloqueo de la app de administración la venía
+    // usando: sigue entrando directo a ese modo.
+    await modo.load(tieneAdmin: await localAuth.lockChoiceMade());
     onAdminSessionExpired = () => authState.sessionExpired();
   }
 }

@@ -1,0 +1,168 @@
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/config/app_config.dart';
+
+/// Cliente HTTP del modo feligrés. Va aparte del de administración: no usa
+/// cookies sino un token de sesión en el encabezado, y los mensajes de error
+/// del servidor (ya en español) se muestran tal cual.
+class MemberApi {
+  MemberApi._(this._dio);
+
+  static const _kToken = 'aienc_m_token';
+
+  final Dio _dio;
+  String? _token;
+
+  /// Se llama cuando el servidor dice que la sesión ya no sirve.
+  void Function()? onSessionInvalid;
+
+  static Future<MemberApi> create() async {
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: AppConfig.apiBaseUrl,
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 30),
+        sendTimeout: const Duration(seconds: 60),
+        headers: {'User-Agent': AppConfig.userAgentTag},
+      ),
+    );
+    final api = MemberApi._(dio);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      api._token = prefs.getString(_kToken);
+    } catch (_) {
+      api._token = null;
+    }
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (o, h) {
+          final t = api._token;
+          if (t != null) o.headers['Authorization'] = 'Bearer $t';
+          h.next(o);
+        },
+        onError: (e, h) {
+          final r = e.response;
+          if (r?.statusCode == 401 &&
+              !e.requestOptions.path.startsWith('/m/auth/')) {
+            api.onSessionInvalid?.call();
+          }
+          h.reject(
+            DioException(
+              requestOptions: e.requestOptions,
+              response: r,
+              type: e.type,
+              error: MemberApiException.from(e),
+            ),
+          );
+        },
+      ),
+    );
+    return api;
+  }
+
+  bool get hasToken => _token != null;
+
+  Future<void> setToken(String? token) async {
+    _token = token;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (token == null) {
+        await prefs.remove(_kToken);
+      } else {
+        await prefs.setString(_kToken, token);
+      }
+    } catch (_) {
+      // Si no se puede guardar, la sesión dura mientras la app esté abierta.
+    }
+  }
+
+  Future<T> _run<T>(Future<Response<dynamic>> Function() f) async {
+    try {
+      final r = await f();
+      return r.data as T;
+    } on DioException catch (e) {
+      throw e.error is MemberApiException
+          ? e.error as MemberApiException
+          : MemberApiException.from(e);
+    }
+  }
+
+  Future<T> get<T>(String path, {Map<String, dynamic>? query}) =>
+      _run(() => _dio.get(path, queryParameters: query));
+
+  Future<T> post<T>(String path, [Object? body]) =>
+      _run(() => _dio.post(path, data: body));
+
+  Future<T> put<T>(String path, [Object? body]) =>
+      _run(() => _dio.put(path, data: body));
+
+  Future<T> patch<T>(String path, [Object? body]) =>
+      _run(() => _dio.patch(path, data: body));
+
+  Future<T> delete<T>(String path, [Object? body]) =>
+      _run(() => _dio.delete(path, data: body));
+
+  /// Subida de formulario con archivos (publicaciones con fotos, foto de perfil).
+  Future<T> upload<T>(
+    String path,
+    FormData form, {
+    void Function(int, int)? onProgress,
+  }) =>
+      _run(() => _dio.post(path, data: form, onSendProgress: onProgress));
+}
+
+class MemberApiException implements Exception {
+  MemberApiException(this.status, this.message, {this.code});
+
+  final int status;
+  final String message;
+
+  /// Código del servidor (MEMBER_PENDING, MEMBER_SUSPENDED…), si lo hay.
+  final String? code;
+
+  static final _ingles = RegExp(
+    r'\b(must|should|property|is not|invalid|cannot)\b',
+    caseSensitive: false,
+  );
+
+  factory MemberApiException.from(DioException e) {
+    final r = e.response;
+    if (r == null) {
+      return MemberApiException(
+        0,
+        'Sin conexión con el servidor. Revisa tu internet.',
+      );
+    }
+    final status = r.statusCode ?? 0;
+    String? mensaje;
+    String? code;
+    final data = r.data;
+    if (data is Map) {
+      code = data['code'] as String?;
+      final m = data['message'];
+      if (m is String) mensaje = m;
+      if (m is List && m.isNotEmpty) mensaje = m.first.toString();
+    }
+    if (mensaje == null || _ingles.hasMatch(mensaje)) {
+      mensaje = switch (status) {
+        400 => 'Revisa los datos e intenta de nuevo.',
+        401 => 'Tu sesión terminó. Vuelve a entrar.',
+        403 => 'No tienes permiso para hacer esto.',
+        404 => 'No lo encontramos.',
+        413 => 'El archivo es demasiado grande.',
+        429 => 'Demasiados intentos. Espera unos minutos.',
+        _ when status >= 500 => 'El servidor tuvo un problema. Intenta más tarde.',
+        _ => 'No se pudo completar. Intenta de nuevo.',
+      };
+    }
+    return MemberApiException(status, mensaje, code: code);
+  }
+
+  @override
+  String toString() => message;
+}
+
+/// Mensaje legible de cualquier error del modo feligrés.
+String mensajeDe(Object e) =>
+    e is MemberApiException ? e.message : 'Algo salió mal. Intenta de nuevo.';

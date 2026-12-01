@@ -69,6 +69,11 @@ dependencies:
   # Ubicación actual del dispositivo (botón "Usar mi ubicación").
   geolocator: ^13.0.2
 
+  # Recordatorios de eventos en el teléfono (modo feligrés), sin servidor.
+  # 22.x es la última compatible con Flutter 3.41.
+  flutter_local_notifications: ^22.3.3
+  timezone: ^0.11.2
+
   # Abrir URLs externas (adjuntos de anuncios, Google Maps).
   url_launcher: ^6.3.1
 

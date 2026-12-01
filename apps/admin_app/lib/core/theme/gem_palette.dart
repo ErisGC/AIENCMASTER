@@ -72,6 +72,42 @@ class GemColors {
 
   bool get isDark => brightness == Brightness.dark;
 
+  /// Copia con los colores que eligió la persona (modo feligrés): el fondo de
+  /// la app y el color principal de botones y acentos. Lo demás se deriva
+  /// para que siga habiendo contraste.
+  GemColors personalizado({Color? fondo, Color? acento}) {
+    if (fondo == null && acento == null) return this;
+    final principal = acento ?? sapphire;
+    final base = fondo ?? background;
+    return GemColors(
+      brightness: brightness,
+      sapphire: principal,
+      emerald: emerald,
+      topaz: topaz,
+      topazText: topazText,
+      amethyst: amethyst,
+      ruby: ruby,
+      background: base,
+      surface: surface,
+      surfaceElevated: surfaceElevated,
+      borderSoft: acento != null
+          ? principal.withValues(alpha: isDark ? 0.3 : 0.18)
+          : borderSoft,
+      chip: acento != null ? principal.withValues(alpha: 0.08) : chip,
+      textPrimary: textPrimary,
+      textMuted: textMuted,
+      danger: danger,
+      primaryGradientColors: acento != null
+          ? [principal, Color.lerp(principal, emerald, 0.55)!]
+          : primaryGradientColors,
+      surfaceGradientColors: surfaceGradientColors,
+      welcomeGlow: [welcomeGlow.first, welcomeGlow[1], base],
+      shadow: shadow,
+      snackBackground: snackBackground,
+      snackText: snackText,
+    );
+  }
+
   /// Modo claro: Nueva Jerusalén.
   static const light = GemColors(
     brightness: Brightness.light,

@@ -13,6 +13,7 @@ import 'core/state/locator.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/gem_palette.dart';
 import 'core/theme/theme_controller.dart';
+import 'member/member_session.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,7 +24,14 @@ Future<void> main() async {
   SystemChrome.setSystemUIOverlayStyle(
     ThemeController.overlayStyleFor(GemPalette.current),
   );
-  await Locator.authState.bootstrap();
+  switch (Locator.modo.mode) {
+    case AppMode.admin:
+      await Locator.authState.bootstrap();
+    case AppMode.member:
+      await Locator.member.bootstrap();
+    case null:
+      break;
+  }
   runApp(const AdminApp());
 }
 
@@ -82,12 +90,17 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
       // y el bloqueo por inactividad nunca llegaba a activarse.
       _pausedAt ??= DateTime.now();
     } else if (state == AppLifecycleState.resumed) {
+      if (Locator.modo.mode == AppMode.member) {
+        Locator.member.refreshUnread();
+      }
       final pausedAt = _pausedAt;
       _pausedAt = null;
       if (pausedAt != null &&
           DateTime.now().difference(pausedAt) >= _inactivityThreshold) {
         // Volvió tras >2 min fuera: exigir re-autenticación local.
-        Locator.authState.lockForInactivity();
+        if (Locator.modo.mode == AppMode.admin) {
+          Locator.authState.lockForInactivity();
+        }
       }
     }
   }
@@ -164,10 +177,24 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp.router(
-      title: 'AIENC Admin',
+      title: 'AIENC',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.build(GemColors.light),
-      darkTheme: AppTheme.build(GemColors.dark),
+      theme: AppTheme.build(Locator.theme.colorsFor(Brightness.light)),
+      darkTheme: AppTheme.build(Locator.theme.colorsFor(Brightness.dark)),
+      // Tamaño de letra elegido en Apariencia (modo feligrés).
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        final escala = Locator.theme.escalaTexto;
+        if (escala == 1.0) return child ?? const SizedBox.shrink();
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: TextScaler.linear(
+              mq.textScaler.scale(1) * escala,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       themeMode: Locator.theme.mode,
       // El cambio es inmediato: si el Theme se animara, una parte de la
       // pantalla fundiría colores y otra (GemPalette) saltaría de golpe.

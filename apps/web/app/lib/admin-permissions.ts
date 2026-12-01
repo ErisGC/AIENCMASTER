@@ -13,7 +13,8 @@ export type ChurchPermission =
   | 'SUBMIT_REPORTS'
   | 'EDIT_CHURCH_INFO'
   | 'MANAGE_DIRECTORS'
-  | 'MANAGE_EVENTS';
+  | 'MANAGE_EVENTS'
+  | 'MANAGE_MEMBERS';
 
 export type AnyPermission = GlobalPermission | ChurchPermission;
 

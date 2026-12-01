@@ -17,6 +17,7 @@ enum ChurchPermission {
   EDIT_CHURCH_INFO,
   MANAGE_DIRECTORS,
   MANAGE_EVENTS,
+  MANAGE_MEMBERS,
 }
 
 GlobalPermission? globalPermissionFromString(String value) {

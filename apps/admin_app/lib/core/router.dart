@@ -13,6 +13,9 @@ import '../features/shell/home_shell.dart';
 import 'theme/gem_palette.dart';
 import 'state/auth_state.dart';
 import 'state/locator.dart';
+import '../member/member_session.dart';
+import '../member/screens/entrada.dart';
+import '../member/screens/member_routes.dart';
 
 /// Página con transición fade + slide-up suave. Da el "flujo" cinematográfico
 /// al moverse entre pantallas sin alterar el destino ni la lógica del router.
@@ -49,10 +52,21 @@ CustomTransitionPage<void> _page(GoRouterState state, Widget child) {
 GoRouter buildRouter() {
   return GoRouter(
     initialLocation: '/',
-    refreshListenable: Locator.authState,
+    refreshListenable: Listenable.merge([
+      Locator.authState,
+      Locator.member,
+      Locator.modo,
+    ]),
     redirect: (context, state) {
-      final phase = Locator.authState.phase;
       final loc = state.matchedLocation;
+      final modo = Locator.modo.mode;
+      // Primera vez: elegir cómo se entra.
+      if (modo == null) return loc == '/modo' ? null : '/modo';
+      if (loc == '/modo') return modo == AppMode.member ? '/m' : '/';
+      if (modo == AppMode.member) return _redirectMember(loc);
+      if (loc == '/m' || loc.startsWith('/m/')) return '/';
+
+      final phase = Locator.authState.phase;
 
       // Splash mientras bootstrap corre.
       if (phase == AuthPhase.loading) return '/splash';
@@ -92,6 +106,11 @@ GoRouter buildRouter() {
       return null;
     },
     routes: [
+      GoRoute(
+        path: '/modo',
+        pageBuilder: (_, state) => _page(state, const ModeSelectScreen()),
+      ),
+      ...memberRoutes(_page),
       GoRoute(
         path: '/splash',
         pageBuilder: (_, state) => _page(state, const _Splash()),
@@ -145,6 +164,31 @@ GoRouter buildRouter() {
       ),
     ],
   );
+}
+
+/// Adónde va el modo feligrés según el estado de la cuenta.
+String? _redirectMember(String loc) {
+  final ph = Locator.member.phase;
+  const entrada = {'/m/entrar', '/m/registro'};
+  switch (ph) {
+    case MemberPhase.loading:
+      return loc == '/splash' ? null : '/splash';
+    case MemberPhase.signedOut:
+      return entrada.contains(loc) ? null : '/m/entrar';
+    case MemberPhase.pending:
+      return loc == '/m/pendiente' ? null : '/m/pendiente';
+    case MemberPhase.mustChangePassword:
+      return loc == '/m/cambiar-clave' ? null : '/m/cambiar-clave';
+    case MemberPhase.active:
+      final dentro = loc == '/m' || loc.startsWith('/m/');
+      if (!dentro ||
+          entrada.contains(loc) ||
+          loc == '/m/pendiente' ||
+          loc == '/m/cambiar-clave') {
+        return '/m';
+      }
+      return null;
+  }
 }
 
 /// Splash con marca: logo "A" sobre gradiente de gemas + loader sutil.

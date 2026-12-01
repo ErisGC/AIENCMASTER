@@ -300,6 +300,12 @@ export default function AdminLayout({
             Informes
           </Link>
           <Link
+            href="/admin/hermanos"
+            className={isActive('/admin/hermanos') ? styles.navActive : ''}
+          >
+            Hermanos
+          </Link>
+          <Link
             href="/admin/me"
             className={isActive('/admin/me') ? styles.navActive : ''}
           >
