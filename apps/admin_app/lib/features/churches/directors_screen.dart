@@ -50,6 +50,9 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
   String? _editingId; // null = modo crear
   String? _error;
 
+  /// Un doble toque en Agregar no debe validar el formulario ya vacío.
+  final _pausa = PausaTrasEnviar();
+
   late final ListaViva<ChurchDirector> _lista =
       Representantes.de(widget.churchId);
 
@@ -67,6 +70,7 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
   void dispose() {
     _lista.removeListener(_cambio);
     Representantes.soltarFormulario(widget.churchId, _recibirBorrador);
+    _pausa.soltar();
     _nameCtrl.dispose();
     _roleCtrl.dispose();
     _phoneCtrl.dispose();
@@ -135,6 +139,7 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
   }
 
   void _submit() {
+    if (_pausa.activa) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _error = 'El nombre es obligatorio.');
@@ -159,6 +164,7 @@ class _DirectorsScreenState extends State<DirectorsScreen> {
       fotoActual: _currentPhotoUrl,
     );
     // El formulario queda libre enseguida; la lista ya muestra el cambio.
+    _pausa.empezar();
     setState(() {
       _resetForm();
       _error = null;

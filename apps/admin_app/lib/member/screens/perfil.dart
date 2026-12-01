@@ -224,11 +224,14 @@ Future<bool> guardarPerfil(
   Map<String, dynamic>? borrador,
   NavigatorState? navegador,
 }) {
-  var antes = const <String, dynamic>{};
+  CambioLocal? cambio;
   return optimista<void>(
-    aplicar: () => antes = Locator.member.aplicarLocal(cambios),
+    aplicar: () => cambio = Locator.member.cambiarLocal(cambios),
     tarea: () => Locator.m.updateProfile(cambios),
-    revertir: (_) => Locator.member.deshacerLocal(cambios, antes),
+    confirmar: (_) => Locator.member.confirmarCambio(cambio),
+    // Vuelve a lo que el servidor tiene, no a otra edición que tampoco se
+    // guardó (ver MemberSession.deshacerCambio).
+    revertir: (_) => Locator.member.deshacerCambio(cambio),
     queFallo: 'No se guardó tu perfil',
     accion: 'Revisar',
     alAccion: () {
@@ -273,15 +276,15 @@ Future<bool> subirFotoPerfil(XFile f) {
 
 /// Quita la foto de perfil (al instante; vuelve si el servidor no acepta).
 Future<bool> quitarFotoPerfil() {
-  const cambios = <String, dynamic>{'photoUrl': null};
-  var antes = const <String, dynamic>{};
+  CambioLocal? cambio;
   return optimista<void>(
     aplicar: () {
       Locator.member.ponerFotoLocal(null);
-      antes = Locator.member.aplicarLocal(cambios);
+      cambio = Locator.member.cambiarLocal(const {'photoUrl': null});
     },
     tarea: () => Locator.m.removePhoto(),
-    revertir: (_) => Locator.member.deshacerLocal(cambios, antes),
+    confirmar: (_) => Locator.member.confirmarCambio(cambio),
+    revertir: (_) => Locator.member.deshacerCambio(cambio),
     queFallo: 'No se quitó la foto',
   );
 }
@@ -781,6 +784,39 @@ class AccountScreen extends StatelessWidget {
   }
 }
 
+/// Cierra el diálogo de [context] con [resultado] después de esperar al
+/// servidor.
+///
+/// `Navigator.pop` quitaría lo que esté encima, no necesariamente el
+/// diálogo: si la persona salió de la app y al volver se puso la pantalla de
+/// bloqueo, se cerraría el bloqueo (que se vuelve a poner) y el diálogo
+/// quedaría girando para siempre. Aquí se quita la ruta del propio diálogo.
+/// Si lo que hay encima es el bloqueo, se espera a que la persona
+/// desbloquee, para que vea el resultado.
+void _cerrarDialogo<T>(BuildContext context, T resultado) {
+  final ruta = ModalRoute.of(context);
+  final nav = ruta?.navigator;
+  if (ruta == null || nav == null || !ruta.isActive) return;
+  if (ruta.isCurrent) {
+    nav.pop(resultado);
+    return;
+  }
+  final bloqueo = BloqueoHermanos.I.bloqueado;
+  if (!bloqueo.value) {
+    nav.removeRoute(ruta, resultado);
+    return;
+  }
+  void alDesbloquear() {
+    if (bloqueo.value) return;
+    bloqueo.removeListener(alDesbloquear);
+    // El bloqueo se avisa suelto justo antes de quitarse: el diálogo todavía
+    // está debajo, por eso se quita la ruta y no se usa pop.
+    if (ruta.isActive) nav.removeRoute(ruta, resultado);
+  }
+
+  bloqueo.addListener(alDesbloquear);
+}
+
 /// Cambiar la contraseña: espera al servidor (verifica la actual y cierra
 /// las demás sesiones), con el progreso en el botón y el error en el diálogo.
 class _CambiarClaveDialogo extends StatefulWidget {
@@ -820,7 +856,7 @@ class _CambiarClaveDialogoState extends State<_CambiarClaveDialogo> {
     });
     try {
       await Sincronia.I.seguir(Locator.member.changePassword(_actual.text, _nueva.text), silencioso: true);
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) _cerrarDialogo(context, true);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -898,7 +934,7 @@ class _BorrarCuentaDialogoState extends State<_BorrarCuentaDialogo> {
     try {
       // Al terminar, la sesión se cierra y la app vuelve a la entrada.
       await Sincronia.I.seguir(Locator.member.deleteAccount(_clave.text), silencioso: true);
-      if (mounted) Navigator.pop(context);
+      if (mounted) _cerrarDialogo<Object?>(context, null);
     } catch (e) {
       if (mounted) {
         setState(() {

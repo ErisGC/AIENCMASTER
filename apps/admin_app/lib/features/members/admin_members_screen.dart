@@ -24,7 +24,9 @@ import '../security/servidor_admin.dart';
 /// Las decisiones se ven enseguida (la fila sale de la cola) y el servidor las
 /// confirma por detrás; si no las acepta, la fila vuelve a su lugar con un
 /// aviso. Lo que trae un secreto (código nuevo, contraseña temporal) sí espera
-/// al servidor, porque solo él lo genera y se muestra una sola vez.
+/// al servidor, porque solo él lo genera y se muestra una sola vez. Lo que
+/// corta un acceso (suspender a alguien, anular un código) también espera,
+/// diciendo qué pasa: nunca se muestra hecho sin que el servidor lo confirme.
 class AdminMembersScreen extends StatefulWidget {
   const AdminMembersScreen({super.key});
 
@@ -245,6 +247,7 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
               final t = (r['target'] as Map?)?.cast<String, dynamic>();
               final ocultable =
                   r['targetType'] == 'POST' || r['targetType'] == 'COMMENT';
+              final espera = lista.enEspera(r['id']);
               Future<void> resolver(String accion, String queFallo) =>
                   _decidir(
                     lista,
@@ -254,6 +257,25 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
                     queFallo: queFallo,
                     contador: 'reports',
                   );
+              // Suspender corta el acceso de alguien: la denuncia se queda,
+              // diciendo "Suspendiendo…", hasta que el servidor lo confirma.
+              Future<void> suspender() async {
+                final id = r['id'] as String?;
+                if (id == null) return;
+                await lista.esperar(
+                  id,
+                  'Suspendiendo…',
+                  tarea: () => ApiClient.I.postJson<dynamic>(
+                    '/admin/members/reports/$id/resolve',
+                    body: const {'action': 'SUSPEND'},
+                  ),
+                  queFallo: 'No se pudo suspender a la persona',
+                  sale: true,
+                  alSalir: () => _contar('reports', -1),
+                  listo: 'Se suspendió a la persona denunciada.',
+                  reintentable: true,
+                );
+              }
               return Card(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Padding(
@@ -277,49 +299,55 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
                         Text('Lo que mostró quien denunció: ${r['evidence']}'),
                       ],
                       const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          if (ocultable)
-                            FilledButton(
-                              onPressed: () => resolver(
-                                'HIDE',
-                                'No se pudo ocultar el contenido',
+                      if (espera != null)
+                        SizedBox(
+                          height: 40,
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: EtiquetaEnCurso(espera),
+                          ),
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            if (ocultable)
+                              FilledButton(
+                                onPressed: () => resolver(
+                                  'HIDE',
+                                  'No se pudo ocultar el contenido',
+                                ),
+                                child: const Text('Ocultar'),
                               ),
-                              child: const Text('Ocultar'),
+                            OutlinedButton(
+                              onPressed: () async {
+                                // Castiga y no se deshace desde la app: se
+                                // pregunta antes, como en el panel web.
+                                if (!await confirmarAccion(
+                                  context,
+                                  titulo: '¿Suspender a la persona denunciada?',
+                                  texto: 'No podrá entrar a la app hasta que la reactives.',
+                                  boton: 'Suspender',
+                                )) {
+                                  return;
+                                }
+                                await suspender();
+                              },
+                              child: Text(
+                                'Suspender',
+                                style: TextStyle(color: GemPalette.danger),
+                              ),
                             ),
-                          OutlinedButton(
-                            onPressed: () async {
-                              // Castiga y no se deshace desde la app: se
-                              // pregunta antes, como en el panel web.
-                              if (!await confirmarAccion(
-                                context,
-                                titulo: '¿Suspender a la persona denunciada?',
-                                texto: 'No podrá entrar a la app hasta que la reactives.',
-                                boton: 'Suspender',
-                              )) {
-                                return;
-                              }
-                              await resolver(
-                                'SUSPEND',
-                                'No se pudo suspender a la persona',
-                              );
-                            },
-                            child: Text(
-                              'Suspender',
-                              style: TextStyle(color: GemPalette.danger),
+                            TextButton(
+                              onPressed: () => resolver(
+                                'DISMISS',
+                                'No se pudo descartar la denuncia',
+                              ),
+                              child: const Text('Descartar'),
                             ),
-                          ),
-                          TextButton(
-                            onPressed: () => resolver(
-                              'DISMISS',
-                              'No se pudo descartar la denuncia',
-                            ),
-                            child: const Text('Descartar'),
-                          ),
-                        ],
-                      ),
+                          ],
+                        ),
                     ],
                   ),
                 ),
@@ -515,21 +543,86 @@ class _ListaJsonState extends State<_ListaJson>
     );
   }
 
+  /// Cambia el estado aunque la lista ya no esté a la vista (otra búsqueda,
+  /// pantalla cerrada) y solo repinta si se ve.
+  void _repintar(VoidCallback f) {
+    if (mounted) {
+      setState(f);
+    } else {
+      f();
+    }
+  }
+
   /// Acción que debe esperar al servidor: la fila dice qué pasa y no acepta
-  /// otro toque. Devuelve true si el servidor la aceptó.
+  /// otro toque. Lo que corta un acceso (suspender) va por aquí y no se
+  /// muestra hecho hasta que el servidor lo confirma: con [alConfirmar] la
+  /// fila cambia esos campos y con [sale] deja la lista, en ese momento.
+  ///
+  /// Sigue aunque la lista ya no se vea, así lo que se confirmó se hace y el
+  /// "Reintentar" del aviso ([reintentable]; nunca se repite sola) sirve
+  /// también después de salir. Devuelve true si el servidor la aceptó.
   Future<bool> esperar(
     String id,
     String etiqueta, {
     required Future<void> Function() tarea,
     required String queFallo,
+    Map<String, dynamic>? alConfirmar,
+    bool sale = false,
+    VoidCallback? alSalir,
+    String? listo,
+    bool reintentable = false,
   }) async {
-    // La lista pudo cambiar (otra búsqueda) mientras se confirmaba.
-    if (!mounted || ocupado(id)) return false;
-    setState(() => _esperando[id] = etiqueta);
-    final ok = await esperarServidor(tarea: tarea, queFallo: queFallo);
-    _esperando.remove(id);
-    if (mounted) setState(() {});
-    return ok;
+    if (ocupado(id)) return false;
+    _repintar(() => _esperando[id] = etiqueta);
+    final ok = await esperarServidor(
+      tarea: tarea,
+      queFallo: queFallo,
+      reintentar: reintentable
+          ? () => esperar(
+              id,
+              etiqueta,
+              tarea: tarea,
+              queFallo: queFallo,
+              alConfirmar: alConfirmar,
+              sale: sale,
+              alSalir: alSalir,
+              listo: listo,
+              reintentable: true,
+            )
+          : null,
+    );
+    if (!ok) {
+      _repintar(() => _esperando.remove(id));
+      return false;
+    }
+    if (sale) {
+      alSalir?.call();
+      // Se pliega con calma si se ve; si no, sale sin más.
+      if (mounted) {
+        setState(() {
+          _esperando.remove(id);
+          _saliendo.add(id);
+        });
+        await Future<void>.delayed(duracionSuave(context));
+      }
+    }
+    _repintar(() {
+      _esperando.remove(id);
+      _saliendo.remove(id);
+      final l = _l;
+      if (l == null) return;
+      if (sale) {
+        _l = l.where((e) => e['id'] != id).toList();
+      } else if (alConfirmar != null) {
+        _l = [for (final e in l) e['id'] == id ? {...e, ...alConfirmar} : e];
+      }
+    });
+    if (sale || alConfirmar != null) {
+      _guardarMemoria();
+      widget.alCambiar?.call();
+    }
+    if (listo != null) avisarListo(listo);
+    return true;
   }
 
   @override
@@ -621,14 +714,22 @@ class _DirectorioState extends State<_Directorio>
     )) {
       return;
     }
-    await lista.cambiar(
-      m,
-      const {'status': 'SUSPENDED'},
+    final id = m['id'] as String?;
+    if (id == null) return;
+    // Suspender corta su acceso: la fila dice "Suspendiendo…" y sigue
+    // activa hasta que el servidor lo confirma (mostrarla suspendida antes
+    // hacía creer que ya no podía entrar aunque el servidor fallara).
+    await lista.esperar(
+      id,
+      'Suspendiendo…',
       tarea: () => ApiClient.I.postJson<dynamic>(
-        '/admin/members/${m['id']}/decision',
+        '/admin/members/$id/decision',
         body: const {'action': 'suspend'},
       ),
       queFallo: 'No se pudo suspender a $nombre',
+      alConfirmar: const {'status': 'SUSPENDED'},
+      listo: 'Se suspendió a $nombre.',
+      reintentable: true,
     );
   }
 
@@ -1035,22 +1136,51 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     }
   }
 
-  /// El código lo genera el servidor y se muestra completo una sola vez: se
-  /// espera su respuesta con una tarjeta "Generando código…" en su lugar.
-  /// Nunca se repite solo (podría crear dos).
+  /// Cambia el estado aunque la pestaña ya no exista (se cerró la pantalla) y
+  /// solo repinta si se ve, para que el "Reintentar" del aviso sirva también
+  /// después de salir.
+  void _cambiar(VoidCallback f) {
+    if (mounted) {
+      setState(f);
+    } else {
+      f();
+    }
+  }
+
+  /// Toma lo elegido en el formulario y pide el código.
   Future<void> _crear() async {
     final iglesia = _iglesia;
     if (iglesia == null || _creando) return;
-    final etiqueta = _etiqueta.text.trim();
-    final nombre = _iglesias
-        ?.where((c) => c.id == iglesia)
-        .map((c) => c.name)
-        .firstOrNull;
-    setState(() {
+    _guardarPreferencias();
+    await _generar(
+      iglesia: iglesia,
+      nombre: _iglesias
+          ?.where((c) => c.id == iglesia)
+          .map((c) => c.name)
+          .firstOrNull,
+      etiqueta: _etiqueta.text.trim(),
+      usos: _usos,
+      dias: _dias,
+    );
+  }
+
+  /// El código lo genera el servidor y se muestra completo una sola vez: se
+  /// espera su respuesta con una tarjeta "Generando código…" en su lugar.
+  /// Nunca se repite solo (podría crear dos). El "Reintentar" del aviso pide
+  /// exactamente lo mismo y sirve aunque ya se haya salido de la pantalla: en
+  /// ese caso el código se muestra en un diálogo para que no se pierda.
+  Future<void> _generar({
+    required String iglesia,
+    required String? nombre,
+    required String etiqueta,
+    required int usos,
+    required int dias,
+  }) async {
+    if (_creando) return;
+    _cambiar(() {
       _creando = true;
       _nuevo = null;
     });
-    _guardarPreferencias();
     Map<String, dynamic>? r;
     final ok = await esperarServidor(
       tarea: () async {
@@ -1059,24 +1189,27 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
           body: {
             'churchId': iglesia,
             if (etiqueta.isNotEmpty) 'label': etiqueta,
-            'maxUses': _usos,
-            'expiresInDays': _dias,
+            'maxUses': usos,
+            'expiresInDays': dias,
           },
         );
       },
       queFallo: 'No se pudo crear el código',
-      reintentar: () {
-        if (mounted) _crear();
-      },
+      reintentar: () => _generar(
+        iglesia: iglesia,
+        nombre: nombre,
+        etiqueta: etiqueta,
+        usos: usos,
+        dias: dias,
+      ),
     );
-    if (!mounted) return;
     final nuevo = r;
-    final codigo = nuevo?['code'];
-    setState(() {
+    final valor = nuevo?['code'];
+    final String? codigo = ok && valor is String ? valor : null;
+    _cambiar(() {
       _creando = false;
-      if (ok && nuevo != null && codigo is String) {
+      if (nuevo != null && codigo != null) {
         _nuevo = nuevo;
-        _etiqueta.clear();
         _codigos = [
           {
             'id': nuevo['id'],
@@ -1086,7 +1219,7 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                 ? codigo.substring(codigo.length - 4)
                 : codigo,
             'label': etiqueta,
-            'maxUses': nuevo['maxUses'] ?? _usos,
+            'maxUses': nuevo['maxUses'] ?? usos,
             'uses': 0,
             'expiresAt': nuevo['expiresAt'],
             'revokedAt': null,
@@ -1096,9 +1229,26 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
         ];
       }
     });
+    // Solo se borra lo escrito si sigue siendo lo que se pidió.
+    if (codigo != null && mounted && _etiqueta.text.trim() == etiqueta) {
+      _etiqueta.clear();
+    }
     // Queda en la memoria del teléfono y, si la respuesta se perdió pero sí
     // se creó, aparece en la lista en vez de perderse.
     _cargar();
+    if (codigo != null && !mounted) {
+      final ctx = contextoRaiz();
+      if (ctx == null || !ctx.mounted) return;
+      await showDialog<void>(
+        context: ctx,
+        barrierDismissible: false,
+        builder: (_) => _DialogoSecreto(
+          titulo: nombre == null ? 'Código nuevo' : 'Código para $nombre',
+          secreto: codigo,
+          nota: 'Cópialo ahora: después solo se verán sus últimos caracteres.',
+        ),
+      );
+    }
   }
 
   Future<void> _anular(Map<String, dynamic> k) async {
@@ -1112,16 +1262,25 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     )) {
       return;
     }
-    await optimista<void>(
-      aplicar: () {
-        _anulando.add(id);
-        if (mounted) setState(() {});
-      },
-      tarea: () => conMotivo(
-        () => ApiClient.I.deleteVoid('/admin/members/codes/$id'),
-      ),
-      confirmar: (_) {
-        _anulando.remove(id);
+    await _anularYa(id);
+  }
+
+  /// Anular corta un acceso: la fila dice "Anulando…" y el código cuenta
+  /// como vigente hasta que el servidor lo confirma. Antes se veía "ya no
+  /// sirve" de una vez y, si el servidor fallaba con la persona ya en otra
+  /// pantalla, el código seguía sirviendo sin que lo supiera. Nunca se
+  /// repite solo; el "Reintentar" del aviso no vuelve a preguntar.
+  Future<void> _anularYa(String id) async {
+    if (_anulando.contains(id)) return;
+    _cambiar(() => _anulando.add(id));
+    final ok = await esperarServidor(
+      tarea: () => ApiClient.I.deleteVoid('/admin/members/codes/$id'),
+      queFallo: 'No se pudo anular el código',
+      reintentar: () => _anularYa(id),
+    );
+    _cambiar(() {
+      _anulando.remove(id);
+      if (ok) {
         _codigos = [
           for (final x in _codigos ?? const <Map<String, dynamic>>[])
             x['id'] == id
@@ -1132,16 +1291,12 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                   }
                 : x,
         ];
-        final l = _codigos;
-        if (l != null) CacheLocal.admin.guardar(_claveCodigos, l);
-        if (mounted) setState(() {});
-      },
-      revertir: (_) {
-        _anulando.remove(id);
-        if (mounted) setState(() {});
-      },
-      queFallo: 'No se pudo anular el código',
-    );
+      }
+    });
+    if (!ok) return;
+    final l = _codigos;
+    if (l != null) CacheLocal.admin.guardar(_claveCodigos, l);
+    avisarListo('Código anulado. Ya no sirve para registrarse.');
   }
 
   String _pista(Map<String, dynamic> k) {
@@ -1277,18 +1432,30 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                 pendiente: _anulando.contains(k['id']),
                 child: Builder(
                   builder: (context) {
-                    final activo =
-                        k['active'] == true && !_anulando.contains(k['id']);
+                    // Mientras se anula sigue contando como vigente: solo
+                    // el servidor dice cuándo deja de servir.
+                    final activo = k['active'] == true;
+                    final anulando = _anulando.contains(k['id']);
                     final etiqueta = k['label'] as String? ?? '';
+                    final detalle = Text(
+                      '${k['churchName'] ?? ''} · ${k['uses']} de ${k['maxUses']} · vence ${_fecha(k['expiresAt'], "d MMM")}'
+                      '${activo ? '' : ' · ya no sirve'}',
+                    );
                     return ListTile(
                       title: Text(
                         etiqueta.isEmpty ? _pista(k) : '${_pista(k)} · $etiqueta',
                       ),
-                      subtitle: Text(
-                        '${k['churchName'] ?? ''} · ${k['uses']} de ${k['maxUses']} · vence ${_fecha(k['expiresAt'], "d MMM")}'
-                        '${activo ? '' : ' · ya no sirve'}',
-                      ),
-                      trailing: activo
+                      subtitle: anulando
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                detalle,
+                                const SizedBox(height: 4),
+                                const EtiquetaEnCurso('Anulando…'),
+                              ],
+                            )
+                          : detalle,
+                      trailing: activo && !anulando
                           ? IconButton(
                               tooltip: 'Anular',
                               icon: Icon(

@@ -46,7 +46,21 @@ class _EventsScreenState extends State<EventsScreen> {
 
   /// De qué mes son [_events] ("2026-12"); null mientras no hay nada.
   String? _ventanaDe;
+
+  /// [_events] llegó del servidor en esta sesión (y no de la memoria del
+  /// teléfono, que puede tener días). Editar parte de datos frescos: el
+  /// formulario se llena con lo que se ve.
+  bool _fresco = false;
+
+  /// La carga del mes que todavía no termina, para esperarla en vez de
+  /// pedir otra.
+  Future<void>? _enCamino;
+
+  /// Evento que espera la versión del servidor para abrir su formulario.
+  String? _trayendo;
+
   EventAlerts? _alerts;
+  int _alertasVigente = 0;
   List<Church> _churches = [];
   bool _alertasAbiertas = false;
 
@@ -121,7 +135,16 @@ class _EventsScreenState extends State<EventsScreen> {
   ///
   /// Con [avisar] en falso (el refresco que sigue a un cambio ya confirmado)
   /// un fallo no molesta: lo que se ve ya está bien.
-  Future<void> _load({bool avisar = true}) async {
+  Future<void> _load({bool avisar = true}) {
+    final f = _cargar(avisar: avisar);
+    _enCamino = f;
+    f.whenComplete(() {
+      if (identical(_enCamino, f)) _enCamino = null;
+    }).ignore();
+    return f;
+  }
+
+  Future<void> _cargar({required bool avisar}) async {
     final mia = ++_cargaVigente;
     final ventana = _ventana;
     if (_error != null && _ventanaDe != ventana) setState(() => _error = null);
@@ -137,13 +160,18 @@ class _EventsScreenState extends State<EventsScreen> {
           setState(() {
             _events = _corregirMemoria(guardada);
             _ventanaDe = ventana;
+            _fresco = false;
           });
         },
       );
       if (!mounted || mia != _cargaVigente) return;
+      // Lo del servidor se muestra tal cual: lo que se sabe de esta sesión
+      // solo corrige lo guardado en el teléfono, nunca esconde lo que el
+      // servidor dice que existe.
       setState(() {
         _events = lista;
         _ventanaDe = ventana;
+        _fresco = true;
         _sinConexion = false;
         _error = null;
       });
@@ -174,23 +202,51 @@ class _EventsScreenState extends State<EventsScreen> {
   /// Lo guardado en el teléfono puede ser de antes de un cambio confirmado
   /// en esta sesión: se le aplica lo que ya se sabe.
   List<ChurchEvent> _corregirMemoria(List<ChurchEvent> guardada) {
-    final out = [for (final e in guardada) _confirmados[e.id] ?? e];
+    final out = [
+      for (final e in guardada)
+        if (!_yaEliminado(e)) _confirmados[e.id] ?? e,
+    ];
     for (final c in _confirmados.values) {
       if (_enVentana(c) && !out.any((e) => e.id == c.id)) out.add(c);
     }
     return out;
   }
 
+  /// Se eliminó en esta sesión y el servidor lo confirmó.
+  bool _yaEliminado(ChurchEvent e) =>
+      _eliminados.contains(e.id) ||
+      (e.seriesId != null && _seriesEliminadas.contains(e.seriesId));
+
+  /// [a] sin los avisos de los eventos que cumplen [fuera].
+  static EventAlerts _alertasSin(
+    EventAlerts a,
+    bool Function(ChurchEvent) fuera,
+  ) {
+    final items = [
+      for (final it in a.items)
+        if (!fuera(it.event)) it,
+    ];
+    if (items.length == a.items.length) return a;
+    final quitados = a.items.length - items.length;
+    return EventAlerts(
+      count: a.count - quitados < 0 ? 0 : a.count - quitados,
+      items: items,
+    );
+  }
+
   Future<void> _loadAlerts() async {
+    // Solo vale la última: una respuesta vieja que llegue tarde no devuelve
+    // el aviso de un evento que ya se eliminó.
+    final mia = ++_alertasVigente;
     try {
       final a = await Locator.events.alerts(
         enCache: (guardada) {
-          if (!mounted || _alerts != null) return;
-          setState(() => _alerts = guardada);
+          if (!mounted || mia != _alertasVigente || _alerts != null) return;
+          setState(() => _alerts = _alertasSin(guardada, _yaEliminado));
           _avisarCuenta();
         },
       );
-      if (!mounted) return;
+      if (!mounted || mia != _alertasVigente) return;
       setState(() => _alerts = a);
       _avisarCuenta();
     } catch (_) {
@@ -480,34 +536,64 @@ class _EventsScreenState extends State<EventsScreen> {
         _avisarCuenta();
       },
       tarea: () async {
-        try {
-          return await Locator.events.delete(e.id, wholeSeries: todaLaSerie);
-        } on ApiException catch (err) {
-          // Ya no estaba (404): es lo que se quería.
-          if (err.statusCode == 404) return 0;
-          rethrow;
+        if (serie == null) {
+          try {
+            return await Locator.events.delete(e.id);
+          } on ApiException catch (err) {
+            // Ya no estaba (404): es lo que se quería.
+            if (err.statusCode == 404) return 0;
+            rethrow;
+          }
         }
+        // El servidor encuentra la serie a partir de la fecha que se le
+        // indica. Si esa fecha ya no existe (otro administrador la quitó, o
+        // lo que se ve venía de la memoria del teléfono), el 404 no dice
+        // nada del resto: se intenta desde las otras fechas que se ven.
+        final fechas = [e.id, ...marcados.where((id) => id != e.id)];
+        for (final id in fechas) {
+          try {
+            return await Locator.events.delete(id, wholeSeries: true);
+          } on ApiException catch (err) {
+            if (err.statusCode != 404) rethrow;
+          }
+        }
+        // Ninguna de las fechas que se veían seguía en el servidor.
+        return _ningunaFecha;
       },
       confirmar: (n) {
+        // Todo lo marcado ya no existe: o lo acaba de eliminar el servidor
+        // o respondió que no lo encontró. La serie solo se da por eliminada
+        // si el servidor de verdad la eliminó; si no, sus otras fechas (de
+        // otros meses, por ejemplo) se siguen mostrando.
+        final serieEliminada = n == _ningunaFecha ? null : serie;
         _eliminados.addAll(marcados);
-        if (serie != null) _seriesEliminadas.add(serie);
+        if (serieEliminada != null) _seriesEliminadas.add(serieEliminada);
         for (final id in marcados) {
           _confirmados.remove(id);
         }
+        bool quitado(ChurchEvent x) =>
+            marcados.contains(x.id) ||
+            (serieEliminada != null && x.seriesId == serieEliminada);
         if (!mounted) return;
         setState(() {
           _borrando.removeAll(marcados);
           _events = [
             for (final x in _events)
-              if (!marcados.contains(x.id) &&
-                  (serie == null || x.seriesId != serie))
-                x,
+              if (!quitado(x)) x,
           ];
+          final a = _alerts;
+          if (a != null) _alerts = _alertasSin(a, quitado);
         });
         _avisarCuenta();
         if (n > 1) {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             SnackBar(content: Text('Se eliminaron $n fechas de "${e.title}".')),
+          );
+        } else if (n == _ningunaFecha) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text('Esas fechas de "${e.title}" ya se habían eliminado.'),
+            ),
           );
         }
         _refrescarTrasCambio();
@@ -524,12 +610,69 @@ class _EventsScreenState extends State<EventsScreen> {
     );
   }
 
+  /// Resultado de eliminar toda una serie cuando ninguna de las fechas que
+  /// se veían seguía en el servidor.
+  static const _ningunaFecha = -1;
+
   /// ¿Hay algo en camino para este evento? Entonces no se puede editar ni
   /// eliminar todavía (se evitan dos pedidos encontrados).
   bool _ocupado(String id) =>
+      _trayendo == id ||
       _editando.containsKey(id) ||
       _borrando.contains(id) ||
       _creando.any((p) => p.id == id);
+
+  /// Editar un evento de la lista. Si lo que se ve salió de la memoria del
+  /// teléfono y el servidor todavía no ha respondido, primero se espera la
+  /// versión del servidor (con la tarjeta avisándolo): el formulario se
+  /// llena con lo que se ve, y partir de un dato viejo podría deshacer lo
+  /// que otro administrador cambió después.
+  Future<void> _editarEvento(ChurchEvent e) async {
+    if (_fresco) {
+      await _openEditor(existing: e);
+      return;
+    }
+    final ventana = _ventana;
+    setState(() => _trayendo = e.id);
+    try {
+      await (_enCamino ?? _load(avisar: false));
+      // Si mientras tanto empezó otra carga de este mes, la que vale es esa.
+      while (mounted && !_fresco && _ventana == ventana) {
+        final otra = _enCamino;
+        if (otra == null) break;
+        await otra;
+      }
+    } finally {
+      if (mounted && _trayendo == e.id) setState(() => _trayendo = null);
+    }
+    // Si se fue a otro mes, ya no quiere editar esto.
+    if (!mounted || _ventana != ventana) return;
+    final avisos = ScaffoldMessenger.maybeOf(context);
+    void avisar(String texto) =>
+        avisos?.showSnackBar(SnackBar(content: Text(texto)));
+    if (!_fresco) {
+      avisar(
+        'No se pudo traer la versión más reciente de "${e.title}". '
+        'Revisa la conexión e intenta de nuevo.',
+      );
+      return;
+    }
+    ChurchEvent? actual;
+    for (final x in _events) {
+      if (x.id == e.id) actual = x;
+    }
+    if (actual == null) {
+      avisar('"${e.title}" ya no está en este mes: alguien lo movió o lo eliminó.');
+      return;
+    }
+    if (!actual.editable) {
+      avisar('Ya no tienes permiso para editar "${actual.title}".');
+      return;
+    }
+    // Mientras se esperaba pudo empezar otra acción sobre el mismo evento.
+    if (_ocupado(actual.id)) return;
+    await _openEditor(existing: actual);
+  }
 
   void _irA(int delta) {
     final d = DateTime(_year, _month + delta, 1);
@@ -572,13 +715,13 @@ class _EventsScreenState extends State<EventsScreen> {
   // ── Derivados ────────────────────────────────────────────────────────────
 
   /// Lo que se ve del mes: lo del servidor con lo que está en camino encima.
+  /// Lo eliminado ya salió de [_events] al confirmarse (y de lo guardado en
+  /// el teléfono, en [_corregirMemoria]); aquí no se filtra para que una
+  /// lista nueva del servidor siempre se vea completa.
   List<ChurchEvent> get _visibles {
     final base = _ventanaDe == _ventana ? _events : const <ChurchEvent>[];
     final out = <ChurchEvent>[
-      for (final e in base)
-        if (!_eliminados.contains(e.id) &&
-            !(e.seriesId != null && _seriesEliminadas.contains(e.seriesId)))
-          _editando[e.id] ?? e,
+      for (final e in base) _editando[e.id] ?? e,
     ];
     // Un evento editado que se movió a este mes, y los nuevos.
     for (final p in [..._editando.values, ..._creando]) {
@@ -587,23 +730,12 @@ class _EventsScreenState extends State<EventsScreen> {
     return out;
   }
 
+  /// Los avisos sin los de eventos que se están eliminando. Los ya
+  /// eliminados salen de [_alerts] al confirmarse.
   EventAlerts? get _alertasVisibles {
     final a = _alerts;
-    if (a == null) return null;
-    bool fuera(ChurchEvent e) =>
-        _borrando.contains(e.id) ||
-        _eliminados.contains(e.id) ||
-        (e.seriesId != null && _seriesEliminadas.contains(e.seriesId));
-    final items = [
-      for (final it in a.items)
-        if (!fuera(it.event)) it,
-    ];
-    if (items.length == a.items.length) return a;
-    final quitados = a.items.length - items.length;
-    return EventAlerts(
-      count: a.count - quitados < 0 ? 0 : a.count - quitados,
-      items: items,
-    );
+    if (a == null || _borrando.isEmpty) return a;
+    return _alertasSin(a, (e) => _borrando.contains(e.id));
   }
 
   Set<String> _conCruce(EventAlerts? alerts) => {
@@ -848,7 +980,8 @@ class _EventsScreenState extends State<EventsScreen> {
             conCruce: conCruce.contains(e.id),
             rango: _rango(e),
             pendiente: pendiente,
-            onEdit: libre ? () => _openEditor(existing: e) : null,
+            trayendo: _trayendo == e.id,
+            onEdit: libre ? () => _editarEvento(e) : null,
             onDelete: libre ? () => _delete(e) : null,
           ),
         ),
@@ -1273,6 +1406,9 @@ class _EventCard extends StatelessWidget {
 
   /// Todavía no lo confirma el servidor.
   final bool pendiente;
+
+  /// Se espera la versión del servidor para abrir el formulario.
+  final bool trayendo;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
@@ -1281,6 +1417,7 @@ class _EventCard extends StatelessWidget {
     required this.conCruce,
     required this.rango,
     required this.pendiente,
+    required this.trayendo,
     required this.onEdit,
     required this.onDelete,
   });
@@ -1387,15 +1524,23 @@ class _EventCard extends StatelessWidget {
                   ],
                 ),
               )
-            else if (onEdit != null || onDelete != null)
+            else if (onEdit != null || onDelete != null || trayendo)
               // Wrap y no Row: con la letra grande (Ajustes) en un teléfono
               // angosto los dos botones no caben en una línea.
               Wrap(
                 alignment: WrapAlignment.end,
                 children: [
                   TextButton.icon(
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    label: const Text('Editar'),
+                    // Mientras llega la versión del servidor, el botón lo
+                    // dice en su lugar (sin abrir un formulario viejo).
+                    icon: trayendo
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.edit_outlined, size: 16),
+                    label: Text(trayendo ? 'Abriendo…' : 'Editar'),
                     onPressed: onEdit,
                   ),
                   TextButton.icon(

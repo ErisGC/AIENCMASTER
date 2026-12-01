@@ -125,6 +125,31 @@ void main() {
     await dejarTerminar(t);
   });
 
+  testWidgets('"Reintentar" del aviso no falla si ya se salió de la pantalla', (
+    t,
+  ) async {
+    await entrarComoAdmin();
+    admin.al('GET', '/admin/stats', (_) => stats(30));
+    await abrir(t);
+    await avanzar(t, const Duration(milliseconds: 300));
+    await dejarTerminar(t);
+
+    admin.falla('GET', '/admin/stats', status: 500);
+    await t.tap(find.text('12 meses'));
+    await avanzar(t, const Duration(milliseconds: 300));
+    expect(find.textContaining('No se pudo cargar ese rango'), findsOneWidget);
+
+    // Se vuelve atrás con el aviso todavía abajo y se toca.
+    await t.pumpWidget(envolver(const Scaffold(body: SizedBox())));
+    await t.pump(const Duration(milliseconds: 300));
+    final pedidos = admin.de('GET', '/admin/stats').length;
+    await t.tap(find.text('Reintentar'));
+    await t.pump();
+    expect(t.takeException(), isNull);
+    expect(admin.de('GET', '/admin/stats').length, pedidos);
+    await dejarTerminar(t);
+  });
+
   testWidgets('recuerda el rango y, con ahorro de datos, el mapa espera', (
     t,
   ) async {

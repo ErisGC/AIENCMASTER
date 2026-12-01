@@ -171,14 +171,21 @@ class AuthState extends ChangeNotifier {
 
   /// No hay sesión utilizable. Si el usuario tiene bloqueo local configurado y
   /// lo recordamos, sólo pedimos la contraseña; si no, sesión cerrada.
+  ///
+  /// Con la sesión cerrada se borra lo que el teléfono recordaba del panel,
+  /// igual que en [signOut]: una sesión revocada desde otro dispositivo (un
+  /// teléfono perdido) no debe dejar informes, finanzas o auditoría en el
+  /// disco. Si solo falta la contraseña se conserva: vuelve la misma persona.
   Future<void> _askPasswordOrSignOut(LockMode mode) async {
     _account = null;
     _isRootDevice = false;
     _activeChurchId = null;
     final user = await _localAuth.lastUser();
-    _phase = (mode != LockMode.none && user != null)
+    final phase = (mode != LockMode.none && user != null)
         ? AuthPhase.needsPassword
         : AuthPhase.signedOut;
+    if (phase == AuthPhase.signedOut) await CacheLocal.admin.olvidar();
+    _phase = phase;
   }
 
   /// Tras login exitoso. Si el dispositivo tiene biometría disponible o el
@@ -344,10 +351,14 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    await _auth.logout();
-    await _localAuth.clearAll();
-    // Lo que el teléfono recordaba de las listas del panel se borra.
-    await CacheLocal.admin.olvidar();
+    try {
+      await _auth.logout();
+      await _localAuth.clearAll();
+    } finally {
+      // Lo que el teléfono recordaba de las listas del panel se borra aunque
+      // limpiar las cookies o la configuración haya fallado.
+      await CacheLocal.admin.olvidar();
+    }
     _lockedInPlace = false;
     _account = null;
     _isRootDevice = false;

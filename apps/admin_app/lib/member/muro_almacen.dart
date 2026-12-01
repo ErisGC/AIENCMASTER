@@ -9,6 +9,7 @@ import '../core/ajustes/ajustes_app.dart';
 import '../core/state/locator.dart';
 import '../core/sync/cache_local.dart';
 import '../core/sync/sincronia.dart';
+import 'member_api.dart';
 import 'member_models.dart';
 
 /// Lo que la persona escribió para publicar. Sobrevive al cierre de la
@@ -147,6 +148,12 @@ class MuroAlmacen extends ChangeNotifier {
 
   String? _cuenta;
 
+  /// Sube cada vez que se olvida todo (cierre de sesión o cambio de cuenta).
+  /// Lo que estaba en camino lo compara al volver del servidor: si cambió, no
+  /// toca nada ni avisa, para que a quien entre después en el mismo teléfono
+  /// no le aparezca lo de la cuenta anterior.
+  int _generacion = 0;
+
   final Map<String, Publicacion> _porId = {};
   final Map<String, DateTime> _tocadaEn = {};
   final Map<String, int> _ocupadas = {};
@@ -189,13 +196,18 @@ class MuroAlmacen extends ChangeNotifier {
     } catch (_) {
       id = null;
     }
+    // Sin cuenta (mientras se cierra la sesión) no se decide nada: limpiar()
+    // ya olvidó lo de la anterior.
     if (id == null || id == _cuenta) return;
-    final habia = _cuenta != null;
+    // Otra cuenta, o la primera después de cerrar sesión (_cuenta en null):
+    // lo que haya quedado en memoria no es de quien acaba de entrar.
+    _olvidarTodo();
     _cuenta = id;
-    if (habia) _olvidarTodo();
   }
 
   void _olvidarTodo() {
+    _generacion++;
+    _refresco?.cancel();
     _porId.clear();
     _tocadaEn.clear();
     _ocupadas.clear();
@@ -222,6 +234,22 @@ class MuroAlmacen extends ChangeNotifier {
     _cuenta = null;
     notifyListeners();
   }
+
+  /// La sesión en que se hace una acción. Las pantallas lo guardan al
+  /// empezarla y lo comparan con [sigue] al volver del servidor.
+  int get generacion {
+    _verificarCuenta();
+    return _generacion;
+  }
+
+  /// ¿Sigue abierta la sesión de la generación [g]?
+  bool sigue(int g) => g == _generacion;
+
+  /// Hace la [tarea] solo si la sesión de [g] sigue abierta: un reintento
+  /// (automático o desde el aviso) después de cerrar la sesión no sale, y
+  /// menos con la cuenta de otra persona.
+  Future<T> soloSiSigue<T>(int g, Future<T> Function() tarea) =>
+      sigue(g) ? tarea() : Future<T>.error(MemberApiException(401, 'Se cerró la sesión antes de terminar.'));
 
   /* ───────────── Lecturas ───────────── */
 
@@ -264,7 +292,10 @@ class MuroAlmacen extends ChangeNotifier {
   }
 
   /// La copia vigente de una publicación.
-  Publicacion vigente(Publicacion p) => _porId[p.id] ?? p;
+  Publicacion vigente(Publicacion p) {
+    _verificarCuenta();
+    return _porId[p.id] ?? p;
+  }
 
   Publicacion? buscar(String id) {
     _verificarCuenta();
@@ -274,6 +305,7 @@ class MuroAlmacen extends ChangeNotifier {
   /// ¿Se debe ver? (no borrada, autor no bloqueado y, en el muro, no
   /// silenciado). Las actualizaciones de una petición borrada tampoco.
   bool visible(Publicacion p, {bool enMuro = true}) {
+    _verificarCuenta();
     if (_borradas.contains(p.id)) return false;
     if (p.parentId != null && _borradas.contains(p.parentId)) return false;
     if (bloqueado(p.author.id)) return false;
@@ -289,48 +321,76 @@ class MuroAlmacen extends ChangeNotifier {
   List<String> fotosLocales(String id) => _fotosLocales[id] ?? const [];
   bool comentarioBorrado(String id) => _comentariosBorrados.contains(id);
 
-  bool bloqueado(String autorId) => _bloqueos[autorId]?.on ?? false;
-  bool silenciado(String autorId) => _silencios[autorId]?.on ?? false;
+  bool bloqueado(String autorId) {
+    _verificarCuenta();
+    return _bloqueos[autorId]?.on ?? false;
+  }
+
+  bool silenciado(String autorId) {
+    _verificarCuenta();
+    return _silencios[autorId]?.on ?? false;
+  }
 
   /// Lo decidido en el teléfono en esta sesión (null si nada).
-  bool? bloqueadoLocal(String autorId) => _bloqueos[autorId]?.on;
-  bool? silenciadoLocal(String autorId) => _silencios[autorId]?.on;
+  bool? bloqueadoLocal(String autorId) {
+    _verificarCuenta();
+    return _bloqueos[autorId]?.on;
+  }
+
+  bool? silenciadoLocal(String autorId) {
+    _verificarCuenta();
+    return _silencios[autorId]?.on;
+  }
 
   /// Cuántas publicaciones nuevas se han empezado (el muro sube al inicio).
   int get nuevas => _nuevas;
 
   /// Publicaciones y actualizaciones propias que se están creando y las que
   /// ya se confirmaron en esta sesión, de la más nueva a la más vieja.
-  List<Publicacion> provisionales(bool Function(Publicacion) encaja) => [
-        for (final c in _creando)
-          if (encaja(c.provisional)) c.provisional,
-      ];
+  List<Publicacion> provisionales(bool Function(Publicacion) encaja) {
+    _verificarCuenta();
+    return [
+      for (final c in _creando)
+        if (encaja(c.provisional)) c.provisional,
+    ];
+  }
 
-  List<Publicacion> recientes(bool Function(Publicacion) encaja) => [
-        for (final p in _recientes)
-          if (encaja(p) && visible(p)) vigente(p),
-      ];
+  List<Publicacion> recientes(bool Function(Publicacion) encaja) {
+    _verificarCuenta();
+    return [
+      for (final p in _recientes)
+        if (encaja(p) && visible(p)) vigente(p),
+    ];
+  }
 
   /// Actualizaciones nuevas de una petición (en camino o confirmadas).
-  List<Publicacion> actualizacionesNuevas(String padreId) => [
-        for (final c in _creando)
-          if (c.padreId == padreId) c.provisional,
-        for (final p in _recientes)
-          if (p.parentId == padreId) vigente(p),
-      ];
+  List<Publicacion> actualizacionesNuevas(String padreId) {
+    _verificarCuenta();
+    return [
+      for (final c in _creando)
+        if (c.padreId == padreId) c.provisional,
+      for (final p in _recientes)
+        if (p.parentId == padreId) vigente(p),
+    ];
+  }
 
   /// Datos de un hermano ya vistos (directorio, cumpleaños), para pintar su
   /// perfil sin esperar.
   void recordarHermanos(Iterable<Hermano> l) {
+    _verificarCuenta();
     for (final h in l) {
       _hermanos[h.id] = h;
     }
   }
 
-  Hermano? hermano(String id) => _hermanos[id];
+  Hermano? hermano(String id) {
+    _verificarCuenta();
+    return _hermanos[id];
+  }
 
   /// Nombre y foto de alguien a partir de lo que ya se vio de él en el muro.
   Autor? autor(String id) {
+    _verificarCuenta();
     for (final p in _porId.values) {
       if (p.author.id == id) return p.author;
     }
@@ -340,12 +400,16 @@ class MuroAlmacen extends ChangeNotifier {
   /// Lo que no se pudo publicar, para "Revisar" o para la próxima vez que se
   /// abra la pantalla de publicar. Se entrega una sola vez.
   BorradorPublicacion? tomarBorrador() {
+    _verificarCuenta();
     final b = _borradorFallido;
     _borradorFallido = null;
     return b;
   }
 
-  void guardarBorrador(BorradorPublicacion b) => _borradorFallido = b;
+  void guardarBorrador(BorradorPublicacion b) {
+    _verificarCuenta();
+    _borradorFallido = b;
+  }
 
   /* ───────────── Ayudas internas ───────────── */
 
@@ -399,11 +463,15 @@ class MuroAlmacen extends ChangeNotifier {
       }
       return r;
     }
+    // Si la sesión se cierra a mitad de camino, la memoria ya es de otra
+    // cuenta: no se escribe en ella.
+    final gen = _generacion;
     final c = CacheLocal.hermano;
     for (final f in _filtrosMuro) {
       final k = CacheLocal.claveDe('/m/feed', {'filter': f});
       try {
         final g = await c.leer(k);
+        if (!sigue(gen)) return;
         if (g is Map && g['items'] is List) {
           c.guardar(k, {...Map<String, dynamic>.from(g), 'items': corregir(g['items'] as List)});
         }
@@ -415,7 +483,7 @@ class MuroAlmacen extends ChangeNotifier {
     final k = CacheLocal.claveDe('/m/prayers/urgent');
     try {
       final g = await c.leer(k);
-      if (g is List) c.guardar(k, corregir(g));
+      if (g is List && sigue(gen)) c.guardar(k, corregir(g));
     } catch (_) {
       // Igual que arriba.
     }
@@ -442,6 +510,7 @@ class MuroAlmacen extends ChangeNotifier {
   /// ofrece [revisar] con todo lo escrito.
   Future<bool> publicar(BorradorPublicacion b, {required void Function(BorradorPublicacion) revisar}) {
     _verificarCuenta();
+    final g = _generacion;
     _borradorFallido = null;
     final prov = Publicacion(
       id: b.id,
@@ -465,30 +534,36 @@ class MuroAlmacen extends ChangeNotifier {
     );
     return optimista<Publicacion>(
       aplicar: () {
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == b.id);
         _creando.insert(0, _Creacion(prov, borrador: b));
         _progreso.remove(b.id);
         _nuevas++;
         notifyListeners();
       },
-      tarea: () => Locator.m.create(
-        oracion: b.oracion,
-        body: b.texto,
-        visibilidad: b.visibilidad,
-        pedirUrgente: b.pideUrgente,
-        fotos: b.fotos,
-        id: b.id,
-        onProgress: b.fotos.isEmpty
-            ? null
-            : (a, t) {
-                if (t <= 0 || !provisional(b.id)) return;
-                // Se repinta solo cuando cambia el porcentaje que se ve.
-                final antes = ((_progreso[b.id] ?? -1) * 100).round();
-                _progreso[b.id] = a / t;
-                if ((a / t * 100).round() != antes) notifyListeners();
-              },
+      tarea: () => soloSiSigue(
+        g,
+        () => Locator.m.create(
+          oracion: b.oracion,
+          body: b.texto,
+          visibilidad: b.visibilidad,
+          pedirUrgente: b.pideUrgente,
+          fotos: b.fotos,
+          id: b.id,
+          onProgress: b.fotos.isEmpty
+              ? null
+              : (a, t) {
+                  if (t <= 0 || !sigue(g) || !provisional(b.id)) return;
+                  // Se repinta solo cuando cambia el porcentaje que se ve.
+                  final antes = ((_progreso[b.id] ?? -1) * 100).round();
+                  _progreso[b.id] = a / t;
+                  if ((a / t * 100).round() != antes) notifyListeners();
+                },
+        ),
       ),
       confirmar: (p) {
+        // Se cerró la sesión mientras subía: no es de quien esté ahora.
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == b.id);
         _progreso.remove(b.id);
         // Las fotos ya están en el teléfono: se siguen mostrando de ahí para
@@ -504,6 +579,9 @@ class MuroAlmacen extends ChangeNotifier {
         if (b.pideUrgente) _avisar('Publicada. El pastor revisará si la marca como urgente.');
       },
       revertir: (_) {
+        // El borrador era de la cuenta que cerró sesión: no se le ofrece a
+        // quien entre después.
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == b.id);
         _progreso.remove(b.id);
         _borradorFallido = b;
@@ -513,7 +591,9 @@ class MuroAlmacen extends ChangeNotifier {
       },
       queFallo: 'No se publicó',
       accion: 'Revisar',
-      alAccion: () => revisar(b),
+      alAccion: () {
+        if (sigue(g)) revisar(b);
+      },
     );
   }
 
@@ -526,6 +606,7 @@ class MuroAlmacen extends ChangeNotifier {
     required void Function(String texto, String id) revisar,
   }) {
     _verificarCuenta();
+    final g = _generacion;
     final uid = id ?? nuevoId();
     final prov = Publicacion(
       id: uid,
@@ -550,6 +631,7 @@ class MuroAlmacen extends ChangeNotifier {
     );
     return optimista<Publicacion>(
       aplicar: () {
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == uid);
         _creando.insert(0, _Creacion(prov, padreId: padre.id));
         final actual = _registrar(padre);
@@ -557,8 +639,9 @@ class MuroAlmacen extends ChangeNotifier {
         _poner(actual.copiar(updateCount: actual.updateCount + 1));
         notifyListeners();
       },
-      tarea: () => Locator.m.addUpdate(padre.id, texto, id: uid),
+      tarea: () => soloSiSigue(g, () => Locator.m.addUpdate(padre.id, texto, id: uid)),
       confirmar: (u) {
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == uid);
         soltar(padre.id);
         _recientes.removeWhere((x) => x.id == u.id || x.id == uid);
@@ -569,6 +652,7 @@ class MuroAlmacen extends ChangeNotifier {
         _avisar('Actualización publicada. Les avisamos a quienes oraban.');
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         _creando.removeWhere((c) => c.provisional.id == uid);
         soltar(padre.id);
         final actual = _porId[padre.id];
@@ -577,17 +661,22 @@ class MuroAlmacen extends ChangeNotifier {
       },
       queFallo: 'No se publicó la actualización',
       accion: 'Revisar',
-      alAccion: () => revisar(texto, uid),
+      alAccion: () {
+        if (sigue(g)) revisar(texto, uid);
+      },
     );
   }
 
   /* ───────────── Editar y borrar ───────────── */
 
   Future<bool> editar(Publicacion p, String texto, {required void Function(String texto) revisar}) {
+    _verificarCuenta();
+    final g = _generacion;
     final id = p.id;
     Publicacion? antes;
     return optimista<Publicacion>(
       aplicar: () {
+        if (!sigue(g)) return;
         final actual = _registrar(p);
         antes = actual;
         _guardando.add(id);
@@ -595,8 +684,9 @@ class MuroAlmacen extends ChangeNotifier {
         _poner(actual.copiar(body: texto, edited: true));
         notifyListeners();
       },
-      tarea: () => Locator.m.edit(id, texto),
+      tarea: () => soloSiSigue(g, () => Locator.m.edit(id, texto)),
       confirmar: (r) {
+        if (!sigue(g)) return;
         _guardando.remove(id);
         soltar(id);
         _poner(_conConteos(r, _porId[id]));
@@ -610,6 +700,7 @@ class MuroAlmacen extends ChangeNotifier {
         }));
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         _guardando.remove(id);
         soltar(id);
         final a = antes;
@@ -618,7 +709,9 @@ class MuroAlmacen extends ChangeNotifier {
       },
       queFallo: 'No se guardó el cambio',
       accion: 'Revisar',
-      alAccion: () => revisar(texto),
+      alAccion: () {
+        if (sigue(g)) revisar(texto);
+      },
     );
   }
 
@@ -637,16 +730,20 @@ class MuroAlmacen extends ChangeNotifier {
 
   /// Se pliega enseguida; si el servidor no lo borra, vuelve a su sitio.
   Future<bool> borrar(Publicacion p, {VoidCallback? alConfirmar}) {
+    _verificarCuenta();
+    final g = _generacion;
     final id = p.id;
     return optimista<void>(
       aplicar: () {
+        if (!sigue(g)) return;
         _registrar(p);
         _borrando.add(id);
         ocupar(id);
         notifyListeners();
       },
-      tarea: () => Locator.m.remove(id),
+      tarea: () => soloSiSigue(g, () => Locator.m.remove(id)),
       confirmar: (_) {
+        if (!sigue(g)) return;
         _borrando.remove(id);
         soltar(id);
         _borradas.add(id);
@@ -659,6 +756,7 @@ class MuroAlmacen extends ChangeNotifier {
         alConfirmar?.call();
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         _borrando.remove(id);
         soltar(id);
         notifyListeners();
@@ -708,18 +806,21 @@ class MuroAlmacen extends ChangeNotifier {
   }
 
   void _enviarReaccion(Publicacion p, {required bool orar, required bool on}) {
+    final g = _generacion;
     final k = '${orar ? 'orar' : 'amen'}:${p.id}';
     optimista<({int prayerCount, int amenCount, bool iPrayed, bool iAmen})>(
       vibrar: false,
       aplicar: () {
+        if (!sigue(g)) return;
         final actual = _registrar(p);
         _base[k] ??= orar ? (actual.iPrayed, actual.prayerCount) : (actual.iAmen, actual.amenCount);
         _reaccionEnVuelo.add(k);
         ocupar(p.id);
         _ponerReaccion(p.id, orar: orar, on: on);
       },
-      tarea: () => orar ? Locator.m.pray(p.id, on) : Locator.m.amen(p.id, on),
+      tarea: () => soloSiSigue(g, () => orar ? Locator.m.pray(p.id, on) : Locator.m.amen(p.id, on)),
       confirmar: (r) {
+        if (!sigue(g)) return;
         _reaccionEnVuelo.remove(k);
         soltar(p.id);
         final servidor = orar ? r.iPrayed : r.iAmen;
@@ -754,6 +855,7 @@ class MuroAlmacen extends ChangeNotifier {
         notifyListeners();
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         _reaccionEnVuelo.remove(k);
         _deseado.remove(k);
         soltar(p.id);
@@ -777,6 +879,7 @@ class MuroAlmacen extends ChangeNotifier {
 
   /// Comentarios: el número de la tarjeta cambia en todas partes a la vez.
   void sumarComentario(String postId, int delta) {
+    _verificarCuenta();
     final p = _porId[postId];
     if (p == null) return;
     p.commentCount = math.max(0, p.commentCount + delta);
@@ -798,17 +901,20 @@ class MuroAlmacen extends ChangeNotifier {
     VoidCallback? alRevertir,
   }) {
     _verificarCuenta();
+    final g = _generacion;
     _Marca? antes;
     var habia = false;
     return optimista<void>(
       aplicar: () {
+        if (!sigue(g)) return;
         habia = _bloqueos.containsKey(autorId);
         antes = _bloqueos[autorId];
         _bloqueos[autorId] = _Marca(on);
         notifyListeners();
       },
-      tarea: () => Locator.m.block(autorId, on),
+      tarea: () => soloSiSigue(g, () => Locator.m.block(autorId, on)),
       confirmar: (_) {
+        if (!sigue(g)) return;
         _bloqueos[autorId]?.confirmado = DateTime.now();
         notifyListeners();
         _pedirRefresco();
@@ -816,6 +922,7 @@ class MuroAlmacen extends ChangeNotifier {
         alConfirmar?.call();
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         if (habia) {
           _bloqueos[autorId] = antes!;
         } else {
@@ -838,17 +945,20 @@ class MuroAlmacen extends ChangeNotifier {
     VoidCallback? alRevertir,
   }) {
     _verificarCuenta();
+    final g = _generacion;
     _Marca? antes;
     var habia = false;
     return optimista<void>(
       aplicar: () {
+        if (!sigue(g)) return;
         habia = _silencios.containsKey(autorId);
         antes = _silencios[autorId];
         _silencios[autorId] = _Marca(on);
         notifyListeners();
       },
-      tarea: () => Locator.m.mute(autorId, on),
+      tarea: () => soloSiSigue(g, () => Locator.m.mute(autorId, on)),
       confirmar: (_) {
+        if (!sigue(g)) return;
         _silencios[autorId]?.confirmado = DateTime.now();
         notifyListeners();
         // Al dejar de silenciar, el muro vuelve a traer lo suyo.
@@ -857,6 +967,7 @@ class MuroAlmacen extends ChangeNotifier {
         alConfirmar?.call();
       },
       revertir: (_) {
+        if (!sigue(g)) return;
         if (habia) {
           _silencios[autorId] = antes!;
         } else {
@@ -873,6 +984,7 @@ class MuroAlmacen extends ChangeNotifier {
   /// su cuenta (Ajustes, el chat): el muro olvida lo que había decidido de
   /// esa persona en esta sesión y se refresca por detrás.
   void olvidarDecisiones(String autorId) {
+    _verificarCuenta();
     final habia = _bloqueos.remove(autorId) != null;
     final habia2 = _silencios.remove(autorId) != null;
     if (habia || habia2) notifyListeners();

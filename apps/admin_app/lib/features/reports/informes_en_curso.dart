@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/router.dart';
+import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
 import '../../core/sync/sincronia.dart';
+import '../../member/member_session.dart';
 import 'new_report_screen.dart';
 
 /// Archivo elegido para un informe: dónde está en el teléfono, su nombre y
@@ -156,7 +158,8 @@ class InformesEnCurso extends ChangeNotifier {
 
   /// Vuelve a abrir el formulario con lo que se había escrito ("Revisar").
   /// La pantalla que lo pidió puede no existir ya, así que va sobre el
-  /// navegador de toda la app.
+  /// navegador de toda la app. Solo se llama cuando es seguro abrirlo (ver
+  /// [_revisar]).
   static void Function(BorradorInforme borrador) abrirEditor = (b) {
     navegadorRaiz.currentState?.push(
       MaterialPageRoute<bool>(builder: (_) => NewReportScreen(borrador: b)),
@@ -164,6 +167,14 @@ class InformesEnCurso extends ChangeNotifier {
   };
 
   String? _cuenta;
+
+  /// Borrador que espera a que se pueda abrir el formulario (ver [_revisar]).
+  ({BorradorInforme borrador, String cuenta})? _porRevisar;
+
+  /// Cambia cada vez que se pide revisar otra cosa o se descarta la espera:
+  /// una apertura programada con un turno viejo ya no vale.
+  int _turnoRevisar = 0;
+  bool _escuchandoSesion = false;
   int _marca = 0;
   int _locales = 0;
   final List<InformeEnCurso> _creaciones = [];
@@ -316,10 +327,92 @@ class InformesEnCurso extends ChangeNotifier {
     return true;
   }
 
+  /// ¿Se puede abrir el formulario de [cuenta] ahora? Solo en el modo
+  /// administración, con la sesión de esa cuenta abierta y sin la pantalla de
+  /// bloqueo encima.
+  static bool _puedeAbrirEditor(String cuenta) {
+    try {
+      final a = Locator.authState;
+      return Locator.modo.mode == AppMode.admin &&
+          a.phase == AuthPhase.authenticated &&
+          !a.lockedInPlace &&
+          a.account?.id == cuenta;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// "Revisar": reabre el formulario con lo escrito.
+  ///
+  /// El aviso es de toda la app y sigue a la vista sobre la pantalla de
+  /// bloqueo o la de contraseña, donde cualquiera que tenga el teléfono puede
+  /// tocarlo. Abrir el formulario ahí lo pondría encima del bloqueo, con el
+  /// borrador y la sesión del administrador a la mano. Por eso, si la app está
+  /// bloqueada (o en el modo hermano), el borrador espera y se abre cuando esa
+  /// misma cuenta vuelve a entrar. Si entra otra cuenta o se cierra la sesión,
+  /// se olvida: lo escrito no es suyo.
+  void _revisar(BorradorInforme b, String? cuenta) {
+    if (cuenta == null) return;
+    _turnoRevisar++;
+    if (_puedeAbrirEditor(cuenta)) {
+      _porRevisar = null;
+      _dejarDeEsperarSesion();
+      abrirEditor(b);
+      return;
+    }
+    _porRevisar = (borrador: b, cuenta: cuenta);
+    if (!_escuchandoSesion) {
+      _escuchandoSesion = true;
+      Locator.authState.addListener(_alCambiarSesion);
+      Locator.modo.addListener(_alCambiarSesion);
+    }
+    // Si ya es de otra cuenta o no hay sesión, no hay nada que esperar.
+    _alCambiarSesion();
+  }
+
+  void _dejarDeEsperarSesion() {
+    if (!_escuchandoSesion) return;
+    _escuchandoSesion = false;
+    try {
+      Locator.authState.removeListener(_alCambiarSesion);
+      Locator.modo.removeListener(_alCambiarSesion);
+    } catch (_) {
+      // Sin sesión iniciada no hay nada que quitar.
+    }
+  }
+
+  void _alCambiarSesion() {
+    final p = _porRevisar;
+    if (p == null) return _dejarDeEsperarSesion();
+    final a = Locator.authState;
+    final otra = a.account != null && a.account!.id != p.cuenta;
+    if (a.phase == AuthPhase.signedOut || otra) {
+      _porRevisar = null;
+      _turnoRevisar++;
+      _dejarDeEsperarSesion();
+      return;
+    }
+    if (!_puedeAbrirEditor(p.cuenta)) return;
+    _dejarDeEsperarSesion();
+    unawaited(_abrirTrasDesbloqueo(_turnoRevisar));
+  }
+
+  /// Deja pasar el cuadro en que se quita la pantalla de bloqueo (o el router
+  /// lleva de la contraseña al panel) antes de abrir el formulario encima.
+  Future<void> _abrirTrasDesbloqueo(int turno) async {
+    await WidgetsBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final p = _porRevisar;
+    if (p == null || turno != _turnoRevisar) return;
+    // Se volvió a bloquear en ese instante: sigue esperando.
+    _revisar(p.borrador, p.cuenta);
+  }
+
   /// Crea un informe: aparece en la lista enseguida y se confirma por detrás.
   /// Los documentos se suben uno a uno cuando el informe ya existe.
   Future<bool> crear(BorradorInforme b) {
     _alDia();
+    final cuenta = _cuenta;
     final e = InformeEnCurso._(
       idLocal: 'tmp-${++_locales}',
       borrador: b,
@@ -353,12 +446,14 @@ class InformesEnCurso extends ChangeNotifier {
         _creaciones.remove(e);
         _avisar();
         // Si no se sabe si alcanzó a guardarse, la lista se refresca: si quedó
-        // creado aparece en vez de perderse (o de guardarlo dos veces).
+        // creado aparece en vez de perderse (o de guardarlo dos veces). Las
+        // pantallas refrescan en silencio, así que el aviso con "Revisar" no
+        // queda tapado por el de un refresco que también falle.
         if (_ambiguo(err)) Locator.reports.cambios.value++;
       },
       queFallo: 'No se guardó el informe «${b.titulo}»',
       accion: 'Revisar',
-      alAccion: () => abrirEditor(b),
+      alAccion: () => _revisar(b, cuenta),
     );
   }
 
@@ -367,11 +462,26 @@ class InformesEnCurso extends ChangeNotifier {
     e._cola = e._cola.then((_) => _subir(e, d)).catchError((_) => false);
   }
 
+  /// ¿Ya quedó arriba algún documento de este informe?
+  bool _tieneDocumento(Report informe) =>
+      informe.documents.isNotEmpty || (_subidos[informe.id]?.isNotEmpty ?? false);
+
   Future<bool> _subir(InformeEnCurso e, DocumentoEnCurso d) {
     final informe = e.creado;
-    if (informe == null || !e.documentos.contains(d)) {
+    if (informe == null ||
+        !e.documentos.contains(d) ||
+        _borrandoInformes.containsKey(informe.id) ||
+        _quitados.containsKey(informe.id)) {
       return Future.value(false);
     }
+    final cuenta = _cuenta;
+    // Entregado solo como documento y todavía sin ninguno arriba: si este no
+    // sube, el informe quedaría vacío en el servidor y parecería entregado
+    // sin nada adentro. En ese caso se retira y "Revisar" trae lo escrito con
+    // los archivos, como cuando el formulario esperaba al servidor. Los
+    // documentos de un informe suben de a uno, así que mientras ninguno haya
+    // subido no hay otro en camino que pueda cambiar esto.
+    final decisivo = e.borrador.soloDocumento && !_tieneDocumento(informe);
     return Sincronia.I.optimista<List<ReportDocument>>(
       aplicar: () {
         d.subiendo = true;
@@ -392,13 +502,77 @@ class InformesEnCurso extends ChangeNotifier {
         // el informe.
         d.subiendo = false;
         d.motivo = Sincronia.motivoDe(err);
+        _alDia();
+        if (decisivo && _creaciones.contains(e) && !_tieneDocumento(informe)) {
+          _retirarVacio(e, informe, d.motivo!);
+        }
         _avisar();
       },
-      queFallo: 'No se subió «${d.archivo.name}»',
-      accion: 'Reintentar',
-      alAccion: () => reintentarDocumento(e, d),
+      queFallo: decisivo
+          ? 'No se guardó el informe «${e.borrador.titulo}» porque '
+                '«${d.archivo.name}» no se pudo subir'
+          : 'No se subió «${d.archivo.name}»',
+      accion: decisivo ? 'Revisar' : 'Reintentar',
+      alAccion: decisivo
+          ? () => _revisar(e.borrador, cuenta)
+          : () => reintentarDocumento(e, d),
       vibrar: false,
     );
+  }
+
+  /// Retira del servidor un informe entregado como documento que se quedó
+  /// sin ninguno: se pliega enseguida, como al eliminarlo, y los documentos
+  /// que esperaban turno ya no se suben.
+  ///
+  /// No muestra un aviso propio (taparía el de "Revisar"). Si el servidor no
+  /// deja borrarlo, el informe vuelve a verse como está allá, con sus
+  /// documentos sin subir para reintentar o descartar desde el detalle.
+  void _retirarVacio(InformeEnCurso e, Report informe, String motivo) {
+    final pendientes = List.of(e.documentos);
+    e.documentos.clear();
+    _borrandoInformes[informe.id] = informe;
+    final borrado = Sincronia.I.seguir(
+      _borrarVacio(informe.id),
+      silencioso: true,
+    );
+    unawaited(borrado.then((ok) {
+      // Mientras tanto se entró con otra cuenta: lo de aquí ya no es suyo.
+      _alDia();
+      if (!_creaciones.contains(e)) return;
+      _borrandoInformes.remove(informe.id);
+      if (ok) {
+        _quitados[informe.id] = (informe: informe, marca: ++_marca);
+      } else {
+        for (final p in pendientes) {
+          // Los que esperaban turno no llegaron a intentarse: quedan a la
+          // espera con el motivo del que falló.
+          p.subiendo = false;
+          p.motivo ??= motivo;
+          e.documentos.add(p);
+        }
+      }
+      _avisar();
+      Locator.reports.cambios.value++;
+    }));
+  }
+
+  /// Borra un informe sin aviso. Repite solo cuando la petición no llegó al
+  /// servidor; que ya no exista también vale.
+  Future<bool> _borrarVacio(String id) async {
+    for (var intento = 0; ; intento++) {
+      try {
+        await Locator.reports.delete(id);
+        return true;
+      } catch (err) {
+        if (err is ApiException && err.statusCode == 404) return true;
+        if (Sincronia.noLlego(err) &&
+            intento < Sincronia.reintentosRed.length) {
+          await Future<void>.delayed(Sincronia.reintentosRed[intento]);
+          continue;
+        }
+        return false;
+      }
+    }
   }
 
   /// Vuelve a subir un documento que falló.
@@ -492,6 +666,9 @@ class InformesEnCurso extends ChangeNotifier {
     _cuenta = null;
     _marca = 0;
     _locales = 0;
+    _porRevisar = null;
+    _turnoRevisar++;
+    _dejarDeEsperarSesion();
     _limpiar();
     notifyListeners();
   }

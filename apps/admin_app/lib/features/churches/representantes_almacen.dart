@@ -122,6 +122,28 @@ class BorradorRepresentante {
       );
 }
 
+/// Al editar, el servidor devuelve el registro del representante sin la
+/// cuenta de administración vinculada (solo el listado la trae). Si se usara
+/// tal cual, la tarjeta perdería la foto de esa cuenta y su usuario, y esa
+/// versión empobrecida quedaría guardada en el teléfono. En el listado la
+/// foto de la cuenta vinculada gana sobre la propia, así que se conserva la
+/// que se veía.
+ChurchDirector _conVinculoDe(ChurchDirector servidor, ChurchDirector? previo) {
+  final usuario = previo?.linkedAdminUsername;
+  // Si algún día el servidor responde con la cuenta, se le cree a él.
+  if (usuario == null || servidor.linkedAdminUsername != null) return servidor;
+  return ChurchDirector(
+    id: servidor.id,
+    churchId: servidor.churchId,
+    displayName: servidor.displayName,
+    role: servidor.role,
+    phone: servidor.phone,
+    email: servidor.email,
+    photoUrl: previo!.photoUrl ?? servidor.photoUrl,
+    linkedAdminUsername: usuario,
+  );
+}
+
 /// Agrega o edita un representante sin esperar al servidor.
 Future<bool> guardarRepresentante(
   BorradorRepresentante b, {
@@ -219,8 +241,17 @@ Future<bool> guardarRepresentante(
     },
     tarea: enviar,
     confirmar: (d) {
+      // Se lee antes de confirmar: es la tarjeta tal como se veía, con la
+      // cuenta vinculada que trajo la lista.
+      final previo = lista.buscar(editandoId);
       soltarFoto(editandoId);
-      lista.confirmarCambio(op!, editandoId, d);
+      final junto = _conVinculoDe(d, previo);
+      lista.confirmarCambio(op!, editandoId, junto);
+      // Con foto nueva y cuenta vinculada no se sabe cuál de las dos muestra
+      // el servidor (la de la cuenta, si tiene una): se le pregunta sin que
+      // se note. Este refresco empieza después de confirmar, así que lo que
+      // traiga manda sobre lo de arriba.
+      if (b.foto != null && !identical(junto, d)) lista.cargar();
     },
     revertir: (_) {
       soltarFoto(editandoId);

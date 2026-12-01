@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -353,6 +355,10 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
   bool _conCodigo = true;
   String? _iglesiaCodigo;
   bool _revisandoCodigo = false;
+
+  /// Se pidió revisar (al salir del campo o con Enter) mientras otra
+  /// revisión seguía en curso.
+  bool _revisarOtraVez = false;
   String? _codigoRevisado;
   List<IglesiaBreve>? _iglesias;
   bool _errorIglesias = false;
@@ -389,27 +395,41 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
   /// Revisa el código al salir del campo. Solo el servidor sabe si sirve:
   /// mientras responde, un círculo pequeño en el campo; al validar, un
   /// chulito y el nombre de la iglesia.
+  ///
+  /// La respuesta solo se muestra si el campo sigue diciendo lo mismo que se
+  /// revisó: si la persona lo cambió mientras tanto, el chulito y la iglesia
+  /// serían de otro código. Si además salió del campo durante la revisión,
+  /// el código nuevo se revisa al terminar.
   Future<void> _revisarCodigo() async {
     final codigo = _codigo.text.trim();
-    if (codigo.isEmpty || codigo == _codigoRevisado || _revisandoCodigo) return;
+    if (_revisandoCodigo) {
+      _revisarOtraVez = true;
+      return;
+    }
+    if (codigo.isEmpty || codigo == _codigoRevisado) return;
     setState(() => _revisandoCodigo = true);
     try {
       final r = await Locator.m.checkCode(codigo);
-      if (!mounted) return;
+      if (!mounted || _codigo.text.trim() != codigo) return;
       setState(() {
         _codigoRevisado = codigo;
         _iglesiaCodigo = r.churchName;
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _codigo.text.trim() != codigo) return;
       setState(() {
         _codigoRevisado = null;
         _iglesiaCodigo = null;
         _error = mensajeDe(e);
       });
     } finally {
-      if (mounted) setState(() => _revisandoCodigo = false);
+      if (mounted) {
+        setState(() => _revisandoCodigo = false);
+        final otra = _revisarOtraVez && _codigo.text.trim() != codigo;
+        _revisarOtraVez = false;
+        if (otra) unawaited(_revisarCodigo());
+      }
     }
   }
 

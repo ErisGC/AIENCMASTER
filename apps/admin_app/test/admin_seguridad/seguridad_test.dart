@@ -283,6 +283,79 @@ void main() {
       await cerrar(t);
     });
 
+    testWidgets('el "Reintentar" de los permisos globales sirve aunque ya se haya salido', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      admin.al('PATCH', '/admin/security/accounts/a1/permissions', (p) {
+        globales = [for (final g in (p.data as Map)['globalPermissions'] as List) g as String];
+        return {'ok': true};
+      }, demora: const Duration(milliseconds: 300));
+      admin.falla('PATCH', '/admin/security/accounts/a1/permissions',
+          status: 500, mensaje: 'Error interno', veces: 1, demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolverConRaiz(const AccountPermissionsScreen(accountId: 'a1')));
+      await abrirPantalla(t);
+      await t.tap(find.text('Gestionar iglesias'));
+      await t.pump();
+      await t.tap(find.text('Guardar permisos globales'));
+      await avanzar(t, const Duration(milliseconds: 200));
+      // La pantalla sigue usable mientras tanto: se sale antes de la respuesta.
+      await cerrarPantalla(t);
+      expect(find.byType(AccountPermissionsScreen), findsNothing);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.textContaining('No se pudieron guardar los permisos globales'), findsOneWidget);
+
+      await t.tap(find.text('Reintentar'));
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(admin.de('PATCH', '/admin/security/accounts/a1/permissions'), hasLength(2),
+          reason: 'antes el botón no hacía nada con la pantalla cerrada');
+      expect(indicadorGirando(), isTrue);
+      await avanzar(t, const Duration(milliseconds: 400));
+      expect(find.text('Permisos globales actualizados.'), findsOneWidget);
+      expect(globales, ['MANAGE_CHURCHES'], reason: 'se manda lo mismo que se había marcado');
+      await cerrar(t);
+    });
+
+    testWidgets('"Revisar" de una asignación fallida abre el formulario aunque ya se haya salido', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      admin.al('POST', '/admin/security/accounts/a1/churches', (p) {
+        asignadas = [
+          ...asignadas,
+          {'id': 'as2', 'churchId': 'c2', 'churchName': 'Getsemaní', 'permissions': (p.data as Map)['permissions']},
+        ];
+        return {'ok': true};
+      }, demora: const Duration(milliseconds: 300));
+      admin.falla('POST', '/admin/security/accounts/a1/churches',
+          status: 409, mensaje: 'Esa cuenta está inactiva.', veces: 1, demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolverConRaiz(const AccountPermissionsScreen(accountId: 'a1')));
+      await abrirPantalla(t);
+
+      await t.tap(find.text('Asignar otra'));
+      await avanzar(t, const Duration(milliseconds: 400));
+      await t.tap(find.byType(DropdownButton<String>));
+      await avanzar(t, const Duration(milliseconds: 400));
+      await t.tap(find.text('Getsemaní — Valledupar').last);
+      await avanzar(t, const Duration(milliseconds: 400));
+      await t.tap(find.widgetWithText(GemPrimaryButton, 'Asignar iglesia'));
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(find.text('Asignando…'), findsOneWidget);
+      await cerrarPantalla(t);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.text('No se pudo asignar la iglesia. Esa cuenta está inactiva.'), findsOneWidget);
+
+      await t.tap(find.text('Revisar'));
+      await avanzar(t, const Duration(milliseconds: 500));
+      expect(find.text('Esa cuenta está inactiva.'), findsOneWidget, reason: 'el motivo, en el formulario');
+      expect(find.text('Getsemaní — Valledupar'), findsOneWidget, reason: 'lo elegido sigue elegido');
+      await t.tap(find.widgetWithText(GemPrimaryButton, 'Asignar iglesia'));
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(admin.de('POST', '/admin/security/accounts/a1/churches'), hasLength(2));
+      expect(find.text('Se asignó Getsemaní.'), findsOneWidget);
+      await cerrar(t);
+    });
+
     testWidgets('asignar una iglesia rechazada: la tarjeta se va y "Revisar" vuelve al formulario', (t) async {
       pantallaAlta(t);
       await entrarNueva();
@@ -358,7 +431,9 @@ void main() {
       await cerrar(t);
     });
 
-    testWidgets('revocar se ve enseguida y se confirma por detrás', (t) async {
+    Finder botonRevocar() => find.widgetWithText(OutlinedButton, 'Revocar');
+
+    testWidgets('revocar espera al servidor con "Revocando…" y solo entonces se ve revocada', (t) async {
       pantallaAlta(t);
       await entrarNueva();
       servidor();
@@ -369,23 +444,28 @@ void main() {
       await t.pumpWidget(envolver(const InvitationsScreen()));
       await avanzar(t, const Duration(milliseconds: 200));
 
-      await t.tap(find.text('Revocar'));
+      await t.tap(botonRevocar());
       await t.pump();
       await t.tap(find.text('Revocar').last);
       await avanzar(t, const Duration(milliseconds: 300));
-      expect(find.text('Revocada'), findsOneWidget, reason: 'cambia sin esperar al servidor');
-      expect(find.text('Revocar'), findsNothing);
+      expect(find.text('Revocando…'), findsOneWidget);
+      expect(find.text('Revocada'), findsNothing,
+          reason: 'cortar un acceso no se muestra hecho antes de que el servidor lo confirme');
+      expect(find.text('Pendiente'), findsOneWidget);
+      expect(botonRevocar(), findsNothing, reason: 'no se puede tocar dos veces');
       expect(opacidadDe(t, find.text('@ana')), lessThan(1), reason: 'tenue mientras se confirma');
       expect(indicadorGirando(), isTrue);
 
       await avanzar(t, const Duration(seconds: 2));
       expect(find.text('Revocada'), findsOneWidget);
+      expect(find.text('Revocando…'), findsNothing);
+      expect(find.text('Invitación de @ana revocada. El enlace ya no sirve.'), findsOneWidget);
       expect(opacidadDe(t, find.text('@ana')), 1);
       expect(admin.de('DELETE', '/admin/security/invitations/i1'), hasLength(1));
       await cerrar(t);
     });
 
-    testWidgets('si revocar falla, vuelve a pendiente y se avisa', (t) async {
+    testWidgets('si revocar falla, sigue pendiente con su botón y se avisa', (t) async {
       pantallaAlta(t);
       await entrarNueva();
       servidor();
@@ -393,17 +473,49 @@ void main() {
           status: 409, mensaje: 'Esa invitación ya fue aceptada.', demora: const Duration(milliseconds: 500));
       await t.pumpWidget(envolver(const InvitationsScreen()));
       await avanzar(t, const Duration(milliseconds: 200));
-      await t.tap(find.text('Revocar'));
+      await t.tap(botonRevocar());
       await t.pump();
       await t.tap(find.text('Revocar').last);
       await avanzar(t, const Duration(milliseconds: 100));
-      expect(find.text('Revocada'), findsOneWidget);
-      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.text('Revocando…'), findsOneWidget);
       expect(find.text('Revocada'), findsNothing);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.text('Revocando…'), findsNothing);
       expect(find.text('Pendiente'), findsOneWidget);
+      expect(botonRevocar(), findsOneWidget);
       expect(find.text('No se pudo revocar la invitación de @ana. Esa invitación ya fue aceptada.'),
           findsOneWidget);
       expect(find.text('Reintentar'), findsOneWidget);
+      expect(admin.de('DELETE', '/admin/security/invitations/i1'), hasLength(1), reason: 'no se repite sola');
+      await cerrar(t);
+    });
+
+    testWidgets('el "Reintentar" de revocar sirve aunque ya se haya salido', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      admin.al('DELETE', '/admin/security/invitations/i1', (_) {
+        invitaciones = [invitacion('i1', 'ana', status: 'REVOKED')];
+        return null;
+      }, demora: const Duration(milliseconds: 300), status: 204);
+      admin.falla('DELETE', '/admin/security/invitations/i1',
+          status: 500, mensaje: 'Error interno', veces: 1, demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolverConRaiz(const InvitationsScreen()));
+      await abrirPantalla(t);
+      await t.tap(botonRevocar());
+      await t.pump();
+      await t.tap(find.text('Revocar').last);
+      await avanzar(t, const Duration(milliseconds: 200));
+      expect(find.text('Revocando…'), findsOneWidget);
+      await cerrarPantalla(t);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.textContaining('No se pudo revocar la invitación de @ana'), findsOneWidget);
+
+      await t.tap(find.text('Reintentar'));
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(admin.de('DELETE', '/admin/security/invitations/i1'), hasLength(2));
+      await avanzar(t, const Duration(milliseconds: 400));
+      expect(find.text('Invitación de @ana revocada. El enlace ya no sirve.'), findsOneWidget);
       await cerrar(t);
     });
 

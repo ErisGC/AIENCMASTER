@@ -11,6 +11,29 @@ import 'muro_almacen.dart';
 
 enum MemberPhase { loading, signedOut, pending, mustChangePassword, active }
 
+/// Un cambio de la cuenta hecho en el teléfono que el servidor todavía no
+/// confirma. Lo devuelve [MemberSession.cambiarLocal]; con él se confirma
+/// ([MemberSession.confirmarCambio]) o se deshace
+/// ([MemberSession.deshacerCambio]) cuando responde el servidor.
+class CambioLocal {
+  CambioLocal._(this._orden, this._sesion, this.valores);
+
+  /// Cuándo se hizo, en el reloj de cambios de la sesión: sirve para saber
+  /// cuál de dos cambios del mismo campo es el más nuevo.
+  final int _orden;
+
+  /// La sesión en la que se hizo. Si la persona salió o entró con otra
+  /// cuenta, la respuesta ya no toca nada.
+  final int _sesion;
+
+  /// Valor nuevo de cada campo. La ruta va con puntos para lo que vive
+  /// dentro de un grupo: 'displayName', 'privacy.messages',
+  /// 'notificationPrefs.quietHours.start'.
+  final Map<String, Object?> valores;
+
+  bool _terminado = false;
+}
+
 /// Estado de la cuenta del hermano en el teléfono.
 class MemberSession extends ChangeNotifier {
   MemberSession(this.api) {
@@ -49,6 +72,28 @@ class MemberSession extends ChangeNotifier {
   /// teléfono mientras el servidor no confirme la nueva.
   String? fotoLocal;
 
+  /// Cambia cada vez que se entra o se sale. Lo que el servidor conteste
+  /// para una sesión anterior (un pedido lento que salió antes de cerrar o
+  /// de entrar con otra cuenta) se descarta en vez de volver a ponerla.
+  int _sesion = 0;
+
+  /// Reloj de los cambios locales: sube con cada cambio y con cada
+  /// confirmación. Ordena los cambios entre sí y frente a los refrescos.
+  int _reloj = 0;
+
+  /// Cambios locales que el servidor no ha confirmado, en el orden en que se
+  /// hicieron.
+  final _enCamino = <CambioLocal>[];
+
+  /// Por campo, lo último que el servidor aceptó y de qué cambio vino. Si un
+  /// cambio falla se vuelve a esto (o a un cambio anterior que siga en
+  /// camino), nunca a otro cambio que tampoco se guardó.
+  final _confirmado = <String, ({Object? valor, int orden})>{};
+
+  /// Por campo, en qué momento del [_reloj] se confirmó por última vez. Un
+  /// refresco que salió antes de esa confirmación puede traer el valor viejo.
+  final _confirmadoEn = <String, int>{};
+
   /// Arranque. Si hay una cuenta guardada en el teléfono se entra con ella de
   /// inmediato y se confirma con el servidor por detrás: la app abre sin
   /// esperar a la red. Sin nada guardado, sí se espera la respuesta.
@@ -67,26 +112,33 @@ class MemberSession extends ChangeNotifier {
         // Lo guardado no se pudo leer: se espera al servidor.
       }
     }
+    final sesion = _sesion;
     try {
       await refresh();
     } on MemberApiException catch (e) {
+      if (sesion != _sesion) return;
       if (_sesionRechazada(e)) {
         await _cerrarLocal();
         return;
       }
       _poner(MemberPhase.signedOut);
     } catch (_) {
-      _poner(MemberPhase.signedOut);
+      if (sesion == _sesion) _poner(MemberPhase.signedOut);
     }
   }
 
   /// Se confirma la cuenta con el servidor después de entrar con lo guardado.
   /// Si la sesión ya no sirve se cierra; sin red se sigue con lo guardado.
+  ///
+  /// Corre por detrás con la app ya en uso: si mientras tanto la persona
+  /// salió o entró con otra cuenta, un rechazo que llegue tarde es de la
+  /// sesión anterior y no cierra la nueva.
   Future<void> _confirmarArranque() async {
+    final sesion = _sesion;
     try {
       await refresh();
     } on MemberApiException catch (e) {
-      if (_sesionRechazada(e)) await _cerrarLocal();
+      if (_sesionRechazada(e) && sesion == _sesion) await _cerrarLocal();
     } catch (_) {
       // Sin conexión: se sigue con lo último que se supo.
     }
@@ -95,10 +147,40 @@ class MemberSession extends ChangeNotifier {
   static bool _sesionRechazada(MemberApiException e) =>
       e.status == 401 || e.status == 403 && e.code != 'MEMBER_PENDING';
 
+  /// Trae la cuenta del servidor.
+  ///
+  /// Si la persona salió o entró con otra cuenta mientras se esperaba, la
+  /// respuesta se descarta: es de la sesión anterior. Los campos que se
+  /// cambiaron en el teléfono y el servidor quizá no refleja todavía (en
+  /// camino, o confirmados después de que salió este pedido) se quedan como
+  /// están en pantalla: así un refresco lento no deshace un ajuste ya
+  /// guardado ni hace que el siguiente envío lleve el valor viejo.
   Future<void> refresh() async {
+    final sesion = _sesion;
+    final desde = _reloj;
     final j = await api.get<Map<String, dynamic>>('/m/me');
-    _ponerYoJson(j);
-    unawaited(_guardarYo(j));
+    if (sesion != _sesion) return;
+    final cuenta = _conCambiosLocales(j, desde);
+    _ponerYoJson(cuenta);
+    unawaited(_guardarYo(cuenta));
+  }
+
+  /// [j] (lo que trajo el servidor) con los campos que el teléfono cambió y
+  /// que ese pedido pudo no ver: los que siguen en camino y los que se
+  /// confirmaron después de [desde].
+  Map<String, dynamic> _conCambiosLocales(Map<String, dynamic> j, int desde) {
+    final rutas = <String>{
+      for (final c in _enCamino) ...c.valores.keys,
+      for (final e in _confirmadoEn.entries)
+        if (e.value > desde) e.key,
+    };
+    final local = rutas.isEmpty ? null : yoJson;
+    if (local == null) return j;
+    final r = _copia(j);
+    for (final ruta in rutas) {
+      _ponerRuta(r, ruta, _copiaValor(_leerRuta(local, ruta)));
+    }
+    return r;
   }
 
   void _ponerYoJson(Map<String, dynamic> j) {
@@ -164,6 +246,8 @@ class MemberSession extends ChangeNotifier {
   }
 
   Future<void> _entrar(Map<String, dynamic> r) async {
+    // Sesión nueva: lo que siga en camino de la anterior ya no aplica.
+    _nuevaSesion();
     await api.setToken(r['token'] as String);
     entroConClave = true;
     final j = (r['member'] as Map).cast<String, dynamic>();
@@ -202,6 +286,9 @@ class MemberSession extends ChangeNotifier {
   }
 
   Future<void> _cerrarLocal() async {
+    // Antes de cualquier espera: una respuesta que llegue mientras se
+    // limpia ya no debe volver a poner esta cuenta.
+    _nuevaSesion();
     _sondeo?.cancel();
     try {
       await alCerrar?.call();
@@ -241,35 +328,128 @@ class MemberSession extends ChangeNotifier {
   }
 
   /// Cambia datos de la cuenta en pantalla al instante (antes de que el
-  /// servidor confirme) y los deja guardados en el teléfono. Devuelve cómo
-  /// estaban esos mismos campos, para deshacer si el servidor no acepta.
-  Map<String, dynamic> aplicarLocal(Map<String, dynamic> cambios) {
+  /// servidor confirme) y los deja guardados en el teléfono. [valores] va
+  /// por campo, con puntos para lo que vive dentro de un grupo
+  /// (`{'privacy.messages': 'NOBODY'}`).
+  ///
+  /// El cambio queda en camino hasta que se llame [confirmarCambio] o
+  /// [deshacerCambio] con lo que devuelve; mientras tanto, un refresco de la
+  /// cuenta no lo pisa.
+  CambioLocal cambiarLocal(Map<String, Object?> valores) {
+    final c = CambioLocal._(++_reloj, _sesion, {
+      for (final e in valores.entries) e.key: _copiaValor(e.value),
+    });
     final actual = yoJson;
-    if (actual == null) return const {};
-    final antes = <String, dynamic>{
-      for (final k in cambios.keys) k: _copiaValor(actual[k]),
-    };
-    actual.addAll(_copia(cambios));
+    if (actual == null) {
+      c._terminado = true;
+      return c;
+    }
+    for (final ruta in c.valores.keys) {
+      // Sin otro cambio en camino en este campo, lo que se ve ahora es lo que
+      // tiene el servidor: a eso se vuelve si este cambio falla.
+      if (!_enCamino.any((o) => o.valores.containsKey(ruta))) {
+        _confirmado[ruta] = (valor: _copiaValor(_leerRuta(actual, ruta)), orden: 0);
+      }
+    }
+    _enCamino.add(c);
+    _aplicar(actual, c.valores);
+    return c;
+  }
+
+  /// El servidor aceptó [c]: sus valores pasan a ser lo confirmado.
+  void confirmarCambio(CambioLocal? c) {
+    if (c == null || c._terminado) return;
+    c._terminado = true;
+    _enCamino.remove(c);
+    if (c._sesion != _sesion) return;
+    final marca = ++_reloj;
+    for (final e in c.valores.entries) {
+      final previo = _confirmado[e.key];
+      // Si ya se confirmó un cambio más nuevo del mismo campo, ese manda.
+      if (previo == null || previo.orden < c._orden) {
+        _confirmado[e.key] = (valor: e.value, orden: c._orden);
+      }
+      _confirmadoEn[e.key] = marca;
+    }
+  }
+
+  /// El servidor no aceptó [c]. Cada campo vuelve al cambio anterior que
+  /// siga en camino (todavía se puede guardar) o, si no hay, a lo último que
+  /// el servidor confirmó. Nunca a otro cambio que también falló: así dos
+  /// ediciones fallidas seguidas no dejan un valor que el servidor no tiene.
+  /// Si la persona cambió ese campo otra vez después, gana lo nuevo.
+  void deshacerCambio(CambioLocal? c) {
+    if (c == null || c._terminado) return;
+    c._terminado = true;
+    _enCamino.remove(c);
+    if (c._sesion != _sesion) return;
+    final actual = yoJson;
+    if (actual == null) return;
+    final volver = <String, Object?>{};
+    for (final ruta in c.valores.keys) {
+      final confirmado = _confirmado[ruta];
+      if (confirmado != null && confirmado.orden > c._orden) continue;
+      CambioLocal? anterior;
+      var hayNuevo = false;
+      for (final o in _enCamino) {
+        if (!o.valores.containsKey(ruta)) continue;
+        if (o._orden > c._orden) {
+          hayNuevo = true;
+          break;
+        }
+        if (anterior == null || o._orden > anterior._orden) anterior = o;
+      }
+      if (hayNuevo) continue;
+      if (anterior != null) {
+        volver[ruta] = anterior.valores[ruta];
+      } else if (confirmado != null) {
+        volver[ruta] = confirmado.valor;
+      }
+    }
+    if (volver.isNotEmpty) _aplicar(actual, volver);
+  }
+
+  /// Pone [valores] sobre [actual] (una copia de la cuenta) y avisa.
+  void _aplicar(Map<String, dynamic> actual, Map<String, Object?> valores) {
+    for (final e in valores.entries) {
+      _ponerRuta(actual, e.key, _copiaValor(e.value));
+    }
     final y = Yo.fromJson(actual);
     _yoJson = actual;
     _yoDelJson = y;
     yo = y;
     notifyListeners();
     unawaited(_guardarYo(actual));
-    return antes;
   }
 
-  /// Deshace un cambio local, pero solo en los campos que siguen como los
-  /// dejó ese cambio: si la persona volvió a editarlos después, gana lo nuevo.
-  void deshacerLocal(Map<String, dynamic> cambios, Map<String, dynamic> antes) {
-    final actual = yoJson;
-    if (actual == null) return;
-    final volver = <String, dynamic>{};
-    for (final k in cambios.keys) {
-      if (!antes.containsKey(k)) continue;
-      if (jsonEncode(actual[k]) == jsonEncode(cambios[k])) volver[k] = antes[k];
+  /// Empieza una sesión nueva (al entrar o al salir): lo que quede en camino
+  /// de la anterior ya no toca la cuenta.
+  void _nuevaSesion() {
+    _sesion++;
+    _enCamino.clear();
+    _confirmado.clear();
+    _confirmadoEn.clear();
+  }
+
+  static Object? _leerRuta(Map<String, dynamic> m, String ruta) {
+    Object? x = m;
+    for (final parte in ruta.split('.')) {
+      if (x is! Map) return null;
+      x = x[parte];
     }
-    if (volver.isNotEmpty) aplicarLocal(volver);
+    return x;
+  }
+
+  static void _ponerRuta(Map<String, dynamic> m, String ruta, Object? valor) {
+    final partes = ruta.split('.');
+    var g = m;
+    for (final parte in partes.take(partes.length - 1)) {
+      final hijo = g[parte];
+      final copia = hijo is Map ? Map<String, dynamic>.from(hijo) : <String, dynamic>{};
+      g[parte] = copia;
+      g = copia;
+    }
+    g[partes.last] = valor;
   }
 
   /// Muestra (o deja de mostrar) la foto elegida mientras se sube.
@@ -355,6 +535,7 @@ class MemberSession extends ChangeNotifier {
   /// Entra con una cuenta sin pasar por el servidor ni arrancar el sondeo.
   @visibleForTesting
   void fijarParaPrueba(Map<String, dynamic> j, {bool conClave = false}) {
+    _nuevaSesion();
     final y = Yo.fromJson(j);
     _yoJson = _copia(j);
     _yoDelJson = y;

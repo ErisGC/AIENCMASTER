@@ -105,10 +105,14 @@ class MemberApi {
     void Function(T guardado)? enCache,
   }) async {
     if (enCache == null) return _run(() => _dio.get(path, queryParameters: query));
+    final cache = CacheLocal.hermano;
     final clave = CacheLocal.claveDe(path, query);
+    // Se anota de quién es la lectura: si alguien sale y otra persona entra
+    // antes de que llegue la respuesta, no se guarda en la memoria de esta.
+    final turno = cache.turno;
     var mostrado = false;
     try {
-      final guardado = await CacheLocal.hermano.leer(clave);
+      final guardado = await cache.leer(clave);
       if (guardado != null) {
         enCache(guardado as T);
         mostrado = true;
@@ -117,8 +121,16 @@ class MemberApi {
       // Lo guardado no sirvió: se espera lo del servidor.
     }
     final pedido = _run<T>(() => _dio.get(path, queryParameters: query));
-    final r = mostrado ? await Sincronia.I.seguir(pedido, silencioso: true) : await pedido;
-    CacheLocal.hermano.guardar(clave, r);
+    final T r;
+    try {
+      r = mostrado ? await Sincronia.I.seguir(pedido, silencioso: true) : await pedido;
+    } on MemberApiException catch (e) {
+      // Ya no existe o ya no se puede ver (una cuenta eliminada, una
+      // publicación retirada): lo guardado no debe volver a aparecer.
+      if (CacheLocal.yaNoSeMuestra(e.status)) cache.borrar(clave, turno: turno);
+      rethrow;
+    }
+    cache.guardar(clave, r, turno: turno);
     return r;
   }
 

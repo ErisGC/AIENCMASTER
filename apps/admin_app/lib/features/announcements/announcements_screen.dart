@@ -318,8 +318,12 @@ class _AnnouncementCard extends StatelessWidget {
           ],
           if (canManage) ...[
             const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            // Wrap y no Row: con la letra grande del teléfono los dos botones
+            // no caben en una pantalla angosta y el segundo baja de línea en
+            // vez de salirse de la tarjeta.
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 4,
               children: [
                 // Mientras se guarda no se ofrece otro cambio sobre el mismo
                 // anuncio (y uno nuevo aún no tiene id en el servidor).
@@ -328,7 +332,6 @@ class _AnnouncementCard extends StatelessWidget {
                   label: const Text('Editar'),
                   onPressed: pendiente ? null : onEdit,
                 ),
-                const SizedBox(width: 4),
                 TextButton.icon(
                   icon: Icon(Icons.delete_outline,
                       size: 16,
@@ -368,11 +371,18 @@ class _ChipAdjunto extends StatelessWidget {
         children: [
           Icon(Icons.attach_file, size: 13, color: GemPalette.emerald),
           const SizedBox(width: 3),
-          Text(
-            adjunto.name.isNotEmpty
-                ? adjunto.name
-                : adjunto.format.toUpperCase(),
-            style: TextStyle(color: GemPalette.emerald, fontSize: 12),
+          // Los nombres que pone el teléfono son largos ("WhatsApp Image
+          // 2026-11-30 at 10.15.32 AM (1).jpeg"): sin Flexible el texto pide
+          // todo el ancho que quiera y se sale de la tarjeta.
+          Flexible(
+            child: Text(
+              adjunto.name.isNotEmpty
+                  ? adjunto.name
+                  : adjunto.format.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: GemPalette.emerald, fontSize: 12),
+            ),
           ),
         ],
       ),

@@ -1,7 +1,6 @@
-import 'dart:convert';
-
 import '../core/state/locator.dart';
 import '../core/sync/sincronia.dart';
+import 'member_session.dart';
 
 /// Privacidad y avisos de la cuenta (viven en el servidor porque los tiene
 /// que respetar él). Cada control cambia en pantalla al tocarlo y se guarda
@@ -20,8 +19,9 @@ class AjustesCuenta {
   late final avisos = _FilaAjuste('notificationPrefs', this);
 
   /// Envíos en fila: si se tocan dos controles seguidos, el segundo sale
-  /// cuando termina el primero, con el estado de ese momento (el último
-  /// gana). Cuando la fila se vacía, se suelta: el siguiente sale directo.
+  /// cuando termina el primero. Así el servidor los recibe en el orden en
+  /// que se tocaron y el último toque de un mismo control es el que queda.
+  /// Cuando la fila se vacía, se suelta: el siguiente sale directo.
   Future<void>? _cola;
 
   Future<void> _enFila(Future<void> Function() envio) {
@@ -35,10 +35,15 @@ class AjustesCuenta {
   }
 }
 
-/// Un grupo de ajustes que se envía completo (el servidor recibe el objeto
-/// entero). Lo confirmado es lo último que el servidor aceptó; cada control
-/// lleva su propia versión para no deshacer un cambio más nuevo del mismo
-/// control.
+/// Un grupo de ajustes de la cuenta ('privacy' o 'notificationPrefs').
+///
+/// Cada control envía solo lo que cambió (el servidor lo mezcla con lo que
+/// ya tiene). Enviar el grupo entero hacía que un control llevara el valor
+/// viejo de otro si la cuenta en pantalla se había quedado atrás, y el
+/// servidor deshacía en silencio un ajuste que ya había aceptado.
+///
+/// Lo que está en pantalla, lo confirmado y cómo se deshace un fallo lo
+/// lleva la sesión ([MemberSession.cambiarLocal]), igual que el perfil.
 class _FilaAjuste {
   _FilaAjuste(this.clave, this._duena);
 
@@ -46,78 +51,41 @@ class _FilaAjuste {
   final String clave;
   final AjustesCuenta _duena;
 
-  Map<String, dynamic>? _confirmado;
-  int _enVuelo = 0;
-  final _version = <String, int>{};
-
-  Map<String, dynamic> _actual() {
-    final yo = Locator.member.yoJson;
-    final v = yo?[clave];
-    return v is Map ? v.cast<String, dynamic>() : <String, dynamic>{};
-  }
-
   /// Valor guardado en [ruta] dentro del grupo.
-  Object? valor(List<String> ruta) => _leer(_actual(), ruta);
-
-  /// Cambia un control. [ruta] es la ubicación del valor dentro del grupo,
-  /// por ejemplo `['quietHours', 'start']`.
-  Future<bool> cambiar(List<String> ruta, Object? nuevo, {required String queFallo}) async {
-    if (Locator.member.yo == null) return false;
-    final k = ruta.join('.');
-    final v = (_version[k] ?? 0) + 1;
-    _version[k] = v;
-    // Lo confirmado es lo que había antes del primer cambio en curso.
-    if (_enVuelo == 0) _confirmado = _actual();
-    _enVuelo++;
-    Map<String, dynamic>? enviado;
-    try {
-      return await Sincronia.I.optimista<void>(
-        aplicar: () => _poner(ruta, nuevo),
-        tarea: () => _duena._enFila(() {
-          // Se envía todo el grupo como está al salir el envío (incluye los
-          // demás cambios recientes): el último envío gana.
-          final j = _actual();
-          enviado = j;
-          return Locator.memberApi.put<void>('/m/me/settings', {clave: j});
-        }),
-        confirmar: (_) => _confirmado = enviado,
-        revertir: (_) {
-          // Si la persona volvió a tocar este mismo control, gana lo nuevo.
-          if (_version[k] != v) return;
-          final base = _confirmado;
-          if (base == null) return;
-          // Si un envío posterior ya dejó guardado este valor, no se deshace.
-          if (jsonEncode(_leer(base, ruta)) == jsonEncode(nuevo)) return;
-          _poner(ruta, _leer(base, ruta));
-        },
-        queFallo: queFallo,
-        accion: 'Reintentar',
-        alAccion: () => cambiar(ruta, nuevo, queFallo: queFallo),
-      );
-    } finally {
-      _enVuelo--;
-    }
-  }
-
-  void _poner(List<String> ruta, Object? nuevo) {
-    final g = _actual();
-    Map<String, dynamic> m = g;
-    for (final parte in ruta.take(ruta.length - 1)) {
-      final hijo = m[parte];
-      final copia = hijo is Map ? hijo.cast<String, dynamic>() : <String, dynamic>{};
-      m[parte] = copia;
-      m = copia;
-    }
-    m[ruta.last] = nuevo is Set ? nuevo.toList() : nuevo;
-    Locator.member.aplicarLocal({clave: g});
-  }
-
-  static Object? _leer(Map<String, dynamic> g, List<String> ruta) {
-    Object? x = g;
+  Object? valor(List<String> ruta) {
+    Object? x = Locator.member.yoJson?[clave];
     for (final parte in ruta) {
       if (x is! Map) return null;
       x = x[parte];
     }
     return x;
+  }
+
+  /// Cambia un control. [ruta] es la ubicación del valor dentro del grupo,
+  /// por ejemplo `['quietHours', 'start']`.
+  Future<bool> cambiar(List<String> ruta, Object? nuevo, {required String queFallo}) async {
+    if (Locator.member.yo == null) return false;
+    final valor = nuevo is Set ? nuevo.toList() : nuevo;
+    CambioLocal? cambio;
+    return Sincronia.I.optimista<void>(
+      aplicar: () => cambio = Locator.member.cambiarLocal({[clave, ...ruta].join('.'): valor}),
+      tarea: () => _duena._enFila(
+        () => Locator.memberApi.put<void>('/m/me/settings', {clave: _anidado(ruta, valor)}),
+      ),
+      confirmar: (_) => Locator.member.confirmarCambio(cambio),
+      revertir: (_) => Locator.member.deshacerCambio(cambio),
+      queFallo: queFallo,
+      accion: 'Reintentar',
+      alAccion: () => cambiar(ruta, nuevo, queFallo: queFallo),
+    );
+  }
+
+  /// `['quietHours', 'start']` y '22:00' → `{'quietHours': {'start': '22:00'}}`.
+  static Map<String, dynamic> _anidado(List<String> ruta, Object? valor) {
+    Object? x = valor;
+    for (final parte in ruta.reversed) {
+      x = <String, dynamic>{parte: x};
+    }
+    return x as Map<String, dynamic>;
   }
 }

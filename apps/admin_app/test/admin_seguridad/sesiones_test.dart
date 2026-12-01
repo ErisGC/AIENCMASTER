@@ -177,6 +177,139 @@ void main() {
       await cerrar(t);
     });
 
+    testWidgets('dejar el nombre vacío vuelve al nombre propio del equipo', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      String? propio = 'Oficina';
+      Map<String, dynamic> todo() => {
+            'devices': [
+              dispositivo('d1', 'Este teléfono', actual: true, estado: 'IN_USE'),
+              {
+                ...dispositivo('d2', 'Chrome en Windows'),
+                'name': propio ?? 'Chrome en Windows',
+                'customName': propio,
+              },
+            ],
+            'pending': <Object>[],
+          };
+      admin.al('GET', '/admin/me/devices', (_) => todo());
+      admin.al('GET', '/admin/security/access-requests', (_) => <Object>[]);
+      admin.al('PATCH', '/admin/me/devices/d2', (p) {
+        final n = ((p.data as Map)['name'] as String).trim();
+        propio = n.isEmpty ? null : n;
+        return todo();
+      }, demora: const Duration(seconds: 2));
+      await t.pumpWidget(envolver(const LinkedDevicesScreen()));
+      await avanzar(t, const Duration(milliseconds: 200));
+      expect(find.text('Oficina'), findsOneWidget);
+
+      await abrirMenu(t, 'Cambiar nombre');
+      await t.enterText(find.byType(TextField), '');
+      await t.tap(find.text('Guardar'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Chrome en Windows'), findsOneWidget, reason: 'el nombre del equipo, sin esperar');
+      expect(find.text('Oficina'), findsNothing);
+      final pedidos = admin.de('PATCH', '/admin/me/devices/d2');
+      expect(pedidos, hasLength(1), reason: 'antes no se mandaba nada');
+      expect((pedidos.single.data as Map)['name'], '');
+
+      await avanzar(t, const Duration(seconds: 2));
+      expect(find.text('Chrome en Windows'), findsOneWidget);
+      expect(propio, isNull);
+      await cerrar(t);
+    });
+
+    testWidgets('dejar el nombre vacío sin uno propio no manda nada', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      await t.pumpWidget(envolver(const LinkedDevicesScreen()));
+      await avanzar(t, const Duration(milliseconds: 200));
+      await abrirMenu(t, 'Cambiar nombre');
+      await t.enterText(find.byType(TextField), '   ');
+      await t.tap(find.text('Guardar'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Chrome en Windows'), findsOneWidget);
+      expect(admin.de('PATCH', '/admin/me/devices/d2'), isEmpty);
+      await cerrar(t);
+    });
+
+    testWidgets('el "Reintentar" de cerrar sesión sirve aunque ya se haya salido', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      admin.al('POST', '/admin/me/devices/d2/sign-out', (_) {
+        estadoWeb = 'SIGNED_OUT';
+        return resumen();
+      }, demora: const Duration(milliseconds: 300));
+      admin.falla('POST', '/admin/me/devices/d2/sign-out',
+          status: 500, mensaje: 'Error interno', veces: 1, demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolverConRaiz(const LinkedDevicesScreen()));
+      await abrirPantalla(t);
+
+      await abrirMenu(t, 'Cerrar sesión');
+      await t.tap(find.widgetWithText(TextButton, 'Cerrar sesión'));
+      await avanzar(t, const Duration(milliseconds: 200));
+      expect(find.text('Cerrando sesión…'), findsOneWidget);
+      await cerrarPantalla(t);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.textContaining('No se pudo cerrar la sesión'), findsOneWidget);
+
+      await t.tap(find.text('Reintentar'));
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(admin.de('POST', '/admin/me/devices/d2/sign-out'), hasLength(2),
+          reason: 'antes la marca de "en curso" quedaba puesta y el botón no hacía nada');
+      await avanzar(t, const Duration(milliseconds: 400));
+      expect(find.text('Sesión cerrada.'), findsOneWidget);
+      expect(estadoWeb, 'SIGNED_OUT');
+      await cerrar(t);
+    });
+
+    testWidgets('el "Reintentar" de rechazar otro acceso sirve aunque ya se haya salido', (t) async {
+      pantallaAlta(t);
+      await entrarNueva();
+      servidor();
+      admin.al('GET', '/admin/security/access-requests', (_) => [
+            {
+              'id': 'r1',
+              'deviceName': 'Edge en Windows',
+              'platform': 'Windows',
+              'browser': 'Edge',
+              'requestedAt': hace(1),
+              'adminAccount': {'id': 'otra', 'displayName': 'Pastor Luis', 'username': 'luis'},
+            },
+          ]);
+      admin.al('POST', '/admin/security/access-requests/r1/reject', (_) => {'ok': true},
+          demora: const Duration(milliseconds: 300));
+      addTearDown(() => admin.demora = const Duration(milliseconds: 10));
+      await t.pumpWidget(envolverConRaiz(const LinkedDevicesScreen()));
+      await abrirPantalla(t);
+
+      await t.tap(find.text('Rechazar'));
+      await avanzar(t, const Duration(milliseconds: 400));
+      // La red se cae justo al confirmar: solo así se ofrece reintentar.
+      admin
+        ..sinRed = true
+        ..demora = const Duration(seconds: 1);
+      await t.tap(find.text('Rechazar').last);
+      await avanzar(t, const Duration(milliseconds: 200));
+      expect(find.text('Rechazando…'), findsOneWidget);
+      await cerrarPantalla(t);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.textContaining('No se pudo rechazar el acceso'), findsOneWidget);
+
+      admin
+        ..sinRed = false
+        ..demora = const Duration(milliseconds: 10);
+      await t.tap(find.text('Reintentar'));
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(find.text('¿Rechazar este acceso?'), findsNothing, reason: 'ya se había confirmado');
+      expect(admin.de('POST', '/admin/security/access-requests/r1/reject'), hasLength(2));
+      await avanzar(t, const Duration(milliseconds: 400));
+      expect(find.text('Acceso rechazado.'), findsOneWidget);
+      await cerrar(t);
+    });
+
     testWidgets('cerrar una sesión espera al servidor y dice qué está pasando', (t) async {
       pantallaAlta(t);
       await entrarNueva();

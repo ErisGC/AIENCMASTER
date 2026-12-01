@@ -90,6 +90,7 @@ class _EventEditScreenState extends State<EventEditScreen> {
   /// tipos abra al instante.
   final ValueNotifier<List<EventCustomType>> _tipos = ValueNotifier(const []);
   String? _tiposDe;
+  int _tiposPedido = 0;
   late EventScope _scope;
   String? _churchId;
 
@@ -220,12 +221,13 @@ class _EventEditScreenState extends State<EventEditScreen> {
 
   /// Tipos propios del alcance actual: primero los guardados en el teléfono
   /// y luego los del servidor. Solo vuelve a pedirlos si cambió la iglesia o
-  /// el alcance.
+  /// el alcance, o si la última vez el servidor no respondió.
   void _cargarTipos() {
     final churchId = _scope == EventScope.LOCAL ? _churchId : null;
     final clave = churchId ?? '';
     if (_tiposDe == clave) return;
     _tiposDe = clave;
+    final mio = ++_tiposPedido;
     void poner(List<EventCustomType> lista) {
       if (!mounted || _tiposDe != clave) return;
       _tipos.value = [
@@ -239,7 +241,11 @@ class _EventEditScreenState extends State<EventEditScreen> {
         .then(
           poner,
           onError: (Object _) {
-            // Sin red: quedan los de siempre y lo que ya se conocía.
+            // Sin respuesta quedan los de siempre y lo que ya se conocía. Se
+            // olvida la clave para que abrir la hoja (o el siguiente cambio)
+            // vuelva a preguntar: un fallo pasajero no deja la lista sin los
+            // tipos propios el resto del rato.
+            if (mio == _tiposPedido && _tiposDe == clave) _tiposDe = null;
           },
         );
   }

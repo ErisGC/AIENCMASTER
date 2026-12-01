@@ -884,7 +884,20 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_cerrando) return;
     _cerrando = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Navigator.of(context).maybePop();
+      if (!mounted) return;
+      final ruta = ModalRoute.of(context);
+      // Ya se está cerrando (la persona volvió atrás): no hay nada que hacer.
+      if (ruta == null || !ruta.isActive) return;
+      final nav = Navigator.of(context);
+      // Se cierra esta conversación junto con lo que se haya abierto encima
+      // (la información del grupo, un perfil). Cerrar solo lo de arriba
+      // dejaría abierta la conversación de un grupo que no existe.
+      nav.popUntil((r) => r == ruta);
+      if (nav.canPop()) {
+        nav.pop();
+      } else {
+        GoRouter.of(context).go('/m?tab=mensajes');
+      }
     });
   }
 

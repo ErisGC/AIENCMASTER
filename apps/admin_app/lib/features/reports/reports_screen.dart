@@ -74,6 +74,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
   /// Filtro al que corresponden [_items] (null: todavía nada que mostrar).
   String? _claveMostrada;
 
+  /// Si [_items] llegaron de verdad para [_claveMostrada] (del servidor o de
+  /// la memoria del teléfono). Es false cuando ese filtro nunca cargó y solo
+  /// se ve lo creado aquí: entonces una lista vacía no significa "no hay
+  /// informes".
+  bool _datosPropios = false;
+
   /// Marca de [InformesEnCurso] con la que se pidieron [_items].
   int _marcaDatos = -1;
 
@@ -163,8 +169,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Se creó o eliminó un informe: la lista se pone al día por detrás. Si ese
+  /// refresco falla no avisa, porque taparía el aviso de la acción (por
+  /// ejemplo, "No se guardó el informe… Revisar"), que es el que importa.
   void _alCambiar() {
-    if (mounted) _load();
+    if (mounted) _load(avisar: false);
   }
 
   String? get _churchQuery =>
@@ -177,11 +186,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
     _items = res.items.toList();
     _total = res.total;
     _claveMostrada = clave;
+    _datosPropios = true;
     _marcaDatos = marca;
     _error = null;
   }
 
-  Future<void> _load() async {
+  /// Con [avisar] en false (refrescos que nadie pidió), un fallo no muestra
+  /// aviso abajo; lo que se ve sigue igual.
+  Future<void> _load({bool avisar = true}) async {
+    // Puede llegar desde el botón de un aviso, que sobrevive a la pantalla.
+    if (!mounted) return;
     final mia = ++_cargaVigente;
     final clave = _clave;
     final marca = _s.marca;
@@ -199,7 +213,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         enCache: (g) {
           // Lo guardado solo sirve si no se ve ya este filtro: un refresco no
           // debe pisar lo actual con algo más viejo.
-          if (!mounted || mia != _cargaVigente || _claveMostrada == clave) {
+          if (!mounted ||
+              mia != _cargaVigente ||
+              (_claveMostrada == clave && _datosPropios)) {
             return;
           }
           setState(() {
@@ -220,7 +236,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
       });
     } catch (e) {
       if (!mounted || mia != _cargaVigente) return;
-      final hayDeEste = _claveMostrada == clave;
+      // Solo cuenta lo que de verdad llegó para este filtro: si nunca cargó,
+      // la lista vacía de antes no es una respuesta y el error se sigue
+      // mostrando (antes, al reintentar, decía "No hay informes").
+      final hayDeEste = _claveMostrada == clave && _datosPropios;
       setState(() {
         if (hayDeEste) {
           // Se sigue viendo lo último que se supo.
@@ -230,15 +249,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
           _items = [];
           _total = 0;
           _claveMostrada = habiaDatos ? clave : null;
+          _datosPropios = false;
           _error = Sincronia.motivoDe(e);
         }
       });
-      if (hayDeEste && !Sincronia.esDeRed(e)) {
+      if (avisar && hayDeEste && !Sincronia.esDeRed(e)) {
         Sincronia.I.avisarFallo(
           'No se pudo actualizar la lista de informes',
           e,
           accion: 'Reintentar',
-          alAccion: _load,
+          alAccion: () {
+            if (mounted) _load();
+          },
         );
       }
     } finally {
@@ -249,7 +271,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _loadMore(int desde) async {
-    if (_loadingMore) return;
+    if (!mounted || _loadingMore) return;
     final mia = _cargaVigente;
     setState(() => _loadingMore = true);
     try {
@@ -276,7 +298,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
           'No se pudieron cargar más informes',
           e,
           accion: 'Reintentar',
-          alAccion: () => _loadMore(desde),
+          alAccion: () {
+            if (mounted) _loadMore(desde);
+          },
         );
       }
     } finally {
@@ -458,14 +482,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
     Widget lista;
     if (v.filas.isEmpty) {
-      lista = _error != null
-          ? GemListMessage(message: _error!, isError: true, onRetry: _load)
-          : GemListMessage(
-              icon: Icons.assignment_outlined,
-              onRetry: _load,
-              message:
-                  'No hay informes para este filtro. Usa el botón "Nuevo informe" para crear el primero.',
-            );
+      if (_error != null) {
+        lista = GemListMessage(message: _error!, isError: true, onRetry: _load);
+      } else if (!_datosPropios) {
+        // Se reintenta un filtro que nunca cargó: todavía no se sabe si está
+        // vacío.
+        lista = const Esqueleto(conAvatar: false, alto: 92);
+      } else {
+        lista = GemListMessage(
+          icon: Icons.assignment_outlined,
+          onRetry: _load,
+          message:
+              'No hay informes para este filtro. Usa el botón "Nuevo informe" para crear el primero.',
+        );
+      }
     } else {
       lista = RefreshIndicator(onRefresh: _load, child: _lista(v));
       if (_error != null) {
@@ -813,8 +843,11 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
   void _alMover() {
     if (!mounted) return;
     final local = widget.idLocal;
-    if (local != null && _s.porIdLocal(local) == null) {
-      // No se guardó: la hoja se cierra y el aviso de abajo explica.
+    final noSeGuardo = local != null && _s.porIdLocal(local) == null;
+    // Entregado como documento, se retira si su documento no sube.
+    final retirado = _s.informeBorrando(_r.id) || _s.informeQuitado(_r.id);
+    if (noSeGuardo || retirado) {
+      // La hoja se cierra y el aviso de abajo explica.
       if (ModalRoute.of(context)?.isCurrent ?? false) {
         Navigator.of(context).pop();
       }

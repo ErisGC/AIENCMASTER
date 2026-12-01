@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:admin_app/core/state/locator.dart';
 import 'package:admin_app/core/sync/cache_local.dart';
 import 'package:admin_app/core/sync/sincronia.dart';
+import 'package:admin_app/member/bloqueo_hermanos.dart';
 import 'package:admin_app/member/member_models.dart';
 import 'package:admin_app/member/screens/ajustes_comunes.dart';
 import 'package:admin_app/member/screens/perfil.dart';
@@ -15,6 +17,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../soporte/arnes.dart';
 import 'datos.dart';
+
+/// Huella que responde cuando la prueba lo decide.
+class _HuellaQueEspera implements Autenticador {
+  _HuellaQueEspera(this.respuesta);
+  final Completer<ResultadoDesbloqueo> respuesta;
+
+  @override
+  Future<bool> disponible() async => true;
+
+  @override
+  Future<ResultadoDesbloqueo> autenticar(String motivo) => respuesta.future;
+}
 
 /// Entra como el hermano de prueba con la memoria local vacía. Va dentro de
 /// cada prueba: lo que se abre aquí vive en el reloj falso de esa prueba.
@@ -102,6 +116,25 @@ void main() {
       expect(nombre.controller!.text, 'Otro Nombre', reason: 'no se pierde lo escrito');
       final tel = t.widget<TextField>(find.widgetWithText(TextField, 'Celular'));
       expect(tel.controller!.text, '300 999 8888');
+      await dejarTerminar(t);
+    });
+
+    testWidgets('si fallan dos ediciones seguidas del nombre, queda el que tiene el servidor', (t) async {
+      await entrar();
+      hermano.falla('PATCH', '/m/me', status: 400, mensaje: 'Rechazado', demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolver(const Scaffold(body: MeTab())));
+
+      unawaited(guardarPerfil({'displayName': 'Anna'}));
+      await avanzar(t, const Duration(milliseconds: 300));
+      unawaited(guardarPerfil({'displayName': 'Ana María'}));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Ana María'), findsOneWidget);
+
+      await avanzar(t, const Duration(seconds: 1));
+      expect(Locator.member.yo!.displayName, 'Ana Pérez', reason: '"Anna" nunca se guardó');
+      expect(find.text('Ana Pérez'), findsOneWidget);
+      final guardado = (await SharedPreferences.getInstance()).getString('aienc_m_yo');
+      expect(jsonDecode(guardado!)['displayName'], 'Ana Pérez');
       await dejarTerminar(t);
     });
 
@@ -256,6 +289,53 @@ void main() {
       expect(Locator.member.yo!.prefs.quietEnabled, isFalse);
       expect(Locator.member.yo!.prefs.categories['MESSAGES'], isFalse, reason: 'lo confirmado se queda');
       expect(find.textContaining('No se guardó el horario de silencio'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+  });
+
+  group('Cuenta', () {
+    testWidgets('si la app se bloquea mientras cambia la contraseña, se cierra el diálogo al desbloquear', (t) async {
+      await entrar();
+      final original = BloqueoHermanos.I;
+      final huella = Completer<ResultadoDesbloqueo>();
+      final control = BloqueoHermanos(autenticador: _HuellaQueEspera(huella))
+        ..modoHermano = (() => true)
+        ..activado = (() => true)
+        ..navegador = (() => t.state<NavigatorState>(find.byType(Navigator).first));
+      BloqueoHermanos.I = control;
+      addTearDown(() {
+        control.reiniciar();
+        BloqueoHermanos.I = original;
+      });
+      hermano.al('POST', '/m/me/password', (_) => null, demora: const Duration(seconds: 2));
+      hermano.al('GET', '/m/me', (_) => yoDePrueba());
+
+      await t.pumpWidget(envolver(const AccountScreen()));
+      await t.tap(find.text('Cambiar contraseña'));
+      await avanzar(t, const Duration(milliseconds: 400));
+      await t.enterText(find.widgetWithText(TextField, 'Contraseña actual'), 'clave-vieja-2025');
+      await t.enterText(find.widgetWithText(TextField, 'Nueva'), 'clave-nueva-2026');
+      await t.tap(find.text('Cambiar'));
+      await t.pump();
+
+      // La persona sale y vuelve mientras el servidor responde: el bloqueo
+      // queda encima del diálogo.
+      control.bloquear();
+      await avanzar(t, const Duration(milliseconds: 100));
+      expect(find.byType(PantallaBloqueoHermanos), findsOneWidget);
+
+      await avanzar(t, const Duration(seconds: 2));
+      expect(control.bloqueado.value, isTrue);
+      expect(find.byType(PantallaBloqueoHermanos), findsOneWidget, reason: 'el bloqueo sigue encima');
+      expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget, reason: 'espera a que desbloquee');
+
+      huella.complete(ResultadoDesbloqueo.listo);
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.byType(PantallaBloqueoHermanos), findsNothing);
+      expect(find.byType(AlertDialog, skipOffstage: false), findsNothing, reason: 'se cerró el diálogo, no el bloqueo');
+      expect(find.text('Listo. Cerramos tus otras sesiones por seguridad.'), findsOneWidget);
+      expect(hermano.de('POST', '/m/me/password'), hasLength(1));
+      Locator.member.pararSondeo();
       await dejarTerminar(t);
     });
   });

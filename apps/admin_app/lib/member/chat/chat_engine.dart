@@ -285,6 +285,21 @@ class ChatEngine extends ChangeNotifier {
   final Map<String, Future<void>> _filasDeCambios = {};
   int _turno = 0;
 
+  /// Por 'chatId|campo', los cambios que el servidor todavía no ha aceptado,
+  /// en el orden en que se hicieron, con cómo deshacer cada uno. Si el último
+  /// falla se deshacen todos, del último hacia atrás: así queda lo que de
+  /// verdad tiene el servidor y no el paso intermedio de un cambio que nunca
+  /// le llegó.
+  final Map<String, List<(int, void Function(ChatResumen c))>> _sinAceptar = {};
+
+  /// Lo que devuelve un cambio que ya no se mandó porque otro lo reemplazó.
+  static final Object _omitido = Object();
+
+  /// Sube al cerrar sesión o al entrar otra cuenta. Lo que el servidor
+  /// responda después para la sesión anterior ya no se pinta ni se guarda:
+  /// la lista de una cuenta no debe aparecer en la de otra.
+  int _sesion = 0;
+
   /// Chats de los que se está saliendo: no deben reaparecer con una
   /// actualización antes de que el servidor confirme.
   final Set<String> _ocultos = {};
@@ -317,12 +332,24 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> iniciar(String memberId) async {
     if (_activo && _yo == memberId) return;
+    if (_yo != memberId) {
+      // Otra cuenta (o la misma después de cerrar sesión): se empieza de cero,
+      // sin nada de la anterior en memoria ni en camino.
+      detener();
+      _st = null;
+      _vaciar();
+    }
+    final sesion = _sesion;
     _activo = true;
     _yo = memberId;
     _registrado = false;
     try {
-      _st = await (abrirAlmacen ?? ChatStorage.abrir)(memberId);
+      final st = await (abrirAlmacen ?? ChatStorage.abrir)(memberId);
+      // Se cerró la sesión mientras se abría: no se carga nada.
+      if (sesion != _sesion) return;
+      _st = st;
       await _cargarLocal();
+      if (sesion != _sesion) return;
       if (_identidad != null && _miDispositivo != null) {
         // Este teléfono ya tiene sus llaves: lo guardado se ve de una vez y el
         // registro con el servidor sigue por detrás (al conectar). Lo que se
@@ -336,6 +363,7 @@ class ChatEngine extends ChangeNotifier {
       }
       // Primera vez en este teléfono: sin llaves registradas no hay con qué cifrar.
       await _registrarDispositivo();
+      if (sesion != _sesion) return;
       _registrado = true;
       listo = true;
       error = null;
@@ -343,6 +371,7 @@ class ChatEngine extends ChangeNotifier {
       await cargarChats();
       unawaited(_conectar());
     } catch (e) {
+      if (sesion != _sesion) return;
       error = e is MemberApiException ? e.message : 'No se pudo preparar el chat.';
       notifyListeners();
       _programarReintento();
@@ -370,15 +399,29 @@ class ChatEngine extends ChangeNotifier {
   /// Al cerrar sesión: se borran las claves y mensajes de este teléfono.
   Future<void> olvidar() async {
     detener();
-    _guardarLista?.cancel();
-    await _st?.borrarTodo();
+    // Primero se suelta todo (y se descarta lo que esté en camino): una
+    // respuesta que llegue mientras se borra el disco ya no se pinta ni se
+    // escribe en ningún lado.
+    final st = _st;
     _st = null;
+    _vaciar();
+    _yo = null;
+    await st?.borrarTodo();
+  }
+
+  /// Deja el motor sin nada de la cuenta que estaba (en memoria). Al subir
+  /// [_sesion], lo que siga en camino para ella se descarta al llegar.
+  void _vaciar() {
+    _sesion++;
+    _guardarLista?.cancel();
     _sesiones.clear();
     _dispositivos.clear();
     _mensajes.clear();
     _ultimos.clear();
     _pendientes.clear();
     _enVuelo.clear();
+    _sinAceptar.clear();
+    _filasDeCambios.clear();
     _ocultos.clear();
     _creaciones.clear();
     _lecturasPendientes.clear();
@@ -387,8 +430,10 @@ class ChatEngine extends ChangeNotifier {
     sinRed = false;
     listo = false;
     _registrado = false;
-    _yo = null;
     _identidad = null;
+    _spk = null;
+    _opks.clear();
+    _siguienteOpk = 1;
     _miDispositivo = null;
   }
 
@@ -516,11 +561,14 @@ class ChatEngine extends ChangeNotifier {
   /* ───────────── Chats ───────────── */
 
   Future<void> cargarChats() async {
+    final sesion = _sesion;
     final pedido = api.get<List<dynamic>>('/m/chat');
     try {
       // Con la lista ya a la vista, se actualiza por detrás con el indicador
       // de la esquina (sin alerta si no hay señal: lo de antes sigue sirviendo).
       final l = chatsCargados ? await Sincronia.I.seguir(pedido, silencioso: true) : await pedido;
+      // Se cerró la sesión mientras llegaba: esa lista ya no es de quien está.
+      if (sesion != _sesion) return;
       final nuevos = <ChatResumen>[];
       for (final e in l) {
         final c = _resumen((e as Map).cast<String, dynamic>());
@@ -540,6 +588,7 @@ class ChatEngine extends ChangeNotifier {
       notifyListeners();
       _guardarChatsLuego();
     } catch (e) {
+      if (sesion != _sesion) return;
       // Sin conexión se queda la lista anterior (con un aviso discreto).
       final red = Sincronia.esDeRed(e);
       if (!chatsCargados || sinRed != red) {
@@ -651,7 +700,9 @@ class ChatEngine extends ChangeNotifier {
     // Si ya existe, se entra sin preguntarle al servidor.
     final ya = directoCon(memberId);
     if (ya != null) return ya;
+    final sesion = _sesion;
     final r = await api.post<Map<String, dynamic>>('/m/chat/direct/$memberId');
+    if (sesion != _sesion) return r['id'] as String;
     final c = _poner(_resumen(r));
     notifyListeners();
     _guardarChatsLuego();
@@ -659,11 +710,13 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<String> crearGrupo(String titulo, List<String> ids, {bool canal = false}) async {
+    final sesion = _sesion;
     final r = await api.post<Map<String, dynamic>>('/m/chat/groups', {
       'title': titulo,
       'memberIds': ids,
       'kind': canal ? 'CHANNEL' : 'GROUP',
     });
+    if (sesion != _sesion) return r['id'] as String;
     final c = _poner(_resumen(r));
     notifyListeners();
     _guardarChatsLuego();
@@ -687,8 +740,11 @@ class ChatEngine extends ChangeNotifier {
     String? accion,
     VoidCallback? alAccion,
   }) {
+    final yo = _yo;
+    var sesion = _sesion;
     return optimista<Map<String, dynamic>>(
       aplicar: () {
+        sesion = _sesion;
         final antes = _creaciones[id];
         if (antes == null || antes.isCompleted) {
           final espera = Completer<void>();
@@ -710,13 +766,18 @@ class ChatEngine extends ChangeNotifier {
         }
         notifyListeners();
       },
-      tarea: () => api.post<Map<String, dynamic>>('/m/chat/groups', {
-        'id': id,
-        'title': titulo,
-        'memberIds': miembros.where((m) => m.id != _yo).map((m) => m.id).toList(),
-        'kind': canal ? 'CHANNEL' : 'GROUP',
-      }),
+      // Un reintento que cae después de cerrar sesión ya no sale: lo crearía
+      // con la cuenta que esté ahora.
+      tarea: () => sesion != _sesion
+          ? Future.value(const <String, dynamic>{})
+          : api.post<Map<String, dynamic>>('/m/chat/groups', {
+              'id': id,
+              'title': titulo,
+              'memberIds': miembros.where((m) => m.id != yo).map((m) => m.id).toList(),
+              'kind': canal ? 'CHANNEL' : 'GROUP',
+            }),
       confirmar: (r) {
+        if (sesion != _sesion) return;
         _poner(_resumen(r));
         final espera = _creaciones.remove(id);
         if (espera != null && !espera.isCompleted) espera.complete();
@@ -726,6 +787,7 @@ class ChatEngine extends ChangeNotifier {
         if (omitidos.isNotEmpty) alOmitir?.call(omitidos);
       },
       revertir: (_) {
+        if (sesion != _sesion) return;
         chats.removeWhere((c) => c.id == id && c.creando);
         final espera = _creaciones.remove(id);
         if (espera != null && !espera.isCompleted) espera.completeError(StateError('El grupo no se creó.'));
@@ -738,9 +800,10 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<void> refrescarChat(String id) async {
+    final sesion = _sesion;
     try {
       final r = await api.get<Map<String, dynamic>>('/m/chat/$id');
-      if (_ocultos.contains(id)) return;
+      if (sesion != _sesion || _ocultos.contains(id)) return;
       _poner(_resumen(r));
       notifyListeners();
       _guardarChatsLuego();
@@ -750,52 +813,86 @@ class ChatEngine extends ChangeNotifier {
   /* ───────────── Cambios inmediatos sobre un chat ───────────── */
 
   /// Un cambio que se ve en el acto: el servidor lo confirma por detrás y, si
-  /// lo rechaza, vuelve exactamente a como estaba (con el aviso de
+  /// lo rechaza, vuelve a lo que tiene el servidor (con el aviso de
   /// [optimista]). Dos cambios seguidos sobre lo mismo (archivar y deshacer)
-  /// salen en orden y manda el último.
-  Future<bool> _cambio<T>({
+  /// salen en orden y manda el último: uno que ya fue reemplazado no se
+  /// manda, ni siquiera en un reintento, para que el último llegue de último.
+  ///
+  /// [recordar] guarda lo de antes cada vez que se aplica (también al tocar
+  /// "Reintentar"); [parche] se vuelve a aplicar sobre cada lista nueva que
+  /// llegue mientras tanto, así que no debe recordar nada.
+  Future<bool> _cambio({
     required String chatId,
     required String campo,
+    void Function(ChatResumen c)? recordar,
     required void Function(ChatResumen c) parche,
     void Function(ChatResumen c)? mover,
     required void Function(ChatResumen c) deshacer,
-    required Future<T> Function() tarea,
-    void Function(ChatResumen c, T r)? confirmar,
+    required Future<dynamic> Function() tarea,
+    void Function(ChatResumen c, dynamic r)? confirmar,
     required String queFallo,
   }) {
     final clave = '$chatId|$campo';
     var mio = 0;
-    return optimista<T>(
+    var sesion = _sesion;
+    return optimista<dynamic>(
       aplicar: () {
         mio = ++_turno;
+        sesion = _sesion;
         final c = chat(chatId);
         if (c != null) {
+          recordar?.call(c);
           parche(c);
           mover?.call(c);
         }
         _enVuelo[clave] = (mio, parche);
+        (_sinAceptar[clave] ??= []).add((mio, deshacer));
         notifyListeners();
       },
       tarea: () {
         final antes = _filasDeCambios[clave] ?? Future<void>.value();
-        final esta = antes.then((_) => tarea());
+        // Se revisa justo antes de salir, también en cada reintento: si
+        // entretanto se pidió otro cambio sobre lo mismo (o ya se resolvió
+        // uno posterior, o se cerró la sesión), este ya no se manda. Si
+        // saliera después, el servidor se quedaría con lo que la persona ya
+        // deshizo.
+        final esta = antes.then<dynamic>(
+          (_) => _enVuelo[clave]?.$1 == mio ? tarea() : Future<dynamic>.value(_omitido),
+        );
         _filasDeCambios[clave] = esta.then((_) {}, onError: (Object _) {});
         return esta;
       },
       confirmar: (r) {
+        if (sesion != _sesion) return;
+        // No salió: su deshacer queda guardado por si el último también falla.
+        if (identical(r, _omitido)) return;
+        // El servidor ya tiene este valor: lo anterior ya no hay que deshacerlo.
+        _sinAceptar[clave]?.removeWhere((e) => e.$1 <= mio);
         final ultimo = _enVuelo[clave]?.$1 == mio;
-        if (ultimo) _enVuelo.remove(clave);
+        if (ultimo) {
+          _enVuelo.remove(clave);
+          _sinAceptar.remove(clave);
+        }
         final c = chat(chatId);
         if (c != null && ultimo) confirmar?.call(c, r);
         notifyListeners();
         _guardarChatsLuego();
       },
       revertir: (_) {
-        // Si después se pidió otro cambio sobre lo mismo, manda ese.
+        if (sesion != _sesion) return;
+        // Si después se pidió otro cambio sobre lo mismo, manda ese (y el
+        // deshacer de este queda guardado por si ese también falla).
         if (_enVuelo[clave]?.$1 != mio) return;
         _enVuelo.remove(clave);
+        // Del último hacia atrás, todo lo que el servidor no aceptó: queda el
+        // último valor que sí aceptó, o el de antes de empezar.
+        final sinAceptar = _sinAceptar.remove(clave) ?? const [];
         final c = chat(chatId);
-        if (c != null) deshacer(c);
+        if (c != null) {
+          for (final e in sinAceptar.reversed) {
+            e.$2(c);
+          }
+        }
         notifyListeners();
       },
       queFallo: queFallo,
@@ -814,11 +911,11 @@ class ChatEngine extends ChangeNotifier {
       _ => null,
     };
     ({bool si, DateTime? hasta})? antes;
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'silencio',
+      recordar: (c) => antes = (si: c.silenciado, hasta: c.silenciadoHasta),
       parche: (c) {
-        antes ??= (si: c.silenciado, hasta: c.silenciadoHasta);
         c.silenciado = true;
         c.silenciadoHasta = hasta;
       },
@@ -839,11 +936,11 @@ class ChatEngine extends ChangeNotifier {
 
   Future<bool> dejarDeSilenciar(String chatId) {
     ({bool si, DateTime? hasta})? antes;
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'silencio',
+      recordar: (c) => antes = (si: c.silenciado, hasta: c.silenciadoHasta),
       parche: (c) {
-        antes ??= (si: c.silenciado, hasta: c.silenciadoHasta);
         c.silenciado = false;
         c.silenciadoHasta = null;
       },
@@ -860,7 +957,7 @@ class ChatEngine extends ChangeNotifier {
   /// (por ejemplo, ya hay tres), vuelve al mismo lugar.
   Future<bool> fijar(String chatId, bool si) {
     var donde = -1;
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'fijado',
       parche: (c) => c.fijado = si,
@@ -888,7 +985,7 @@ class ChatEngine extends ChangeNotifier {
 
   /// Archiva o saca de Archivados. Un mensaje nuevo de otra persona lo saca
   /// solo (el servidor hace lo mismo).
-  Future<bool> archivar(String chatId, bool si) => _cambio<dynamic>(
+  Future<bool> archivar(String chatId, bool si) => _cambio(
         chatId: chatId,
         campo: 'archivo',
         parche: (c) => c.archivado = si,
@@ -903,13 +1000,11 @@ class ChatEngine extends ChangeNotifier {
   /// Cambia el nombre de un grupo o canal (solo administradores).
   Future<bool> renombrar(String chatId, String titulo) {
     ({String? t})? antes;
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'titulo',
-      parche: (c) {
-        antes ??= (t: c.title);
-        c.title = titulo;
-      },
+      recordar: (c) => antes = (t: c.title),
+      parche: (c) => c.title = titulo,
       deshacer: (c) {
         final a = antes;
         if (a != null) c.title = a.t;
@@ -932,7 +1027,7 @@ class ChatEngine extends ChangeNotifier {
     void Function(List<String> omitidos)? alOmitir,
   }) {
     final ids = nuevos.map((m) => m.id).toList();
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'agregar:${ids.join(',')}',
       parche: (c) {
@@ -972,7 +1067,7 @@ class ChatEngine extends ChangeNotifier {
   Future<bool> sacarMiembro(String chatId, String memberId) {
     final c0 = chat(chatId);
     final nombre = c0 == null ? null : _miembro(c0, memberId)?.displayName;
-    return _cambio<dynamic>(
+    return _cambio(
       chatId: chatId,
       campo: 'sacar:$memberId',
       parche: (c) => _miembro(c, memberId)?.saliendo = true,
@@ -988,7 +1083,7 @@ class ChatEngine extends ChangeNotifier {
   }
 
   /// Nombra o quita de administrador.
-  Future<bool> cambiarRol(String chatId, String memberId, bool admin) => _cambio<dynamic>(
+  Future<bool> cambiarRol(String chatId, String memberId, bool admin) => _cambio(
         chatId: chatId,
         campo: 'rol:$memberId',
         parche: (c) {
@@ -1013,8 +1108,11 @@ class ChatEngine extends ChangeNotifier {
   Future<bool> salir(String chatId) {
     ChatResumen? quitado;
     var donde = 0;
+    final yo = _yo;
+    var sesion = _sesion;
     return optimista<dynamic>(
       aplicar: () {
+        sesion = _sesion;
         final c = chat(chatId);
         _ocultos.add(chatId);
         if (c == null) return;
@@ -1023,14 +1121,17 @@ class ChatEngine extends ChangeNotifier {
         chats.remove(c);
         notifyListeners();
       },
-      tarea: () => api.delete<dynamic>('/m/chat/$chatId/members/$_yo'),
+      // Un reintento que cae después de cerrar sesión ya no sale.
+      tarea: () => sesion != _sesion ? Future<dynamic>.value() : api.delete<dynamic>('/m/chat/$chatId/members/$yo'),
       confirmar: (_) {
+        if (sesion != _sesion) return;
         _ocultos.remove(chatId);
         chats.removeWhere((c) => c.id == chatId);
         notifyListeners();
         _guardarChatsLuego();
       },
       revertir: (_) {
+        if (sesion != _sesion) return;
         _ocultos.remove(chatId);
         final c = quitado;
         if (c != null && chat(chatId) == null) chats.insert(donde.clamp(0, chats.length), c);
@@ -1120,14 +1221,19 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<void> _despachar(MensajeLocal m) async {
+    // Si se cierra la sesión a mitad de camino, el mensaje no sale con la
+    // cuenta que entre después ni se escribe en su almacén.
+    final sesion = _sesion;
     try {
       // Archivo: se cifra y se sube primero (una sola vez).
       if (m.media != null && m.media!['url'] == null) {
         final ruta = m.media!['local'] as String?;
         if (ruta == null) throw StateError('Falta el archivo.');
         final c = await cifrarArchivo(await File(ruta).readAsBytes());
+        if (sesion != _sesion) return;
         final form = FormData.fromMap({'file': MultipartFile.fromBytes(c.datos, filename: 'cifrado.bin')});
         final r = await api.upload<Map<String, dynamic>>('/m/chat/media', form);
+        if (sesion != _sesion) return;
         m.media = {...m.media!, 'url': r['url'], 'clave': c.clave, 'nonce': c.nonce, 'sha': c.sha};
         await _guardarChat(m.chatId);
       }
@@ -1140,7 +1246,10 @@ class ChatEngine extends ChangeNotifier {
         if (m.texto != null) 'x': m.texto,
         if (m.media != null) 'm': Map.of(m.media!)..remove('local'),
       }));
-      final r = await _enCola(() => _enviarCifrado(m.chatId, m.id, carga));
+      final r = await _enCola(() {
+        if (sesion != _sesion) throw StateError('Se cerró la sesión.');
+        return _enviarCifrado(m.chatId, m.id, carga);
+      });
       m.creado = DateTime.parse(r['createdAt'] as String).toLocal();
       if (m.estado == EstadoMensaje.enviando || m.estado == EstadoMensaje.fallido) {
         m.estado = EstadoMensaje.enviado;
@@ -1154,6 +1263,7 @@ class ChatEngine extends ChangeNotifier {
       m.estado = EstadoMensaje.fallido;
       _pendientes.remove('${m.chatId}/${m.id}');
     }
+    if (sesion != _sesion) return;
     await _guardarChat(m.chatId);
     await _guardarIndice();
     notifyListeners();
@@ -1233,13 +1343,18 @@ class ChatEngine extends ChangeNotifier {
 
   Future<void> _conectar() async {
     if (!_activo) return;
+    // Si se cierra la sesión mientras tanto, esta conexión no sigue ni se
+    // reprograma: la cuenta que entre abre la suya.
+    final sesion = _sesion;
     try {
       // Al abrir con llaves guardadas, el registro quedó para este momento.
       if (!_registrado) {
         await _registrarDispositivo();
+        if (sesion != _sesion) return;
         _registrado = true;
       }
       await _sincronizar();
+      if (sesion != _sesion) return;
       _corte = CancelToken();
       final r = await api.stream('/m/chat/stream', cancel: _corte);
       conectado = true;
@@ -1276,6 +1391,7 @@ class ChatEngine extends ChangeNotifier {
     } catch (_) {
       // Se corta la conexión: se reintenta.
     }
+    if (sesion != _sesion) return;
     _revision?.cancel();
     conectado = false;
     notifyListeners();
@@ -1316,10 +1432,13 @@ class ChatEngine extends ChangeNotifier {
 
   /// Lo que llegó mientras no había conexión.
   Future<void> _sincronizar() async {
+    final sesion = _sesion;
     final l = await api.get<List<dynamic>>('/m/chat/inbox');
     for (final e in l) {
+      if (sesion != _sesion) return;
       await _recibir((e as Map).cast<String, dynamic>(), confirmar: false);
     }
+    if (sesion != _sesion) return;
     if (l.isNotEmpty) {
       await api.post<void>('/m/chat/inbox/ack', {
         'messageIds': l.map((e) => (e as Map)['messageId']).toList(),
@@ -1335,9 +1454,15 @@ class ChatEngine extends ChangeNotifier {
     final creado = DateTime.parse(d['createdAt'] as String).toLocal();
     final texto = d['ciphertext'] as String?;
     if (texto == null) return;
+    // Llegó para la sesión de antes: no se descifra con las llaves de otra
+    // cuenta ni se guarda en su almacén.
+    final sesion = _sesion;
     MensajeLocal m;
     try {
-      final carga = await _enCola(() => _descifrar(autor, dev, Sobre.decodificar(texto)));
+      final carga = await _enCola(() {
+        if (sesion != _sesion) throw StateError('Se cerró la sesión.');
+        return _descifrar(autor, dev, Sobre.decodificar(texto));
+      });
       final j = jsonDecode(utf8.decode(carga)) as Map<String, dynamic>;
       m = MensajeLocal(
         id: id,
@@ -1362,6 +1487,7 @@ class ChatEngine extends ChangeNotifier {
         creado: creado,
       );
     }
+    if (sesion != _sesion) return;
     await _alLlegar(m, confirmar: confirmar);
   }
 
@@ -1668,8 +1794,9 @@ class ChatEngine extends ChangeNotifier {
     Map<String, List<MensajeLocal>> mensajes = const {},
   }) {
     detener();
-    _guardarLista?.cancel();
     _st = null;
+    // Como una sesión nueva: lo que quedó en camino de antes se descarta.
+    _vaciar();
     _yo = yo;
     _registrado = true;
     listo = true;
@@ -1677,20 +1804,8 @@ class ChatEngine extends ChangeNotifier {
     conectado = true;
     chatAbierto = null;
     chatsCargados = true;
-    sinRed = false;
     _cola = Future.value();
-    _sesiones.clear();
-    _dispositivos.clear();
-    _pendientes.clear();
-    _enVuelo.clear();
-    _filasDeCambios.clear();
-    _ocultos.clear();
-    _creaciones.clear();
-    _lecturasPendientes.clear();
-    _mensajes
-      ..clear()
-      ..addAll(mensajes.map((k, v) => MapEntry(k, [...v])));
-    _ultimos.clear();
+    _mensajes.addAll(mensajes.map((k, v) => MapEntry(k, [...v])));
     for (final e in _mensajes.entries) {
       if (e.value.isNotEmpty) _ultimos[e.key] = e.value.last;
     }

@@ -1,9 +1,11 @@
 import 'package:admin_app/core/ajustes/ajustes_app.dart';
+import 'package:admin_app/core/sync/sincronia.dart';
 import 'package:admin_app/core/widgets/fluidez.dart';
 import 'package:admin_app/member/member_models.dart';
 import 'package:admin_app/member/member_widgets.dart';
 import 'package:admin_app/member/muro_almacen.dart';
 import 'package:admin_app/member/screens/muro.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -101,6 +103,96 @@ void main() {
       expect(find.byType(Esqueleto), findsNothing);
       await avanzar(t, const Duration(seconds: 2));
       expect(find.text('Una petición'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('un refresco por detrás no recorta lo que ya se cargó más abajo ni mueve la lectura', (t) async {
+      await abrirMemoria();
+      final ahora = DateTime.now();
+      hermano.al('GET', '/m/feed', (o) {
+        final antes = o.queryParameters['before'];
+        final desde = antes == null ? 0 : 20;
+        return pagina([
+          for (var i = desde; i < desde + 20; i++)
+            postJson('p$i', body: 'Post $i', autorId: 'a$i', autor: 'Autor $i', creada: ahora.subtract(Duration(hours: i + 1))),
+        ], hasMore: antes == null);
+      });
+      hermano.al('GET', '/m/prayers/urgent', (_) => <Object>[]);
+      hermano.al('PUT', RegExp(r'^/m/members/[^/]+/mute$'), (_) => {'muted': true});
+      await abrirMuro(t);
+      final lista = find.byType(Scrollable).first;
+      await t.scrollUntilVisible(find.text('Post 30'), 400, scrollable: lista);
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Post 30'), findsOneWidget, reason: 'ya se cargó la segunda página');
+      final pedidos = hermano.de('GET', '/m/feed').length;
+      final posicion = t.state<ScrollableState>(lista).position.pixels;
+
+      // Silenciar a alguien de más abajo pide un refresco por detrás.
+      MuroAlmacen.I.silenciar('a31', on: true, nombre: 'Autor 31');
+      await avanzar(t, const Duration(seconds: 2));
+
+      final nuevos = hermano.de('GET', '/m/feed').skip(pedidos).toList();
+      expect(nuevos, isNotEmpty, reason: 'se refrescó por detrás');
+      expect(nuevos.every((o) => o.queryParameters['before'] == null), isTrue, reason: 'pidió solo la primera página');
+      expect(find.text('Post 30'), findsOneWidget, reason: 'lo de la segunda página sigue ahí');
+      expect(find.text('Post 31'), findsNothing, reason: 'lo silenciado sí se va');
+      expect(t.state<ScrollableState>(lista).position.pixels, closeTo(posicion, 1), reason: 'no salta');
+      await dejarTerminar(t);
+    });
+
+    testWidgets('si se publicó más de una página desde la última carga, el refresco por detrás no deja un hueco', (t) async {
+      await abrirMemoria();
+      final ahora = DateTime.now();
+      // El servidor pagina de verdad: 20 por página, de la más nueva a la más vieja.
+      var todas = [
+        for (var i = 0; i < 40; i++)
+          postJson('p$i', body: 'Post $i', autorId: 'a$i', autor: 'Autor $i', creada: ahora.subtract(Duration(hours: i + 1))),
+      ];
+      hermano.al('GET', '/m/feed', (o) {
+        final antes = o.queryParameters['before'] as String?;
+        final hasta = antes == null ? null : DateTime.parse(antes);
+        final l = [
+          for (final p in todas)
+            if (hasta == null || DateTime.parse(p['createdAt'] as String).isBefore(hasta)) p,
+        ];
+        return pagina(l.take(20).toList(), hasMore: l.length > 20);
+      });
+      hermano.al('GET', '/m/prayers/urgent', (_) => <Object>[]);
+      hermano.al('PUT', RegExp(r'^/m/members/[^/]+/mute$'), (_) => {'muted': true});
+      await abrirMuro(t);
+      final lista = find.byType(Scrollable).first;
+      await t.scrollUntilVisible(find.text('Post 30'), 400, scrollable: lista);
+      await avanzar(t, const Duration(milliseconds: 300));
+      final posicion = t.state<ScrollableState>(lista).position.pixels;
+
+      // Mientras se leía, otros publicaron 25 cosas: más de lo que cabe en una página.
+      todas = [
+        for (var i = 0; i < 25; i++)
+          postJson('n$i', body: 'Nueva $i', autorId: 'b$i', autor: 'Otro $i', creada: ahora.subtract(Duration(minutes: i + 1))),
+        ...todas,
+      ];
+      final pedidos = hermano.de('GET', '/m/feed').length;
+      MuroAlmacen.I.silenciar('a31', on: true, nombre: 'Autor 31');
+      await avanzar(t, const Duration(seconds: 2));
+      expect(hermano.de('GET', '/m/feed').length, greaterThan(pedidos), reason: 'se refrescó por detrás');
+      expect(find.text('Post 30'), findsOneWidget, reason: 'sigue donde iba leyendo');
+      expect(find.text('Post 31'), findsNothing, reason: 'lo silenciado sí se va');
+      expect(t.state<ScrollableState>(lista).position.pixels, closeTo(posicion, 1), reason: 'no salta');
+
+      // Arriba no quedaron pegadas las 20 más nuevas con un hueco antes de las de antes.
+      t.state<ScrollableState>(lista).position.jumpTo(0);
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Post 0'), findsOneWidget);
+      expect(find.text('Nueva 0'), findsNothing);
+
+      // Al refrescar arriba llega todo lo nuevo y, bajando, sin saltarse nada.
+      await t.fling(find.text('Post 0'), const Offset(0, 400), 1000);
+      await avanzar(t, const Duration(seconds: 2));
+      expect(find.text('Nueva 0'), findsOneWidget);
+      await t.scrollUntilVisible(find.text('Nueva 22'), 400, scrollable: lista);
+      expect(find.text('Nueva 22'), findsOneWidget);
+      await t.scrollUntilVisible(find.text('Post 0'), 400, scrollable: lista);
+      expect(find.text('Post 0'), findsOneWidget);
       await dejarTerminar(t);
     });
   });
@@ -438,6 +530,179 @@ void main() {
       expect(find.text('Comentar · 1'), findsOneWidget);
       expect(t.widget<TextField>(find.byType(TextField)).controller!.text, 'Este no llega', reason: 'lo escrito vuelve a la caja');
       expect(find.text('No se publicó tu comentario. Escribe el comentario.'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('un comentario confirmado no se pierde si después llega un detalle que salió antes', (t) async {
+      await abrirMemoria();
+      muroCon(() => [postJson('p1', body: 'Culto del domingo', commentCount: 1)]);
+      hermano.al(
+        'GET',
+        '/m/posts/p1',
+        (_) => postJson('p1', body: 'Culto del domingo', commentCount: 1, comments: [comentarioJson('c0', 'Qué bendición')]),
+        demora: const Duration(seconds: 3),
+      );
+      hermano.al(
+        'POST',
+        '/m/posts/p1/comments',
+        (o) => comentarioJson((o.data as Map)['id'] as String, 'Gloria a Dios', mine: true),
+        demora: const Duration(milliseconds: 500),
+      );
+      await abrirMuro(t);
+      await irA(t, '/m/post/p1');
+      await t.enterText(find.byType(TextField), 'Gloria a Dios');
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(seconds: 1));
+      expect(find.text('Gloria a Dios'), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_rounded), findsNothing, reason: 'ya se confirmó');
+
+      await avanzar(t, const Duration(seconds: 3));
+      expect(find.text('Qué bendición'), findsOneWidget, reason: 'llegó el detalle');
+      expect(find.text('Gloria a Dios'), findsOneWidget, reason: 'el detalle salió antes y no lo conocía');
+      expect(find.text('Comentar · 2'), findsOneWidget);
+
+      // Un refresco que sale después y lo trae no lo duplica.
+      final id = (hermano.de('POST', '/m/posts/p1/comments').single.data as Map)['id'] as String;
+      var conElComentario = true;
+      hermano.al(
+        'GET',
+        '/m/posts/p1',
+        (_) => postJson('p1', body: 'Culto del domingo', commentCount: conElComentario ? 2 : 1, comments: [
+          comentarioJson('c0', 'Qué bendición'),
+          if (conElComentario) comentarioJson(id, 'Gloria a Dios', mine: true),
+        ]),
+      );
+      final antes = hermano.de('GET', '/m/posts/p1').length;
+      await t.fling(find.text('Culto del domingo'), const Offset(0, 400), 1000);
+      await avanzar(t, const Duration(seconds: 2));
+      expect(hermano.de('GET', '/m/posts/p1').length, greaterThan(antes), reason: 'se refrescó');
+      expect(find.text('Gloria a Dios'), findsOneWidget);
+
+      // Y si otro refresco ya no lo trae (lo borró el autor de la publicación), se va.
+      conElComentario = false;
+      await t.fling(find.text('Culto del domingo'), const Offset(0, 400), 1000);
+      await avanzar(t, const Duration(seconds: 2));
+      expect(find.text('Gloria a Dios'), findsNothing);
+      expect(find.text('Comentar · 1'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('si un refresco le gana a la carga lenta, la respuesta vieja no quita el comentario confirmado', (t) async {
+      await abrirMemoria();
+      muroCon(() => [postJson('p1', body: 'Culto del domingo')]);
+      final enServidor = <Map<String, dynamic>>[];
+      // Los refrescos responden rápido y ya traen lo que se haya comentado.
+      hermano.al(
+        'GET',
+        '/m/posts/p1',
+        (_) => postJson('p1', body: 'Culto del domingo', commentCount: enServidor.length, comments: List.of(enServidor)),
+      );
+      // La primera carga es lenta y salió antes del comentario.
+      hermano.al('GET', '/m/posts/p1', (_) => postJson('p1', body: 'Culto del domingo'),
+          demora: const Duration(seconds: 3), veces: 1);
+      hermano.al('POST', '/m/posts/p1/comments', (o) {
+        final d = o.data as Map;
+        final c = comentarioJson(d['id'] as String, d['body'] as String, mine: true);
+        enServidor.add(c);
+        return c;
+      }, demora: const Duration(milliseconds: 300));
+      await abrirMuro(t);
+      await irA(t, '/m/post/p1');
+      await t.enterText(find.byType(TextField), 'Gloria a Dios');
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(seconds: 1));
+      expect(find.byIcon(Icons.schedule_rounded), findsNothing, reason: 'ya se confirmó');
+      expect(hermano.de('GET', '/m/posts/p1'), hasLength(1), reason: 'la carga lenta sigue en camino');
+
+      await t.fling(find.text('Culto del domingo'), const Offset(0, 400), 1000);
+      await avanzar(t, const Duration(milliseconds: 800));
+      expect(hermano.de('GET', '/m/posts/p1'), hasLength(2), reason: 'la carga lenta sigue en camino y el refresco ya volvió');
+      expect(find.text('Gloria a Dios'), findsOneWidget);
+
+      // Llega la respuesta de la carga lenta, que no conocía el comentario.
+      await avanzar(t, const Duration(seconds: 3));
+      expect(find.text('Gloria a Dios'), findsOneWidget);
+      expect(find.text('Comentar · 1'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('si el comentario queda en duda y sí llegó, aparece, la caja se limpia y "Reintentar" no lo repite', (t) async {
+      await abrirMemoria();
+      muroCon(() => [postJson('p1', body: 'Culto del domingo')]);
+      final enServidor = <Map<String, dynamic>>[];
+      hermano.al(
+        'GET',
+        '/m/posts/p1',
+        (_) => postJson('p1', body: 'Culto del domingo', commentCount: enServidor.length, comments: List.of(enServidor)),
+      );
+      // Llega y se guarda, pero la respuesta se pierde (se agota la espera).
+      hermano.al('POST', '/m/posts/p1/comments', (o) {
+        final d = o.data as Map;
+        enServidor.add(comentarioJson(d['id'] as String, d['body'] as String, mine: true));
+        throw DioException(requestOptions: o, type: DioExceptionType.receiveTimeout);
+      }, demora: const Duration(milliseconds: 500));
+      await abrirMuro(t);
+      await irA(t, '/m/post/p1');
+      await t.enterText(find.byType(TextField), 'Amén, hermanos');
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(seconds: 1));
+
+      expect(find.textContaining('No se publicó tu comentario'), findsOneWidget);
+      expect(hermano.de('POST', '/m/posts/p1/comments'), hasLength(1), reason: 'pudo haber llegado: no se repite solo');
+      expect(find.text('Amén, hermanos'), findsOneWidget, reason: 'el refresco mostró que sí quedó publicado');
+      expect(t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty, reason: 'ya no hay nada que reenviar');
+      expect(find.text('Comentar · 1'), findsOneWidget);
+
+      await t.tap(find.text('Reintentar'));
+      await avanzar(t, const Duration(seconds: 1));
+      expect(hermano.de('POST', '/m/posts/p1/comments'), hasLength(1), reason: 'ya estaba publicado');
+      expect(find.text('Amén, hermanos'), findsOneWidget);
+      expect(find.text('Comentar · 1'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('volver a enviar el mismo texto tras un fallo en duda usa el mismo id; otro texto, otro id', (t) async {
+      await abrirMemoria();
+      muroCon(() => [postJson('p1', body: 'Culto del domingo')]);
+      hermano.al('GET', '/m/posts/p1', (_) => postJson('p1', body: 'Culto del domingo'));
+      hermano.al(
+        'POST',
+        '/m/posts/p1/comments',
+        (o) => comentarioJson((o.data as Map)['id'] as String, (o.data as Map)['body'] as String, mine: true),
+      );
+      hermano.al(
+        'POST',
+        '/m/posts/p1/comments',
+        (o) => throw DioException(requestOptions: o, type: DioExceptionType.receiveTimeout),
+        demora: const Duration(milliseconds: 500),
+        veces: 1,
+      );
+      await abrirMuro(t);
+      await irA(t, '/m/post/p1');
+      await t.enterText(find.byType(TextField), 'Gloria a Dios');
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(seconds: 1));
+      expect(find.textContaining('No se publicó tu comentario'), findsOneWidget);
+      expect(t.widget<TextField>(find.byType(TextField)).controller!.text, 'Gloria a Dios', reason: 'no llegó: el texto vuelve');
+
+      // Se quita el aviso para tocar Enviar (no su "Reintentar", que queda encima).
+      Sincronia.avisos.currentState!.removeCurrentSnackBar();
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Reintentar'), findsNothing);
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(milliseconds: 500));
+      var envios = hermano.de('POST', '/m/posts/p1/comments');
+      expect(envios, hasLength(2));
+      expect((envios[1].data as Map)['id'], (envios[0].data as Map)['id'], reason: 'el mismo comentario no se duplica');
+      expect(find.text('Gloria a Dios'), findsOneWidget);
+      expect(find.text('Comentar · 1'), findsOneWidget);
+
+      await t.enterText(find.byType(TextField), 'Gloria a Dios');
+      await t.tap(find.byTooltip('Enviar'));
+      await avanzar(t, const Duration(milliseconds: 500));
+      envios = hermano.de('POST', '/m/posts/p1/comments');
+      expect(envios, hasLength(3));
+      expect((envios[2].data as Map)['id'], isNot((envios[0].data as Map)['id']), reason: 'ya se confirmó: es uno nuevo');
       await dejarTerminar(t);
     });
 

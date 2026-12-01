@@ -156,31 +156,43 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     if (o != null) _data = o;
   }
 
+  /// Cambia el estado aunque la pantalla ya se haya cerrado y solo repinta si
+  /// se ve. Una acción que falla después de salir debe soltar su marca de "en
+  /// curso": si no, el "Reintentar" del aviso chocaba con ella y no hacía
+  /// nada (por ejemplo, una sesión sospechosa que nunca se cerraba).
+  void _cambiar(VoidCallback f) {
+    if (mounted) {
+      setState(f);
+    } else {
+      f();
+    }
+  }
+
   Future<void> _renombrar(LinkedDevice d) async {
     if (_enCurso.containsKey(d.id)) return;
     final nombre = await showDialog<String>(
       context: context,
       builder: (_) => _DialogoNombre(inicial: d.customName ?? d.deviceName),
     );
-    final limpio = nombre?.trim() ?? '';
-    if (limpio.isEmpty || limpio == d.name || !mounted) return;
+    if (nombre == null || !mounted) return;
+    final limpio = nombre.trim();
+    // Dejarlo vacío devuelve el nombre propio del equipo: el servidor borra
+    // el personalizado. Solo no hay nada que hacer si ya no tenía uno.
+    final sinPropio = (d.customName?.trim() ?? '').isEmpty;
+    if (limpio.isEmpty ? sinPropio : limpio == d.name) return;
+    final visible = limpio.isEmpty ? d.deviceName : limpio;
     // Cambiar el nombre es seguro: se ve enseguida y se deshace si falla.
     await optimista<LinkedOverview>(
-      aplicar: () {
-        if (mounted) setState(() => _enCurso[d.id] = _EnCurso.nombre(limpio));
-      },
+      aplicar: () => _cambiar(() => _enCurso[d.id] = _EnCurso.nombre(visible)),
       tarea: () => conMotivo(() => Locator.linkedDevices.rename(d.id, limpio)),
       confirmar: (o) {
-        if (!mounted) return;
-        setState(() {
+        _cambiar(() {
           _enCurso.remove(d.id);
           _confirmado(o);
         });
-        _load(sondeo: true);
+        if (mounted) _load(sondeo: true);
       },
-      revertir: (_) {
-        if (mounted) setState(() => _enCurso.remove(d.id));
-      },
+      revertir: (_) => _cambiar(() => _enCurso.remove(d.id)),
       queFallo: 'No se pudo cambiar el nombre',
     );
   }
@@ -196,11 +208,12 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
     required String listo,
   }) async {
     if (_enCurso.containsKey(d.id)) return;
-    if (mounted) setState(() => _enCurso[d.id] = _EnCurso(etiqueta));
+    _cambiar(() => _enCurso[d.id] = _EnCurso(etiqueta));
     LinkedOverview? o;
     final ok = await esperarServidor(
       tarea: () async => o = await tarea(),
       queFallo: queFallo,
+      // Sirve aunque ya se haya salido de la pantalla.
       reintentar: () => _esperar(
         d,
         etiqueta: etiqueta,
@@ -209,12 +222,10 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
         listo: listo,
       ),
     );
-    if (mounted) {
-      setState(() {
-        _enCurso.remove(d.id);
-        if (ok) _confirmado(o);
-      });
-    }
+    _cambiar(() {
+      _enCurso.remove(d.id);
+      if (ok) _confirmado(o);
+    });
     if (ok) {
       avisarListo(listo);
       if (mounted) _load(sondeo: true);
@@ -292,27 +303,38 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
   /// solicitud pudo vencer o resolverse en otro lado, y nunca se dice
   /// "aprobado" sin que lo esté. Mientras tanto la tarjeta dice qué pasa y sus
   /// botones no se pueden volver a tocar.
-  Future<void> _resolverOtra(PanelAccessRequest r, bool aprobar) async {
+  ///
+  /// Con [reintento] (el botón del aviso) no se vuelve a preguntar si se
+  /// rechaza, porque ya se confirmó; aprobar sí vuelve a pedir la huella o el
+  /// PIN. Funciona aunque la pantalla ya se haya cerrado.
+  Future<void> _resolverOtra(
+    PanelAccessRequest r,
+    bool aprobar, {
+    bool reintento = false,
+  }) async {
     if (_enCurso.containsKey(r.id)) return;
+    final ctx = mounted ? context : contextoRaiz();
+    if (ctx == null) return;
     if (!aprobar &&
+        !reintento &&
         !await confirmarAccion(
-          context,
+          ctx,
           titulo: '¿Rechazar este acceso?',
           texto: '"${r.deviceName}" de ${r.accountName} no podrá entrar.',
           boton: 'Rechazar',
         )) {
       return;
     }
-    if (!mounted) return;
-    if (aprobar &&
-        !await confirmarIdentidad(
-          context,
-          'Confirma que eres tú para aprobar el acceso',
-        )) {
-      return;
+    if (aprobar) {
+      if (!ctx.mounted) return;
+      if (!await confirmarIdentidad(
+        ctx,
+        'Confirma que eres tú para aprobar el acceso',
+      )) {
+        return;
+      }
     }
-    if (!mounted) return;
-    setState(
+    _cambiar(
       () => _enCurso[r.id] = _EnCurso(aprobar ? 'Aprobando…' : 'Rechazando…'),
     );
     final ok = await esperarServidor(
@@ -324,13 +346,10 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
           : 'No se pudo rechazar el acceso',
       // Volver a intentarlo solo tiene sentido si no hubo respuesta; si el
       // servidor dijo que ya no está pendiente, el refresco lo muestra.
-      reintentar: () {
-        if (mounted) _resolverOtra(r, aprobar);
-      },
+      reintentar: () => _resolverOtra(r, aprobar, reintento: true),
       reintentarSoloSinRed: true,
     );
-    if (!mounted) return;
-    setState(() {
+    _cambiar(() {
       _enCurso.remove(r.id);
       if (ok) {
         _version++;
@@ -342,7 +361,7 @@ class _LinkedDevicesScreenState extends State<LinkedDevicesScreen> {
       // La memoria del teléfono también la olvida.
       Locator.linkedDevices.panelRequests(enCache: (_) {}).ignore();
     }
-    await _load(sondeo: true);
+    if (mounted) await _load(sondeo: true);
   }
 
   @override

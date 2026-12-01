@@ -1,11 +1,62 @@
 // Datos y atajos compartidos por las pruebas de seguridad, soporte y
 // hermanos del modo administración.
+import 'package:admin_app/core/router.dart';
 import 'package:admin_app/core/state/locator.dart';
 import 'package:admin_app/core/sync/cache_local.dart';
+import 'package:admin_app/core/sync/indicador_sincronia.dart';
+import 'package:admin_app/core/sync/sincronia.dart';
+import 'package:admin_app/core/theme/app_theme.dart';
+import 'package:admin_app/core/theme/gem_palette.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../soporte/arnes.dart';
+
+/// Como `envolver`, pero con el navegador raíz de la app real y la pantalla
+/// abierta encima de una de inicio (botón "Abrir"). Sirve para cerrarla con
+/// [cerrarPantalla] y comprobar lo que pasa con el aviso cuando la pantalla
+/// que lo pidió ya no existe.
+Widget envolverConRaiz(Widget pantalla) => MaterialApp(
+  navigatorKey: navegadorRaiz,
+  theme: AppTheme.build(GemColors.light),
+  scaffoldMessengerKey: Sincronia.avisos,
+  locale: const Locale('es', 'CO'),
+  supportedLocales: const [Locale('es', 'CO'), Locale('es')],
+  localizationsDelegates: const [
+    GlobalMaterialLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+  ],
+  builder: (context, child) => Stack(
+    fit: StackFit.expand,
+    children: [child ?? const SizedBox.shrink(), const IndicadorSincronia()],
+  ),
+  home: Builder(
+    builder: (c) => Scaffold(
+      body: Center(
+        child: TextButton(
+          onPressed: () => Navigator.of(
+            c,
+          ).push(MaterialPageRoute<void>(builder: (_) => pantalla)),
+          child: const Text('Abrir'),
+        ),
+      ),
+    ),
+  ),
+);
+
+/// Abre la pantalla de [envolverConRaiz].
+Future<void> abrirPantalla(WidgetTester t) async {
+  await t.tap(find.text('Abrir'));
+  await avanzar(t, const Duration(milliseconds: 500));
+}
+
+/// Vuelve a la pantalla de inicio: la de prueba se cierra y se destruye.
+Future<void> cerrarPantalla(WidgetTester t) async {
+  navegadorRaiz.currentState!.popUntil((r) => r.isFirst);
+  await avanzar(t, const Duration(milliseconds: 500));
+}
 
 int _cuentas = 0;
 

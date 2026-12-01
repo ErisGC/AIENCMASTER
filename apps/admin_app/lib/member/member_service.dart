@@ -138,11 +138,21 @@ class MemberService {
   Future<Object?> _guardado(String path, [Map<String, dynamic>? query]) =>
       CacheLocal.hermano.leer(CacheLocal.claveDe(path, query));
 
-  /// Trae una lectura y la deja guardada para la próxima vez.
+  /// Trae una lectura y la deja guardada para la próxima vez (solo si la
+  /// sesión sigue siendo la misma que la pidió). Si el servidor dice que ya
+  /// no existe o ya no se puede ver, lo guardado se borra.
   Future<T> _traer<T>(String path, [Map<String, dynamic>? query]) async {
-    final r = await api.get<T>(path, query: query);
-    CacheLocal.hermano.guardar(CacheLocal.claveDe(path, query), r);
-    return r;
+    final cache = CacheLocal.hermano;
+    final clave = CacheLocal.claveDe(path, query);
+    final turno = cache.turno;
+    try {
+      final r = await api.get<T>(path, query: query);
+      cache.guardar(clave, r, turno: turno);
+      return r;
+    } on MemberApiException catch (e) {
+      if (CacheLocal.yaNoSeMuestra(e.status)) cache.borrar(clave, turno: turno);
+      rethrow;
+    }
   }
 
   /* ───────────── Muro ───────────── */

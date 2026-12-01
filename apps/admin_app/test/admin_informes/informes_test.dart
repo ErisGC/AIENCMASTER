@@ -7,9 +7,11 @@ import 'package:admin_app/core/state/locator.dart';
 import 'package:admin_app/core/sync/cache_local.dart';
 import 'package:admin_app/core/sync/sincronia.dart';
 import 'package:admin_app/core/widgets/fluidez.dart';
+import 'package:admin_app/core/widgets/gem_widgets.dart';
 import 'package:admin_app/features/reports/informes_en_curso.dart';
 import 'package:admin_app/features/reports/new_report_screen.dart';
 import 'package:admin_app/features/reports/reports_screen.dart';
+import 'package:admin_app/member/member_session.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -117,6 +119,8 @@ void main() {
     InformesEnCurso.I.reiniciar();
     InformesEnCurso.abrirEditor = abrirEditorOriginal;
     InformesEnCurso.subirArchivo = subirOriginal;
+    // "Revisar" solo abre el formulario en el modo administración.
+    Locator.modo.mode = AppMode.admin;
     SharedPreferences.setMockInitialValues({});
     // Sin cuenta abierta: cada prueba la abre dentro de su reloj falso (un
     // futuro creado aquí, fuera de él, se quedaría esperando para siempre).
@@ -239,6 +243,84 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Primero'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('un filtro que nunca cargó no dice que está vacío al reintentar', (
+      t,
+    ) async {
+      await entrarComoAdmin();
+      admin.al(
+        'GET',
+        '/admin/reports',
+        (_) => pagina([informeJson('r1', titulo: 'Primero')]),
+      );
+      await t.pumpWidget(pantalla());
+      await avanzar(t, const Duration(milliseconds: 300));
+      await dejarTerminar(t);
+
+      admin.falla(
+        'GET',
+        '/admin/reports',
+        status: 500,
+        demora: const Duration(milliseconds: 400),
+      );
+      final error = find.byWidgetPredicate(
+        (w) => w is GemListMessage && w.isError,
+      );
+      await t.tap(find.text('Gasto / egreso'));
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(error, findsOneWidget);
+      expect(find.text('Primero'), findsNothing, reason: 'era de otro filtro');
+
+      await t.tap(find.text('Reintentar'));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(
+        find.textContaining('No hay informes para este filtro'),
+        findsNothing,
+        reason: 'mientras reintenta todavía no se sabe',
+      );
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(
+        find.textContaining('No hay informes para este filtro'),
+        findsNothing,
+        reason: 'ese filtro nunca cargó',
+      );
+      expect(error, findsOneWidget, reason: 'sigue el error con Reintentar');
+      await dejarTerminar(t);
+    });
+
+    testWidgets('"Reintentar" de un aviso no falla si ya se salió de Informes', (
+      t,
+    ) async {
+      await entrarComoAdmin();
+      admin.al(
+        'GET',
+        '/admin/reports',
+        (_) => pagina([informeJson('r1', titulo: 'Guardado')]),
+      );
+      await t.pumpWidget(pantalla());
+      await avanzar(t, const Duration(milliseconds: 300));
+      await dejarTerminar(t);
+
+      // Abre con lo guardado y el refresco falla: avisa con Reintentar.
+      admin.falla('GET', '/admin/reports', status: 500);
+      await t.pumpWidget(envolver(const Scaffold(body: SizedBox())));
+      await t.pumpWidget(pantalla());
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(
+        find.textContaining('No se pudo actualizar la lista de informes'),
+        findsOneWidget,
+      );
+
+      // Se sale de Informes con el aviso todavía abajo y se toca.
+      await t.pumpWidget(envolver(const Scaffold(body: SizedBox())));
+      await t.pump(const Duration(milliseconds: 300));
+      final lecturas = admin.de('GET', '/admin/reports').length;
+      await t.tap(find.text('Reintentar'));
+      await t.pump();
+      expect(t.takeException(), isNull);
+      expect(admin.de('GET', '/admin/reports').length, lecturas);
       await dejarTerminar(t);
     });
   });
@@ -370,6 +452,52 @@ void main() {
       await dejarTerminar(t);
     });
 
+    testWidgets(
+      'si el refresco también falla, el aviso con "Revisar" no se tapa',
+      (t) async {
+        await entrarComoAdmin();
+        admin.al(
+          'GET',
+          '/admin/reports',
+          (_) => pagina([informeJson('r1', titulo: 'Viejo')]),
+        );
+        await t.pumpWidget(pantalla());
+        await avanzar(t, const Duration(milliseconds: 300));
+        await dejarTerminar(t);
+        final lecturas = admin.de('GET', '/admin/reports').length;
+
+        BorradorInforme? reabierto;
+        InformesEnCurso.abrirEditor = (b) => reabierto = b;
+        // El servidor se está reiniciando: todo responde 502.
+        admin.falla(
+          'POST',
+          '/admin/reports',
+          status: 502,
+          demora: const Duration(milliseconds: 300),
+        );
+        admin.falla('GET', '/admin/reports', status: 502);
+        InformesEnCurso.I.crear(borrador(titulo: 'Con montos'));
+        await avanzar(t, const Duration(milliseconds: 900));
+        expect(
+          admin.de('GET', '/admin/reports').length,
+          greaterThan(lecturas),
+          reason: 'sí intenta ver si quedó guardado',
+        );
+        expect(
+          find.textContaining('No se pudo actualizar la lista de informes'),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('No se guardó el informe «Con montos»'),
+          findsOneWidget,
+        );
+        expect(find.text('Viejo'), findsOneWidget, reason: 'lo que se veía');
+        await t.tap(find.text('Revisar'));
+        expect(reabierto?.titulo, 'Con montos');
+        await dejarTerminar(t);
+      },
+    );
+
     testWidgets('el formulario se cierra al guardar y vuelve con lo escrito', (
       t,
     ) async {
@@ -423,6 +551,71 @@ void main() {
       final cuerpo = admin.de('POST', '/admin/reports').single.data as Map;
       expect(cuerpo['title'], 'Desde el formulario');
       expect((cuerpo['data'] as Map)['totalCop'], 75000);
+      await dejarTerminar(t);
+    });
+  });
+
+  group('"Revisar" con la app bloqueada', () {
+    late List<BorradorInforme> reabiertos;
+
+    /// Un informe que el servidor rechaza, con su aviso a la vista.
+    Future<void> rechazarUno(WidgetTester t) async {
+      await entrarComoAdmin();
+      admin.al('GET', '/admin/reports', (_) => pagina([]));
+      await t.pumpWidget(pantalla());
+      await avanzar(t, const Duration(milliseconds: 300));
+      reabiertos = [];
+      InformesEnCurso.abrirEditor = reabiertos.add;
+      admin.falla('POST', '/admin/reports', status: 400);
+      InformesEnCurso.I.crear(borrador(titulo: 'Diezmos'));
+      await avanzar(t, const Duration(milliseconds: 600));
+      expect(find.text('Revisar'), findsOneWidget);
+    }
+
+    testWidgets('no abre el formulario encima del bloqueo; sí al desbloquear', (
+      t,
+    ) async {
+      await rechazarUno(t);
+      await Locator.authState.lock();
+      await t.tap(find.text('Revisar'));
+      await avanzar(t, const Duration(milliseconds: 500));
+      expect(reabiertos, isEmpty, reason: 'con la app bloqueada no se abre');
+
+      await Locator.authState.unlock();
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(reabiertos.single.titulo, 'Diezmos');
+      expect(reabiertos.single.campos['totalCop'], '50000');
+      await dejarTerminar(t);
+    });
+
+    testWidgets('si entra otra cuenta, el borrador se olvida', (t) async {
+      await rechazarUno(t);
+      await Locator.authState.lock();
+      await t.tap(find.text('Revisar'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      await Locator.authState.onLoginSuccess(cuentaDePrueba(id: 'cuenta-2'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(reabiertos, isEmpty);
+
+      // Aunque después vuelva la primera cuenta.
+      await Locator.authState.onLoginSuccess(cuentaDePrueba());
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(reabiertos, isEmpty);
+      await dejarTerminar(t);
+    });
+
+    testWidgets('en el modo hermano espera a volver a administración', (
+      t,
+    ) async {
+      await rechazarUno(t);
+      await Locator.modo.set(AppMode.member);
+      await t.tap(find.text('Revisar'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(reabiertos, isEmpty);
+
+      await Locator.modo.set(AppMode.admin);
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(reabiertos.single.titulo, 'Diezmos');
       await dejarTerminar(t);
     });
   });
@@ -500,6 +693,127 @@ void main() {
         await dejarTerminar(t);
       },
     );
+
+    group('entregado solo como documento', () {
+      final soloPdf = {
+        ...informeJson(
+          'r2',
+          titulo: 'Solo PDF',
+          inicio: '2026-12-01T00:00:00.000Z',
+          fin: '2026-12-31T00:00:00.000Z',
+        ),
+        'data': {'documentOnly': true},
+      };
+      const archivos = [
+        (path: '/tmp/acta.pdf', name: 'acta.pdf', size: 2048),
+        (path: '/tmp/anexo.pdf', name: 'anexo.pdf', size: 1024),
+      ];
+      late int intentos;
+
+      /// Lista abierta, el informe se crea y ningún documento sube.
+      Future<void> crearSinQueSuba(WidgetTester t) async {
+        await entrarComoAdmin();
+        admin.al('GET', '/admin/reports', (_) => pagina([]));
+        await t.pumpWidget(pantalla());
+        await avanzar(t, const Duration(milliseconds: 300));
+        admin.al(
+          'POST',
+          '/admin/reports',
+          (_) => soloPdf,
+          demora: const Duration(milliseconds: 300),
+        );
+        // Al refrescar, el servidor ya lo lista (sin documentos).
+        admin.al('GET', '/admin/reports', (_) => pagina([soloPdf]));
+        intentos = 0;
+        InformesEnCurso.subirArchivo = (id, a) async {
+          intentos++;
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          throw ApiException(500, 'Error del servidor.');
+        };
+        InformesEnCurso.I.crear(
+          borrador(titulo: 'Solo PDF', soloDocumento: true, archivos: archivos),
+        );
+        // Se crea a los 300 ms y la subida falla a los 800 ms.
+        await avanzar(t, const Duration(milliseconds: 900));
+      }
+
+      testWidgets(
+        'si el documento no sube, el informe se retira y "Revisar" trae los archivos',
+        (t) async {
+          admin.al(
+            'DELETE',
+            '/admin/reports/r2',
+            (_) => {'deleted': true},
+            demora: const Duration(milliseconds: 500),
+          );
+          BorradorInforme? reabierto;
+          InformesEnCurso.abrirEditor = (b) => reabierto = b;
+          await crearSinQueSuba(t);
+          expect(
+            find.text(
+              'No se guardó el informe «Solo PDF» porque «acta.pdf» no se '
+              'pudo subir. Error del servidor.',
+            ),
+            findsOneWidget,
+          );
+          expect(admin.de('DELETE', '/admin/reports/r2'), hasLength(1));
+
+          await avanzar(t, const Duration(milliseconds: 800));
+          expect(
+            find.text('Solo PDF'),
+            findsNothing,
+            reason: 'no queda en la lista como entregado y vacío',
+          );
+          expect(intentos, 1, reason: 'el que esperaba turno ya no se sube');
+          expect(InformesEnCurso.I.informeQuitado('r2'), isTrue);
+          expect(
+            InformesEnCurso.I
+                .movimientos(-1)
+                .fold<int>(0, (a, m) => a + m.signo),
+            0,
+            reason: 'las métricas no cuentan un informe que no quedó',
+          );
+
+          await t.tap(find.text('Revisar'));
+          expect(reabierto?.titulo, 'Solo PDF');
+          expect(reabierto?.soloDocumento, isTrue);
+          expect(reabierto?.archivos.map((a) => a.name), [
+            'acta.pdf',
+            'anexo.pdf',
+          ]);
+          await dejarTerminar(t);
+        },
+      );
+
+      testWidgets(
+        'si tampoco se puede retirar, vuelve con sus documentos sin subir',
+        (t) async {
+          admin.falla(
+            'DELETE',
+            '/admin/reports/r2',
+            status: 403,
+            demora: const Duration(milliseconds: 500),
+          );
+          await crearSinQueSuba(t);
+          await avanzar(t, const Duration(milliseconds: 800));
+          expect(find.text('Solo PDF'), findsOneWidget);
+          expect(
+            find.text('2 documentos sin subir. Toca para reintentar.'),
+            findsOneWidget,
+          );
+          expect(InformesEnCurso.I.informeQuitado('r2'), isFalse);
+
+          // En el detalle, los dos esperan con el motivo del que falló.
+          await t.tap(find.text('Solo PDF'));
+          await avanzar(t, const Duration(milliseconds: 500));
+          expect(
+            find.text('No se subió. Error del servidor.'),
+            findsNWidgets(2),
+          );
+          await dejarTerminar(t);
+        },
+      );
+    });
 
     testWidgets('quitar un documento es inmediato y vuelve exacto si falla', (
       t,

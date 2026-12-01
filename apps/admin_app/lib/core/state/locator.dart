@@ -88,10 +88,7 @@ class Locator {
     chat = ChatEngine(memberApi);
     // Al cerrar sesión se borran las claves y los mensajes de este teléfono,
     // y lo que recordaba de las listas.
-    member.alCerrar = () async {
-      await chat.olvidar();
-      await CacheLocal.hermano.olvidar();
-    };
+    member.alCerrar = () => olvidarHermano(chat.olvidar, CacheLocal.hermano);
     // La memoria local de las listas va por cuenta: se abre la de quien entra.
     member.addListener(() {
       final yo = member.yo;
@@ -105,5 +102,21 @@ class Locator {
     // usando: sigue entrando directo a ese modo.
     await modo.load(tieneAdmin: await localAuth.lockChoiceMade());
     onAdminSessionExpired = () => authState.sessionExpired();
+  }
+
+  /// Borra lo del hermano en este teléfono al cerrar su sesión: el chat
+  /// cifrado ([chat]) y la memoria de las listas ([listas]). Lo segundo no
+  /// depende de lo primero: si borrar el chat falla (por ejemplo, un archivo
+  /// en uso), la memoria de las listas se borra igual y el error sigue su
+  /// curso.
+  static Future<void> olvidarHermano(
+    Future<void> Function() chat,
+    CacheLocal listas,
+  ) async {
+    try {
+      await chat();
+    } finally {
+      await listas.olvidar();
+    }
   }
 }

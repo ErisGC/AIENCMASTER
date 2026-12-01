@@ -200,6 +200,76 @@ void main() {
     await dejarTerminar(t);
   });
 
+  testWidgets(
+    'si no se guarda y las cifras tampoco cargan, el aviso con "Revisar" se queda',
+    (t) async {
+      await entrarComoAdmin();
+      admin.al(
+        'GET',
+        '/admin/reports/metrics/timeline',
+        (_) => metricas(ofrendas: 100000),
+      );
+      await abrir(t);
+      await avanzar(t, const Duration(milliseconds: 300));
+      await dejarTerminar(t);
+      final lecturas = admin.de('GET', '/admin/reports/metrics/timeline').length;
+
+      // El servidor se está reiniciando: todo responde 502.
+      admin.falla(
+        'POST',
+        '/admin/reports',
+        status: 502,
+        demora: const Duration(milliseconds: 300),
+      );
+      admin.falla('GET', '/admin/reports/metrics/timeline', status: 502);
+      InformesEnCurso.I.crear(borrador(50000));
+      await avanzar(t, const Duration(milliseconds: 900));
+      expect(
+        admin.de('GET', '/admin/reports/metrics/timeline').length,
+        greaterThan(lecturas),
+      );
+      expect(
+        find.textContaining('No se pudieron actualizar las métricas'),
+        findsNothing,
+      );
+      expect(find.text('Revisar'), findsOneWidget);
+      expect(kpi(t, 'Ofrendas'), cop(100000));
+      await dejarTerminar(t);
+    },
+  );
+
+  testWidgets('"Reintentar" de un aviso no falla si el panel ya se cerró', (
+    t,
+  ) async {
+    await entrarComoAdmin();
+    admin.al(
+      'GET',
+      '/admin/reports/metrics/timeline',
+      (_) => metricas(ofrendas: 70000),
+    );
+    await abrir(t);
+    await avanzar(t, const Duration(milliseconds: 300));
+    await dejarTerminar(t);
+
+    // Abre con lo guardado y el refresco falla: avisa con Reintentar.
+    admin.falla('GET', '/admin/reports/metrics/timeline', status: 500);
+    await t.pumpWidget(envolver(const Scaffold(body: SizedBox())));
+    await abrir(t);
+    await avanzar(t, const Duration(milliseconds: 500));
+    expect(
+      find.textContaining('No se pudieron actualizar las métricas'),
+      findsOneWidget,
+    );
+
+    // Se cierra el panel (por ejemplo, al pasar al modo hermano) y se toca.
+    await t.pumpWidget(envolver(const Scaffold(body: SizedBox())));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Reintentar'));
+    await t.pump();
+    expect(t.takeException(), isNull);
+    await dejarTerminar(t);
+  });
+
   testWidgets('sin red, deja las cifras y avisa arriba', (t) async {
     await entrarComoAdmin();
     admin.al(

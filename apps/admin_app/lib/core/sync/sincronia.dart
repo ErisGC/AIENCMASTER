@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../member/member_api.dart';
 import '../ajustes/ajustes_app.dart';
@@ -57,36 +58,79 @@ class Sincronia extends ChangeNotifier {
 
   int _enCurso = 0;
   bool _huboFallo = false;
+
+  /// Algo de la tanda en curso sí quedó bien. Sin esto, una tanda en la que
+  /// solo hubo fallos silenciosos (una contraseña equivocada, un refresco sin
+  /// señal) terminaba con el chulito y "Guardado" en la esquina.
+  bool _huboBien = false;
   FaseSincronia _fase = FaseSincronia.quieta;
   Timer? _apagar;
+  bool _avisoPendiente = false;
+  bool _desechada = false;
 
   int get enCurso => _enCurso;
   FaseSincronia get fase => _fase;
   bool get ocupada => _enCurso > 0;
+
+  /// Avisa a la esquina. Si se llama mientras Flutter construye la pantalla
+  /// (por ejemplo, un `seguir` desde el initState de una ruta que se abre),
+  /// el aviso se deja para el final del cuadro: la esquina no desciende de
+  /// esa ruta y reconstruirla en plena construcción es un error.
+  void _avisar() {
+    if (_desechada) return;
+    if (_construyendo()) {
+      if (_avisoPendiente) return;
+      _avisoPendiente = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _avisoPendiente = false;
+        if (!_desechada) notifyListeners();
+      });
+      return;
+    }
+    notifyListeners();
+  }
+
+  static bool _construyendo() {
+    try {
+      return SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks;
+    } catch (_) {
+      // Sin Flutter iniciado (pruebas de Dart puro): no hay nada construyéndose.
+      return false;
+    }
+  }
 
   void _empezar() {
     _enCurso++;
     _apagar?.cancel();
     if (_fase != FaseSincronia.trabajando) {
       _fase = FaseSincronia.trabajando;
-      notifyListeners();
+      _avisar();
     }
   }
 
   void _terminar({required bool bien, bool contarFallo = true}) {
+    if (bien) _huboBien = true;
     if (!bien && contarFallo) _huboFallo = true;
     if (_enCurso > 0) _enCurso--;
     if (_enCurso > 0) return;
-    _fase = _huboFallo ? FaseSincronia.fallo : FaseSincronia.lista;
-    _huboFallo = false;
-    notifyListeners();
     _apagar?.cancel();
+    final fase = _huboFallo
+        ? FaseSincronia.fallo
+        : (_huboBien ? FaseSincronia.lista : FaseSincronia.quieta);
+    _huboFallo = false;
+    _huboBien = false;
+    _fase = fase;
+    _avisar();
+    // Solo fallos silenciosos: la esquina se apaga sin chulito ni alerta (la
+    // pantalla ya explica lo que pasó).
+    if (fase == FaseSincronia.quieta) return;
     _apagar = Timer(
-      _fase == FaseSincronia.fallo ? destelloFallo : destelloListo,
+      fase == FaseSincronia.fallo ? destelloFallo : destelloListo,
       () {
         if (_enCurso == 0 && _fase != FaseSincronia.quieta) {
           _fase = FaseSincronia.quieta;
-          notifyListeners();
+          _avisar();
         }
       },
     );
@@ -95,7 +139,11 @@ class Sincronia extends ChangeNotifier {
   /// Acompaña un trabajo con el indicador de la esquina. Sirve para refrescar
   /// una lista que ya se ve desde la memoria del teléfono: con [silencioso],
   /// un fallo (por ejemplo, sin señal) no enciende la alerta, porque la
-  /// pantalla sigue mostrando lo último que se supo.
+  /// pantalla sigue mostrando lo último que se supo, y tampoco el chulito:
+  /// la esquina se apaga sin decir "Guardado".
+  ///
+  /// [trabajo] debe fallar cuando el servidor rechaza: una respuesta cruda
+  /// de dio con 4xx/5xx se contaría como éxito.
   Future<T> seguir<T>(Future<T> trabajo, {bool silencioso = false}) async {
     _empezar();
     var bien = false;
@@ -261,12 +309,15 @@ class Sincronia extends ChangeNotifier {
     _apagar?.cancel();
     _enCurso = 0;
     _huboFallo = false;
+    _huboBien = false;
+    _avisoPendiente = false;
     _fase = FaseSincronia.quieta;
-    notifyListeners();
+    _avisar();
   }
 
   @override
   void dispose() {
+    _desechada = true;
     _apagar?.cancel();
     super.dispose();
   }

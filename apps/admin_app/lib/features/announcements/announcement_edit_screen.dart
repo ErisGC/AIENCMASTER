@@ -279,12 +279,19 @@ class _AnnouncementEditScreenState extends State<AnnouncementEditScreen> {
                                 Icon(Icons.attach_file,
                                     size: 13, color: GemPalette.emerald),
                                 const SizedBox(width: 3),
-                                Text(
-                                  a.name.isNotEmpty
-                                      ? a.name
-                                      : a.format.toUpperCase(),
-                                  style: TextStyle(
-                                      color: GemPalette.emerald, fontSize: 12),
+                                // Un nombre largo se corta con puntos
+                                // suspensivos en vez de salirse del cuadro.
+                                Flexible(
+                                  child: Text(
+                                    a.name.isNotEmpty
+                                        ? a.name
+                                        : a.format.toUpperCase(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: GemPalette.emerald,
+                                        fontSize: 12),
+                                  ),
                                 ),
                               ],
                             ),

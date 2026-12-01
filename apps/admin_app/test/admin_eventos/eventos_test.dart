@@ -1,6 +1,7 @@
 // Cronograma del modo administración: el mes sale al instante de la memoria,
 // lo que se programa, cambia o elimina se ve enseguida (tenue mientras el
 // servidor confirma) y, si el servidor lo rechaza, vuelve a como estaba.
+import 'package:admin_app/core/models/domain.dart';
 import 'package:admin_app/core/sync/cache_local.dart';
 import 'package:admin_app/core/sync/sincronia.dart';
 import 'package:admin_app/core/widgets/fluidez.dart';
@@ -67,6 +68,32 @@ void programarBase({
   admin.al('GET', '/admin/events/types', (_) => const []);
   admin.al('POST', '/admin/events/check', (_) => const [], demora: const Duration(milliseconds: 150));
 }
+
+/// Como el servidor real: solo los eventos de la ventana pedida (el mes
+/// visible ± 7 días), para probar lo que pasa con fechas de otros meses.
+void servirPorVentana({Duration demora = const Duration(milliseconds: 200)}) {
+  admin.al('GET', '/admin/events', (p) {
+    final q = p.queryParameters;
+    final desde = DateTime.parse(q['from'] as String);
+    final hasta = DateTime.parse(q['to'] as String).add(const Duration(days: 1));
+    return [
+      for (final e in enServidor)
+        if (!DateTime.parse(e['startsAt'] as String).toLocal().isBefore(desde) &&
+            DateTime.parse(e['startsAt'] as String).toLocal().isBefore(hasta))
+          e,
+    ];
+  }, demora: demora);
+}
+
+/// El 20 del mes siguiente: fuera de la ventana del mes actual.
+DateTime get otroMes {
+  final h = DateTime.now();
+  return DateTime(h.year, h.month + 1, 20, 19);
+}
+
+/// Rutas de los DELETE de eventos, en orden.
+List<String> borradosDeEventos() =>
+    [for (final o in admin.de('DELETE', RegExp(r'/admin/events/.*'))) o.path];
 
 Widget pantalla() => envolver(const Scaffold(body: EventsScreen()));
 
@@ -509,6 +536,117 @@ void main() {
     await dejarTerminar(t);
   });
 
+  prueba('si la fecha tocada ya no existe, la serie se elimina desde otra de sus fechas', (t) async {
+    programarBase(eventos: [
+      evento('s1', 'Ensayo', manana, seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('s2', 'Ensayo semanal', manana.add(const Duration(days: 2)), seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('s3', 'Ensayo de cierre', manana.add(const Duration(days: 4)), seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('e2', 'Reunión de líderes', manana.add(const Duration(hours: 3))),
+    ]);
+    await abrir(t);
+    // Otro administrador quitó solo s1; lo que se ve es de antes.
+    enServidor = [for (final e in enServidor) if (e['id'] != 's1') e];
+    admin.falla('DELETE', '/admin/events/s1?series=true', status: 404, mensaje: 'Evento no encontrado');
+    admin.al('DELETE', '/admin/events/s2?series=true', (_) {
+      enServidor = [for (final e in enServidor) if (e['seriesId'] != 'S') e];
+      return {'deleted': true, 'id': 's2', 'seriesId': 'S', 'count': 2};
+    }, demora: const Duration(milliseconds: 500));
+
+    await t.tap(find.text('Eliminar').first);
+    await avanzar(t, const Duration(milliseconds: 300));
+    await t.tap(find.text('Toda la serie'));
+    await avanzar(t, const Duration(milliseconds: 200));
+    expect(marcaDe(t, 's2').borrando, isTrue);
+    expect(marcaDe(t, 's3').borrando, isTrue);
+    await avanzar(t, const Duration(milliseconds: 600));
+    expect(borradosDeEventos(), ['/admin/events/s1?series=true', '/admin/events/s2?series=true']);
+    expect(enServidor.where((e) => e['seriesId'] == 'S'), isEmpty, reason: 'la serie sí quedó eliminada');
+    expect(find.text('Se eliminaron 2 fechas de "Ensayo".'), findsOneWidget);
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.text('Ensayo semanal'), findsNothing);
+    expect(find.text('Ensayo de cierre'), findsNothing);
+    expect(find.text('Reunión de líderes'), findsOneWidget);
+    await dejarTerminar(t);
+  });
+
+  prueba('si ninguna fecha de la serie seguía, lo dice y no esconde las fechas de otros meses', (t) async {
+    programarBase(eventos: [
+      evento('s1', 'Ensayo', manana, seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('s2', 'Ensayo semanal', manana.add(const Duration(days: 2)), seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('s9', 'Ensayo del otro mes', otroMes, seriesId: 'S', seriesRule: 'WEEKLY'),
+    ]);
+    servirPorVentana();
+    await abrir(t);
+    expect(find.text('Ensayo semanal'), findsOneWidget);
+    expect(find.text('Ensayo del otro mes'), findsNothing);
+    // Otro administrador quitó, una por una, las dos fechas de este mes. Los
+    // DELETE no programados responden 404, como el servidor real.
+    enServidor = [for (final e in enServidor) if (e['id'] == 's9') e];
+
+    await t.tap(find.text('Eliminar').first);
+    await avanzar(t, const Duration(milliseconds: 300));
+    await t.tap(find.text('Toda la serie'));
+    await avanzar(t, const Duration(milliseconds: 600));
+    expect(borradosDeEventos(), ['/admin/events/s1?series=true', '/admin/events/s2?series=true']);
+    expect(find.text('Esas fechas de "Ensayo" ya se habían eliminado.'), findsOneWidget);
+    expect(find.text('Ensayo'), findsNothing);
+    expect(find.text('Ensayo semanal'), findsNothing);
+    await dejarTerminar(t);
+
+    await t.tap(find.byTooltip('Mes siguiente'));
+    await avanzar(t, const Duration(milliseconds: 600));
+    expect(
+      find.text('Ensayo del otro mes'),
+      findsOneWidget,
+      reason: 'sigue en el servidor: la serie no se da por eliminada',
+    );
+    // Y una actualización explícita tampoco la esconde.
+    await t.drag(find.byType(ListView).first, const Offset(0, 500));
+    await avanzar(t, const Duration(seconds: 1));
+    expect(find.text('Ensayo del otro mes'), findsOneWidget);
+    await dejarTerminar(t);
+  });
+
+  prueba('tras eliminar una serie, lo guardado de otro mes no la muestra ni por un momento', (t) async {
+    programarBase(eventos: [
+      evento('s1', 'Ensayo', manana, seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('s9', 'Ensayo del otro mes', otroMes, seriesId: 'S', seriesRule: 'WEEKLY'),
+      evento('e9', 'Retiro de jóvenes', otroMes.add(const Duration(days: 1))),
+    ]);
+    servirPorVentana();
+    await abrir(t);
+    // Se mira el mes siguiente para que quede guardado en el teléfono.
+    await t.tap(find.byTooltip('Mes siguiente'));
+    await avanzar(t, const Duration(milliseconds: 600));
+    expect(find.text('Ensayo del otro mes'), findsOneWidget);
+    await t.tap(find.byTooltip('Mes anterior'));
+    await avanzar(t, const Duration(milliseconds: 600));
+
+    admin.al('DELETE', '/admin/events/s1?series=true', (_) {
+      enServidor = [for (final e in enServidor) if (e['seriesId'] != 'S') e];
+      return {'deleted': true, 'id': 's1', 'seriesId': 'S', 'count': 2};
+    });
+    await t.tap(find.text('Eliminar').first);
+    await avanzar(t, const Duration(milliseconds: 300));
+    await t.tap(find.text('Toda la serie'));
+    await avanzar(t, const Duration(milliseconds: 600));
+    expect(find.text('Se eliminaron 2 fechas de "Ensayo".'), findsOneWidget);
+    await dejarTerminar(t);
+
+    // El mes siguiente tarda en llegar: mientras, sale lo guardado, ya
+    // corregido con lo que se sabe.
+    servirPorVentana(demora: const Duration(seconds: 2));
+    await t.tap(find.byTooltip('Mes siguiente'));
+    await t.pump();
+    await t.pump();
+    expect(find.text('Retiro de jóvenes'), findsOneWidget, reason: 'lo guardado se ve al instante');
+    expect(find.text('Ensayo del otro mes'), findsNothing);
+    await avanzar(t, const Duration(milliseconds: 2100));
+    expect(find.text('Retiro de jóvenes'), findsOneWidget);
+    expect(find.text('Ensayo del otro mes'), findsNothing);
+    await dejarTerminar(t);
+  });
+
   prueba('una serie nueva se ve con su primera fecha y luego llegan todas', (t) async {
     programarBase();
     admin.al('POST', '/admin/events', (p) {
@@ -566,6 +704,156 @@ void main() {
     final y1 = t.getTopLeft(find.text('Campamento')).dy;
     expect(y1, lessThan(t.getTopLeft(find.text('Vigilia')).dy), reason: 'en su mismo lugar');
     await dejarTerminar(t);
+  });
+
+  prueba('si la primera carga de tipos falla, abrir la hoja vuelve a pedirlos', (t) async {
+    programarBase();
+    admin.al('GET', '/admin/events/types', (_) => [
+      {'id': 't2', 'name': 'Vigilia', 'churchId': null, 'removable': false},
+    ]);
+    // Programado después, tiene prioridad: solo la primera vez falla.
+    admin.falla('GET', '/admin/events/types', status: 500, veces: 1);
+    await abrir(t);
+    await nuevoEvento(t, 'Retiro');
+    await avanzar(t, const Duration(milliseconds: 300));
+    final antes = admin.de('GET', '/admin/events/types').length;
+    expect(antes, 1);
+
+    await t.tap(find.text('Culto').first);
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.text('Tipo de evento'), findsOneWidget);
+    expect(admin.de('GET', '/admin/events/types'), hasLength(antes + 1), reason: 'se vuelve a preguntar');
+    expect(find.text('Vigilia'), findsOneWidget, reason: 'y aparecen los tipos propios');
+
+    // Con la respuesta ya en la mano, abrir otra vez no repite el pedido.
+    await t.tap(find.text('Vigilia'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    await t.tap(find.text('Vigilia').first);
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(admin.de('GET', '/admin/events/types'), hasLength(antes + 1));
+    await dejarTerminar(t);
+  });
+
+  prueba('editar lo guardado en el teléfono espera la versión del servidor y manda solo lo que cambió', (t) async {
+    Map<String, dynamic> culto(String lugar) => {
+      ...evento('e1', 'Culto de oración', manana),
+      'location': lugar,
+    };
+    programarBase(eventos: [culto('Salón principal')]);
+    await abrir(t);
+    expect(find.text('Lugar: Salón principal'), findsOneWidget);
+    await dejarTerminar(t);
+
+    // Con la app cerrada, otro administrador cambió el lugar.
+    await t.pumpWidget(const SizedBox());
+    enServidor = [culto('Templo nuevo')];
+    admin.al('GET', '/admin/events', (_) => enServidor, demora: const Duration(seconds: 2));
+    admin.al('PATCH', '/admin/events/e1', (p) {
+      final cambios = cuerpo(p);
+      final actual = {
+        ...enServidor.single,
+        for (final k in const ['title', 'location', 'description'])
+          if (cambios.containsKey(k)) k: cambios[k],
+      };
+      enServidor = [actual];
+      return {'event': actual};
+    }, demora: const Duration(milliseconds: 500));
+    final listas = admin.de('GET', '/admin/events').length;
+    await t.pumpWidget(pantalla());
+    await t.pump();
+    await t.pump();
+    expect(find.text('Lugar: Salón principal'), findsOneWidget, reason: 'lo guardado se ve al instante');
+
+    await t.tap(find.text('Editar'));
+    await avanzar(t, const Duration(milliseconds: 300));
+    expect(find.byType(EventEditScreen), findsNothing, reason: 'no abre el formulario con datos viejos');
+    expect(find.text('Abriendo…'), findsOneWidget);
+    expect(indicadorGirando(), isTrue);
+    await avanzar(t, const Duration(milliseconds: 2000));
+    expect(find.byType(EventEditScreen), findsOneWidget);
+    expect(find.text('Templo nuevo'), findsOneWidget, reason: 'el formulario trae el lugar de ahora');
+    expect(
+      admin.de('GET', '/admin/events'),
+      hasLength(listas + 1),
+      reason: 'espera la carga de la pantalla, que ya iba en camino, sin pedir otra',
+    );
+
+    await t.enterText(find.widgetWithText(TextField, 'Nombre del evento'), 'Culto de alabanza');
+    await tocarVisible(t, find.text('Guardar cambios'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.byType(EventEditScreen), findsNothing);
+    final enviado = cuerpo(admin.de('PATCH', '/admin/events/e1').single);
+    expect(enviado['title'], 'Culto de alabanza');
+    for (final campo in const ['location', 'description', 'startsAt', 'endsAt', 'scope', 'churchId', 'type', 'directorIds']) {
+      expect(enviado.containsKey(campo), isFalse, reason: '"$campo" no se tocó y no viaja');
+    }
+    expect(enviado['acknowledgeConflicts'], isFalse);
+    await avanzar(t, const Duration(milliseconds: 300));
+    expect(find.text('Culto de alabanza'), findsOneWidget);
+    expect(find.text('Lugar: Templo nuevo'), findsOneWidget);
+    await avanzar(t, const Duration(milliseconds: 2200));
+    await dejarTerminar(t);
+
+    // Sin conexión no se edita a partir de lo guardado: lo dice y no abre.
+    await t.pumpWidget(const SizedBox());
+    admin.sinRed = true;
+    await t.pumpWidget(pantalla());
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.text('Culto de alabanza'), findsOneWidget);
+    await t.tap(find.text('Editar'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.byType(EventEditScreen), findsNothing);
+    expect(
+      find.text(
+        'No se pudo traer la versión más reciente de "Culto de alabanza". '
+        'Revisa la conexión e intenta de nuevo.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Editar'), findsOneWidget, reason: 'el botón vuelve a estar disponible');
+    await dejarTerminar(t);
+  });
+
+  test('al editar solo viaja lo que cambió; lo que el servidor valida junto va junto', () {
+    final o = ChurchEvent.fromJson({
+      ...evento('e1', 'Culto', manana),
+      'location': 'Templo',
+      'description': 'Con santa cena',
+    });
+    EventoBorrador borrador({
+      String titulo = 'Culto',
+      String? lugar = 'Templo',
+      DateTime? fin,
+      String? churchId = 'c1',
+    }) => EventoBorrador(
+      original: o,
+      title: titulo,
+      description: 'Con santa cena',
+      location: lugar,
+      type: o.type,
+      customTypeName: null,
+      scope: o.scope,
+      churchId: churchId,
+      startsAt: o.startsAt,
+      endsAt: fin ?? o.endsAt,
+      repeat: null,
+      until: null,
+      directors: const [],
+    );
+
+    expect(borrador().cambiosParaGuardar(reconocer: false), {'acknowledgeConflicts': false});
+    expect(borrador(lugar: null).cambiosParaGuardar(reconocer: false), {
+      'location': null,
+      'acknowledgeConflicts': false,
+    });
+    final hora = borrador(fin: o.endsAt.add(const Duration(minutes: 30))).cambiosParaGuardar(reconocer: true);
+    expect(hora.keys, containsAll(['startsAt', 'endsAt']), reason: 'inicio y fin van juntos');
+    expect(hora['acknowledgeConflicts'], isTrue);
+    final iglesia = borrador(churchId: 'c2').cambiosParaGuardar(reconocer: false);
+    expect(iglesia['scope'], 'LOCAL');
+    expect(iglesia['churchId'], 'c2');
+    expect(iglesia['directorIds'], isEmpty, reason: 'los encargados dependen de la iglesia');
+    expect(iglesia.containsKey('title'), isFalse);
   });
 
   prueba('los encargados abren con su silueta la primera vez y al instante la segunda', (t) async {

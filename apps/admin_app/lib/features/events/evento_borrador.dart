@@ -111,25 +111,72 @@ class EventoBorrador {
     }
   }
 
+  /// Lo que se manda al editar: solo los campos que la persona cambió
+  /// respecto de [original]. El servidor deja como está lo que no llega, así
+  /// que si otro administrador cambió el lugar mientras aquí se movía la
+  /// hora (o el formulario se llenó con datos viejos), su cambio no se pisa.
+  ///
+  /// Los campos que el servidor valida juntos van juntos: inicio y fin;
+  /// alcance e iglesia; y con un cambio de iglesia también el tipo propio y
+  /// los encargados, que dependen de ella.
+  Map<String, dynamic> cambiosParaGuardar({required bool reconocer}) {
+    final o = original!;
+    String? limpio(String? s) {
+      final t = s?.trim();
+      return t == null || t.isEmpty ? null : t;
+    }
+
+    final cambiaDonde = scope != o.scope || churchId != o.churchId;
+    final cambiaHora =
+        !startsAt.isAtSameMomentAs(o.startsAt) ||
+        !endsAt.isAtSameMomentAs(o.endsAt);
+    final cambiaTipo =
+        type != o.type ||
+        (type == EventType.OTRO &&
+            (customTypeName != o.customTypeName || cambiaDonde));
+    final ids = [for (final d in directors) d.id];
+    final antes = {for (final d in o.directors) d.id};
+    final cambianEncargados =
+        cambiaDonde ||
+        ids.length != antes.length ||
+        !ids.every(antes.contains);
+    return {
+      if (title != o.title) 'title': title,
+      if (description != limpio(o.description)) 'description': description,
+      if (location != limpio(o.location)) 'location': location,
+      if (cambiaTipo) ...{
+        'type': type.name,
+        'customTypeName': type == EventType.OTRO ? customTypeName : null,
+      },
+      if (cambiaDonde) ...{'scope': scope.name, 'churchId': churchId},
+      if (cambiaHora) ...{
+        'startsAt': startsAt.toUtc().toIso8601String(),
+        'endsAt': endsAt.toUtc().toIso8601String(),
+      },
+      if (cambianEncargados) 'directorIds': ids,
+      'acknowledgeConflicts': reconocer,
+    };
+  }
+
   /// Envía los cambios del evento existente.
+  ///
+  /// Va directo al cliente y no por `EventService.update`, que siempre manda
+  /// todos los campos (ver [cambiosParaGuardar]).
   Future<ChurchEvent> actualizar({required bool reconocer}) async {
     try {
-      return await Locator.events.update(
-        original!.id,
-        title: title,
-        description: description,
-        type: type,
-        customTypeName: customTypeName,
-        scope: scope,
-        churchId: churchId,
-        startsAt: startsAt,
-        endsAt: endsAt,
-        location: location,
-        directorIds: [for (final d in directors) d.id],
-        acknowledgeConflicts: reconocer,
+      final data = await ApiClient.I.patchJson<Map<String, dynamic>>(
+        '/admin/events/${original!.id}',
+        body: cambiosParaGuardar(reconocer: reconocer),
       );
-    } on EventConflictException catch (e) {
-      throw CruceAlGuardar(e.conflicts);
+      return ChurchEvent.fromJson(data['event'] as Map<String, dynamic>);
+    } on ApiException catch (e) {
+      // Un 409 con la lista de cruces: otro evento ocupó ese horario
+      // después de la revisión.
+      final raw = e.raw;
+      if (e.statusCode == 409 && raw is Map && raw['conflicts'] is List) {
+        throw CruceAlGuardar(ConflictsForDate.listFrom(raw['conflicts']));
+      }
+      rethrow;
     }
   }
 }

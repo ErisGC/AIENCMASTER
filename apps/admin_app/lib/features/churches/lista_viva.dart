@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/widgets.dart';
 
@@ -410,6 +412,30 @@ NavigatorState? navegadorPara(NavigatorState? preferido) {
 
   WidgetsBinding.instance.rootElement?.visitChildElements(visitar);
   return hallado;
+}
+
+/// Pausa corta tras enviar un formulario que se vacía al instante.
+///
+/// En un teléfono lento es común tocar dos veces el botón: el segundo toque
+/// llega con los campos ya vacíos y mostraría un error de validación falso
+/// justo cuando lo enviado se está guardando. Ese toque se ignora durante un
+/// instante; el formulario no queda bloqueado mientras responde el servidor.
+class PausaTrasEnviar {
+  PausaTrasEnviar([this.duracion = const Duration(milliseconds: 600)]);
+
+  final Duration duracion;
+  Timer? _reloj;
+
+  /// ¿Acaba de enviarse algo?
+  bool get activa => _reloj?.isActive ?? false;
+
+  void empezar() {
+    _reloj?.cancel();
+    _reloj = Timer(duracion, () {});
+  }
+
+  /// Al cerrar la pantalla, para no dejar el temporizador vivo.
+  void soltar() => _reloj?.cancel();
 }
 
 /// Título corto para los avisos.

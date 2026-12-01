@@ -337,6 +337,14 @@ class _ThreadScreenState extends State<_ThreadScreen> {
   /// Bloquear o desbloquear en curso: el sondeo no pisa el estado que ya se ve.
   bool _cambiandoEstado = false;
 
+  /// Sube con cada cambio de estado hecho aquí (al aplicarlo, al confirmarlo y
+  /// al deshacerlo). Una lectura que empezó antes trae el estado de antes y no
+  /// debe pisar el que ya se ve, aunque el cambio ya esté confirmado: la
+  /// petición del cambio es pequeña y suele volver antes que la lectura de la
+  /// conversación entera, que entonces devolvía el compositor por unos
+  /// segundos a una conversación recién bloqueada.
+  int _versionEstado = 0;
+
   @override
   void initState() {
     super.initState();
@@ -410,6 +418,7 @@ class _ThreadScreenState extends State<_ThreadScreen> {
     if (_leyendo && quiet) return;
     _leyendo = true;
     final lectura = ++_lecturas;
+    final versionEstado = _versionEstado;
     try {
       var mostrado = _messages != null;
       // El administrador entra directo a su conversación; si aún no tiene,
@@ -443,7 +452,10 @@ class _ThreadScreenState extends State<_ThreadScreen> {
         final g = await _hiloGuardado(conv.id);
         if (g != null && mounted && _messages == null) {
           setState(() {
-            _conv = g.conversation;
+            // Lo guardado es anterior a cualquier cambio de estado hecho aquí.
+            _conv = _cambiandoEstado || _versionEstado > 0
+                ? _copiaConv(g.conversation, status: _conv?.status)
+                : g.conversation;
             _messages = g.messages;
           });
           _scrollToEnd();
@@ -459,8 +471,12 @@ class _ThreadScreenState extends State<_ThreadScreen> {
       // Sólo se repinta si de verdad cambió algo. El refresco cada cinco
       // segundos reconstruía la lista aunque no hubiera nada nuevo.
       final hayNovedad = _hayMensajesNuevos(t.messages);
+      // El estado que trae la lectura solo vale si empezó después del último
+      // cambio hecho aquí y no hay otro en curso; si no, queda el que se ve.
+      final estadoViejo =
+          _cambiandoEstado || versionEstado != _versionEstado;
       final cambioEstado =
-          !_cambiandoEstado && t.conversation.status != _conv?.status;
+          !estadoViejo && t.conversation.status != _conv?.status;
       final llegaron = _confirmadosQueLlegaron(t.messages, lectura);
       if (!hayNovedad &&
           !cambioEstado &&
@@ -472,7 +488,7 @@ class _ThreadScreenState extends State<_ThreadScreen> {
       }
 
       setState(() {
-        _conv = _cambiandoEstado
+        _conv = estadoViejo
             ? _copiaConv(t.conversation, status: _conv?.status)
             : t.conversation;
         _messages = t.messages;
@@ -733,12 +749,17 @@ class _ThreadScreenState extends State<_ThreadScreen> {
     await optimista<void>(
       aplicar: () {
         _cambiandoEstado = true;
+        _versionEstado++;
         poner(nuevo);
       },
       tarea: () => conMotivo(() => Locator.support.setStatus(conv.id, nuevo)),
-      confirmar: (_) => _cambiandoEstado = false,
+      confirmar: (_) {
+        _cambiandoEstado = false;
+        _versionEstado++;
+      },
       revertir: (_) {
         _cambiandoEstado = false;
+        _versionEstado++;
         poner(anterior);
       },
       queFallo: nuevo == 'BLOCKED'

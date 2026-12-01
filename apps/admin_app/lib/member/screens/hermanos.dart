@@ -96,8 +96,11 @@ class _DirectoryTabState extends State<DirectoryTab> {
       final l = await Locator.m.birthdays(days: 14, enCache: (g) {
         if (mounted && _cumples.isEmpty) setState(() => _cumples = g);
       });
+      // Si la pantalla ya se cerró (por ejemplo, al cerrar la sesión), lo que
+      // llegó tarde no se guarda en la memoria del muro.
+      if (!mounted) return;
       _a.recordarHermanos(l);
-      if (mounted) setState(() => _cumples = l);
+      setState(() => _cumples = l);
     } catch (_) {
       // La franja de cumpleaños es un extra: si falla, queda lo último.
     }

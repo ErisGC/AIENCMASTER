@@ -19,6 +19,7 @@ import 'package:admin_app/member/chat/sonidos_chat.dart';
 import 'package:admin_app/member/fondos_chat.dart';
 import 'package:admin_app/member/member_models.dart';
 import 'package:admin_app/member/screens/mensajes.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -455,6 +456,34 @@ void main() {
       await dejarTerminar(t);
     });
 
+    testWidgets('crear: si lo rechaza con la información abierta, se cierran la información y la conversación', (t) async {
+      Locator.chat.prepararParaPruebas(yo);
+      hermano.falla('POST', '/m/chat/groups', status: 400, mensaje: 'Revisa el nombre del grupo.', demora: const Duration(seconds: 2));
+      await t.pumpWidget(app(lista));
+      await t.tap(find.text('Nuevo mensaje'));
+      await avanzar(t, _medio);
+      await t.tap(find.text('Nuevo grupo'));
+      await avanzar(t, _medio);
+      await t.enterText(find.byType(TextField), 'Jóvenes');
+      await t.tap(find.text('Crear'));
+      await avanzar(t, _medio);
+      expect(find.text('Creando el grupo…'), findsOneWidget);
+
+      // Mientras el servidor trabaja, se abre la información del grupo.
+      await t.tap(find.text('Jóvenes'));
+      await avanzar(t, _medio);
+      expect(find.byType(ChatInfoScreen), findsOneWidget);
+
+      await avanzar(t, const Duration(milliseconds: 1500));
+      expect(Locator.chat.chats, isEmpty);
+      expect(find.byType(ChatInfoScreen), findsNothing);
+      expect(find.byType(ChatScreen), findsNothing, reason: 'la conversación de un grupo que no existe no queda abierta');
+      expect(find.text('Tus mensajes'), findsOneWidget);
+      expect(find.text('No se pudo crear el grupo. Revisa el nombre del grupo.'), findsOneWidget);
+      expect(find.text('Revisar'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
     testWidgets('cambiar el nombre: se ve en el acto; si el servidor no deja, vuelve el anterior', (t) async {
       Locator.chat.prepararParaPruebas(yo, chats: [grupo('g1', 'Alabanza')]);
       hermano.falla('PATCH', '/m/chat/g1', status: 403, mensaje: 'Solo un administrador del grupo puede cambiar el nombre.',
@@ -779,6 +808,170 @@ void main() {
       expect(parametrosDeFoto().calidad, 92);
     });
   });
+
+  group('Cambios seguidos sobre lo mismo', () {
+    // Esperas largas entre reintentos: el segundo toque cae con holgura
+    // mientras el primero espera para reintentar.
+    setUp(() {
+      final antes = Sincronia.reintentosRed;
+      Sincronia.reintentosRed = const [Duration(milliseconds: 300), Duration(milliseconds: 300)];
+      addTearDown(() => Sincronia.reintentosRed = antes);
+    });
+
+    /// El primer pedido no alcanza a llegar al servidor; los demás se anotan
+    /// en [orden] y responden [respuesta].
+    void primeroSinLlegar(String metodo, String ruta, List<String> orden, Object respuesta) {
+      var primera = true;
+      hermano.al(metodo, ruta, (o) {
+        if (primera) {
+          primera = false;
+          throw DioException(requestOptions: o, type: DioExceptionType.connectionError, error: const SocketException('sin red (prueba)'));
+        }
+        orden.add(metodo);
+        return respuesta;
+      });
+    }
+
+    /// El siguiente toque de la persona: el cambio anterior ya salió.
+    Future<void> unMomento() => Future<void>.delayed(const Duration(milliseconds: 100));
+
+    test('con la señal inestable, el reintento de archivar no sale después de Deshacer', () async {
+      Locator.chat.prepararParaPruebas(yo, chats: [directo('c1', beto, 'Beto Ruiz')]);
+      final orden = <String>[];
+      primeroSinLlegar('PUT', '/m/chat/c1/archive', orden, {'archived': true});
+      hermano.al('DELETE', '/m/chat/c1/archive', (_) {
+        orden.add('DELETE');
+        return {'archived': false};
+      });
+      final archivar = Locator.chat.archivar('c1', true);
+      await unMomento();
+      expect(hermano.de('PUT', '/m/chat/c1/archive'), hasLength(1), reason: 'el primer intento ya salió y espera para reintentar');
+      expect(await Locator.chat.archivar('c1', false), isTrue);
+      await archivar;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(orden, ['DELETE'], reason: 'lo último que pidió la persona llega de último');
+      expect(hermano.de('PUT', '/m/chat/c1/archive'), hasLength(1), reason: 'el reintento de archivar ya no sale');
+      expect(Locator.chat.chat('c1')!.archivado, isFalse);
+      expect(Locator.chat.cambiando('c1'), isFalse);
+    });
+
+    test('lo mismo con silenciar y volver a activar los avisos', () async {
+      Locator.chat.prepararParaPruebas(yo, chats: [directo('c1', beto, 'Beto Ruiz')]);
+      final orden = <String>[];
+      primeroSinLlegar('PUT', '/m/chat/c1/mute', orden, {'muted': true, 'mutedUntil': null});
+      hermano.al('DELETE', '/m/chat/c1/mute', (_) {
+        orden.add('DELETE');
+        return {'muted': false};
+      });
+      final silenciar = Locator.chat.silenciar('c1', 'always');
+      await unMomento();
+      expect(await Locator.chat.dejarDeSilenciar('c1'), isTrue);
+      await silenciar;
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(orden, ['DELETE'], reason: 'el servidor no deja sin avisos un chat que aquí se ve con avisos');
+      expect(Locator.chat.chat('c1')!.silenciadoAhora, isFalse);
+    });
+
+    test('sin señal, si fallan el cambio y el que lo deshace, queda lo que tiene el servidor', () async {
+      Locator.chat.prepararParaPruebas(yo, chats: [directo('c1', beto, 'Beto Ruiz'), directo('c2', carla, 'Carla Díaz')]);
+      hermano.sinRed = true;
+      final primeros = [
+        Locator.chat.archivar('c1', true),
+        Locator.chat.silenciar('c1', 'always'),
+        Locator.chat.fijar('c2', true),
+      ];
+      await unMomento();
+      final ultimos = [
+        Locator.chat.archivar('c1', false),
+        Locator.chat.dejarDeSilenciar('c1'),
+        Locator.chat.fijar('c2', false),
+      ];
+      expect(await Future.wait(ultimos), everyElement(isFalse), reason: 'ninguno se guardó');
+      await Future.wait(primeros);
+
+      final c1 = Locator.chat.chat('c1')!;
+      expect(c1.archivado, isFalse, reason: 'el servidor nunca lo archivó');
+      expect(c1.silenciado, isFalse, reason: 'el servidor nunca lo silenció: le siguen llegando avisos');
+      expect(Locator.chat.chat('c2')!.fijado, isFalse);
+      expect(Locator.chat.chats.map((c) => c.id), ['c1', 'c2'], reason: 'cada uno en su lugar de antes');
+      expect(Locator.chat.cambiando('c1'), isFalse);
+      expect(Locator.chat.cambiando('c2'), isFalse);
+      expect(hermano.de('PUT', '/m/chat/c1/archive'), hasLength(1), reason: 'archivar no se reintenta: ya lo había reemplazado Deshacer');
+    });
+
+    test('si el servidor aceptó el primero y rechaza el último, queda el que aceptó', () async {
+      Locator.chat.prepararParaPruebas(yo, chats: [directo('c1', beto, 'Beto Ruiz')]);
+      hermano.falla('PUT', '/m/chat/c1/archive', status: 500, mensaje: 'Algo falló en el servidor.');
+      hermano.al('PUT', '/m/chat/c1/archive', (_) => {'archived': true}, demora: const Duration(milliseconds: 300), veces: 1);
+      hermano.al('DELETE', '/m/chat/c1/archive', (_) => {'archived': false});
+      // Archivar; mientras va en camino, Deshacer y volver a archivar.
+      final a = Locator.chat.archivar('c1', true);
+      await unMomento();
+      final b = Locator.chat.archivar('c1', false);
+      await unMomento();
+      final c = Locator.chat.archivar('c1', true);
+
+      expect(await Future.wait([a, b, c]), [true, true, false]);
+      expect(hermano.de('DELETE', '/m/chat/c1/archive'), isEmpty, reason: 'Deshacer ya estaba reemplazado cuando le tocaba salir');
+      expect(hermano.de('PUT', '/m/chat/c1/archive'), hasLength(2));
+      expect(Locator.chat.chat('c1')!.archivado, isTrue, reason: 'el servidor lo tiene archivado por el primero');
+      expect(Locator.chat.cambiando('c1'), isFalse);
+    });
+  });
+
+  test('al cerrar sesión con la lista en camino, la cuenta que entra no ve ni guarda los chats de la anterior', () async {
+    const luis = '55555555-5555-4555-8555-555555555555';
+    final dir = await Directory.systemTemp.createTemp('aienc_cuentas_');
+    Future<ChatStorage> almacen(String id) =>
+        ChatStorage.enCarpeta(Directory('${dir.path}${Platform.pathSeparator}$id'), List.generate(32, (i) => i));
+    final motor = ChatEngine(Locator.memberApi, abrirAlmacen: almacen);
+
+    // Ana: su lista tarda y cierra sesión antes de que llegue.
+    motor.prepararParaPruebas(yo);
+    motor.chatsCargados = false;
+    hermano.al('GET', '/m/chat', (_) => [comoServidor(grupo('g9', 'Grupo privado de Ana'))],
+        demora: const Duration(milliseconds: 300), veces: 1);
+    final lista = motor.cargarChats();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await motor.olvidar();
+    await lista;
+    expect(motor.chats, isEmpty);
+    expect(motor.chatsCargados, isFalse);
+
+    // Entra Luis en el mismo teléfono; su lista no llega.
+    hermano.al('PUT', '/m/chat/device', (_) => {'deviceId': 'dev-luis', 'oneTimePreKeys': 50});
+    hermano.al('GET', '/m/chat/inbox', (_) => <Object>[]);
+    hermano.falla('GET', '/m/chat', status: 503, mensaje: 'Servicio no disponible.');
+    final vistos = <String>{};
+    void mirar() {
+      if (motor.listo && motor.chatsCargados) vistos.addAll(motor.chats.map((c) => c.id));
+    }
+
+    motor.addListener(mirar);
+    await motor.iniciar(luis);
+    // Le escriben desde un chat suyo que no estaba en la lista: se trae y la
+    // lista se guarda en su almacén.
+    hermano.al('GET', '/m/chat/x1', (_) => comoServidor(directo('x1', dani, 'Dani Gómez')));
+    await motor.simularLlegada(MensajeLocal(
+      id: 'r1', chatId: 'x1', autorId: dani, mio: false, tipo: 'texto', texto: 'Hola, Luis', creado: DateTime.now(),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    motor.removeListener(mirar);
+    motor.detener();
+
+    expect(vistos, isNot(contains('g9')), reason: 'Luis nunca ve la lista de Ana');
+    expect(motor.chats.map((c) => c.id), ['x1']);
+
+    // La próxima vez que abre, lo guardado tampoco tiene nada de Ana.
+    final otraVez = ChatEngine(Locator.memberApi, abrirAlmacen: almacen);
+    await otraVez.iniciar(luis);
+    expect(otraVez.chats.map((c) => c.id), ['x1']);
+    otraVez.detener();
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    await dir.delete(recursive: true);
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('la lista de chats queda guardada (cifrada) y la próxima vez sale sin esperar al servidor', () async {
     final dir = await Directory.systemTemp.createTemp('aienc_chats_');

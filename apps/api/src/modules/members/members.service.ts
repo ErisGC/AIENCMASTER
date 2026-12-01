@@ -85,6 +85,11 @@ export function publicProfileOf(
   };
 }
 
+/** Bloqueo en cualquiera de los dos sentidos entre quien mira ($1) y m. */
+const HAY_BLOQUEO = `EXISTS (SELECT 1 FROM member_blocks x
+           WHERE (x."blockerId" = $1 AND x."blockedId" = m.id)
+              OR (x."blockerId" = m.id AND x."blockedId" = $1))`;
+
 /**
  * Columnas de un perfil público (alias m = members, c = churches) y su
  * relación con quien mira ($1). Todas las listas de personas las usan para
@@ -94,9 +99,7 @@ const PERFIL = `
   m.id, m."displayName", m."photoUrl", m.bio, m."churchId", m.phone, m.email,
   m.birthday::text AS birthday, m.privacy, m.status, c.name AS "churchName",
   EXISTS (SELECT 1 FROM member_mutes x WHERE x."muterId" = $1 AND x."mutedId" = m.id) AS "mutedByMe",
-  EXISTS (SELECT 1 FROM member_blocks x
-           WHERE (x."blockerId" = $1 AND x."blockedId" = m.id)
-              OR (x."blockerId" = m.id AND x."blockedId" = $1)) AS blocked,
+  ${HAY_BLOQUEO} AS blocked,
   EXISTS (SELECT 1 FROM chat_members yo_cm
             JOIN chat_members otro_cm ON otro_cm."chatId" = yo_cm."chatId"
             JOIN chats ch ON ch.id = yo_cm."chatId"
@@ -379,7 +382,16 @@ export class MembersService {
   async mute(memberId: string, otherId: string) {
     if (memberId === otherId.toLowerCase())
       throw new BadRequestException("No puedes silenciarte a ti mismo.");
-    if (!(await this.members.exist({ where: { id: otherId } }))) {
+    // Misma regla que el perfil: si no está activo o hay un bloqueo en
+    // cualquier sentido, para quien mira esa persona no existe. Si no, con
+    // un id viejo de un chat se podía silenciar y luego ver su perfil en la
+    // lista de silenciados.
+    const [otro] = await filas<{ status: MemberStatus; blocked: boolean }>(
+      this.db,
+      `SELECT m.status, ${HAY_BLOQUEO} AS blocked FROM members m WHERE m.id = $2`,
+      [memberId, otherId],
+    );
+    if (!otro || otro.status !== MemberStatus.ACTIVE || otro.blocked) {
       throw new NotFoundException("No encontramos a ese hermano.");
     }
     await this.db.query(
@@ -397,13 +409,21 @@ export class MembersService {
     return { muted: false };
   }
 
+  /**
+   * Silenciados que todavía se pueden ver. Un silencio hecho antes de un
+   * bloqueo o de una suspensión queda guardado y sigue filtrando el muro
+   * (vuelve a salir aquí si eso se levanta), pero mientras tanto la lista
+   * no lo muestra: el perfil de esa persona está oculto para quien mira y
+   * esta lista no puede ser la puerta de atrás.
+   */
   async listMuted(viewer: Viewer) {
     const rows = await filas<FilaPerfil>(
       this.db,
       `SELECT ${PERFIL}
          FROM member_mutes mu JOIN members m ON m.id = mu."mutedId"
          JOIN churches c ON c.id = m."churchId"
-        WHERE mu."muterId" = $1 ORDER BY m."displayName"`,
+        WHERE mu."muterId" = $1 AND m.status = 'ACTIVE' AND NOT ${HAY_BLOQUEO}
+        ORDER BY m."displayName"`,
       [viewer.memberId],
     );
     return rows.map((r) => publicProfileOf(r, r.churchName, viewer, r));

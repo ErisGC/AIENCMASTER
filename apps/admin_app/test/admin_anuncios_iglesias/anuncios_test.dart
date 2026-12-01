@@ -347,6 +347,40 @@ void main() {
     await dejarTerminar(t);
   });
 
+  testWidgets('un adjunto con nombre largo no se sale de la tarjeta ni del editor', (t) async {
+    // Teléfono angosto: ahí es donde el nombre no cabe.
+    t.view.physicalSize = const Size(360, 800);
+    t.view.devicePixelRatio = 1.0;
+    addTearDown(t.view.reset);
+    await entrarRoot();
+    const nombre = 'WhatsApp Image 2026-11-30 at 10.15.32 AM (1).jpeg';
+    admin.al('GET', '/admin/announcements', (_) => [
+          anuncio('a1', 'Culto', adjuntos: [
+            {
+              'id': 'f1',
+              'url': 'https://res.cloudinary.com/demo/image/upload/v1/f1.jpeg',
+              'name': nombre,
+              'format': 'jpeg',
+            },
+          ]),
+        ]);
+    await abrirAnuncios(t);
+    await avanzar(t, const Duration(milliseconds: 200));
+    // Un desborde llega como excepción de la prueba.
+    expect(t.takeException(), isNull, reason: 'la tarjeta no se desborda');
+    expect(find.text(nombre), findsOneWidget);
+    expect(t.getRect(find.text(nombre)).right, lessThanOrEqualTo(360));
+
+    await t.ensureVisible(find.text('Editar'));
+    await t.tap(find.text('Editar'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    expect(find.byType(AnnouncementEditScreen), findsOneWidget);
+    expect(find.text('Adjuntos actuales'), findsOneWidget);
+    expect(t.takeException(), isNull, reason: 'el editor tampoco se desborda');
+    expect(t.getRect(find.text(nombre)).right, lessThanOrEqualTo(360));
+    await dejarTerminar(t);
+  });
+
   testWidgets('Mi iglesia y Anuncios de la iglesia comparten lo publicado', (t) async {
     await entrar(cuentaDePrueba(
       role: 'ADMIN',

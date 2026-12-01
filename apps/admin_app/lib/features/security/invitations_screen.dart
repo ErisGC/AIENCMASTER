@@ -6,7 +6,6 @@ import '../../core/api/api_client.dart';
 import '../../core/config/app_config.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
-import '../../core/sync/sincronia.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
@@ -195,6 +194,16 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     });
   }
 
+  /// Cambia el estado aunque la pantalla ya se haya cerrado y solo repinta si
+  /// se ve, para que el "Reintentar" del aviso sirva también después de salir.
+  void _cambiar(VoidCallback f) {
+    if (mounted) {
+      setState(f);
+    } else {
+      f();
+    }
+  }
+
   Future<void> _revoke(AdminInvitation inv) async {
     if (_revocando.contains(inv.id)) return;
     final ok = await showDialog<bool>(
@@ -216,31 +225,37 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
-    // Se ve revocada enseguida (tenue mientras el servidor confirma). Si no
-    // se pudo, vuelve a pendiente con un aviso claro: nadie debe creer que el
-    // enlace dejó de servir cuando no es así.
-    await optimista<void>(
-      aplicar: () {
-        if (mounted) setState(() => _revocando.add(inv.id));
-      },
-      tarea: () => conMotivo(() => Locator.invitations.revoke(inv.id)),
-      confirmar: (_) {
-        if (!mounted) return;
-        setState(() {
-          _revocando.remove(inv.id);
-          _items = [
-            for (final x in _items ?? const <AdminInvitation>[])
-              x.id == inv.id ? _conEstado(x, 'REVOKED') : x,
-          ];
-        });
-        _load();
-      },
-      revertir: (_) {
-        if (mounted) setState(() => _revocando.remove(inv.id));
-      },
+    if (ok != true) return;
+    await _revocar(inv);
+  }
+
+  /// Revocar corta un acceso: la invitación sigue pendiente, con "Revocando…"
+  /// en lugar del botón, hasta que el servidor lo confirma. Mostrarla revocada
+  /// antes hacía creer que el enlace ya no servía aunque el servidor fallara
+  /// con la persona ya en otra pantalla. Nunca se repite sola; el
+  /// "Reintentar" del aviso sirve aunque ya se haya salido de aquí.
+  Future<void> _revocar(AdminInvitation inv) async {
+    if (_revocando.contains(inv.id)) return;
+    _cambiar(() => _revocando.add(inv.id));
+    final ok = await esperarServidor(
+      tarea: () => Locator.invitations.revoke(inv.id),
       queFallo: 'No se pudo revocar la invitación de @${inv.username}',
+      reintentar: () => _revocar(inv),
     );
+    _cambiar(() {
+      _revocando.remove(inv.id);
+      if (ok) {
+        _items = [
+          for (final x in _items ?? const <AdminInvitation>[])
+            x.id == inv.id ? _conEstado(x, 'REVOKED') : x,
+        ];
+      }
+    });
+    if (ok) {
+      avisarListo('Invitación de @${inv.username} revocada. El enlace ya no sirve.');
+      // Deja al día la memoria del teléfono, también si ya se salió.
+      _load();
+    }
   }
 
   @override
@@ -289,9 +304,8 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
                       child: MarcaPendiente(
                         pendiente: _revocando.contains(inv.id),
                         child: _InvitationTile(
-                          inv: _revocando.contains(inv.id)
-                              ? _conEstado(inv, 'REVOKED')
-                              : inv,
+                          inv: inv,
+                          revocando: _revocando.contains(inv.id),
                           onRevoke: () => _revoke(inv),
                         ),
                       ),
@@ -461,7 +475,14 @@ class _GenerandoTile extends StatelessWidget {
 class _InvitationTile extends StatelessWidget {
   final AdminInvitation inv;
   final VoidCallback onRevoke;
-  const _InvitationTile({required this.inv, required this.onRevoke});
+
+  /// El servidor está revocando: sigue pendiente y sin botón hasta confirmar.
+  final bool revocando;
+  const _InvitationTile({
+    required this.inv,
+    required this.onRevoke,
+    this.revocando = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -529,18 +550,28 @@ class _InvitationTile extends StatelessWidget {
           ),
           if (isPending) ...[
             const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.block, size: 16),
-                label: const Text('Revocar'),
-                onPressed: onRevoke,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: GemPalette.danger,
-                  side: BorderSide(color: GemPalette.danger),
+            if (revocando)
+              // Mismo alto que el botón, para que la tarjeta no salte.
+              const SizedBox(
+                height: 40,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: EtiquetaEnCurso('Revocando…'),
+                ),
+              )
+            else
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.block, size: 16),
+                  label: const Text('Revocar'),
+                  onPressed: onRevoke,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: GemPalette.danger,
+                    side: BorderSide(color: GemPalette.danger),
+                  ),
                 ),
               ),
-            ),
           ],
         ],
       ),

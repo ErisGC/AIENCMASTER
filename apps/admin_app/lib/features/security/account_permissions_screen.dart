@@ -150,48 +150,58 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
     _confirmadoIglesia.removeWhere((k, _) => !ids.contains(k));
   }
 
+  /// Cambia el estado aunque la pantalla ya se haya cerrado y solo repinta si
+  /// se ve. Así una acción que termina, o que se reintenta desde el aviso,
+  /// después de salir deja todo en orden y su "Reintentar" sigue sirviendo
+  /// (antes no hacía nada y quien lo tocaba creía que se había repetido).
+  void _cambiar(VoidCallback f) {
+    if (mounted) {
+      setState(f);
+    } else {
+      f();
+    }
+  }
+
   Future<void> _saveGlobal() async {
     if (_savingGlobal) return;
+    final cuenta = widget.accountId;
     final enviar = {..._draftGlobal};
-    setState(() => _savingGlobal = true);
+    _cambiar(() => _savingGlobal = true);
     final ok = await esperarServidor(
       tarea: () => Locator.security.updateGlobalPermissions(
-        widget.accountId,
+        cuenta,
         enviar.toList(),
       ),
       queFallo: 'No se pudieron guardar los permisos globales',
-      reintentar: () {
-        if (mounted) _saveGlobal();
-      },
+      // Vuelve a mandar lo que se ve (o lo que se veía al salir).
+      reintentar: _saveGlobal,
     );
-    if (!mounted) return;
-    setState(() {
+    _cambiar(() {
       _savingGlobal = false;
       if (ok) _confirmadoGlobal = enviar;
     });
     if (ok) {
       avisarListo('Permisos globales actualizados.');
+      // También deja al día la memoria del teléfono si ya se salió.
       _load();
     }
   }
 
   Future<void> _saveChurch(String churchId) async {
     if (_savingChurch.contains(churchId) || _quitando.contains(churchId)) return;
+    final cuenta = widget.accountId;
     final perms = {...(_draftChurchPerms[churchId] ?? <ChurchPermission>{})};
-    setState(() => _savingChurch.add(churchId));
+    _cambiar(() => _savingChurch.add(churchId));
     final ok = await esperarServidor(
       tarea: () => Locator.security.updateChurchPermissions(
-        widget.accountId,
+        cuenta,
         churchId: churchId,
         permissions: perms.toList(),
       ),
       queFallo: 'No se pudieron guardar los permisos de la iglesia',
-      reintentar: () {
-        if (mounted) _saveChurch(churchId);
-      },
+      reintentar: () => _saveChurch(churchId),
     );
-    if (!mounted) return;
-    setState(() {
+    _cambiar(() {
       _savingChurch.remove(churchId);
       if (ok) _confirmadoIglesia[churchId] = perms;
     });
@@ -231,26 +241,29 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
   /// Quitar el acceso es seguridad: la tarjeta queda en "Quitando…" hasta
   /// que el servidor lo confirma; solo entonces se pliega.
   Future<void> _quitar(ChurchAssignment a) async {
-    setState(() => _quitando.add(a.churchId));
+    if (_quitando.contains(a.churchId)) return;
+    final cuenta = widget.accountId;
+    _cambiar(() => _quitando.add(a.churchId));
     final ok = await esperarServidor(
       tarea: () => Locator.security.removeChurchAssignment(
-        widget.accountId,
+        cuenta,
         churchId: a.churchId,
       ),
       queFallo: 'No se pudo quitar la iglesia',
-      reintentar: () {
-        if (mounted && !_quitando.contains(a.churchId)) _quitar(a);
-      },
+      reintentar: () => _quitar(a),
     );
-    if (!mounted) return;
     if (!ok) {
-      setState(() => _quitando.remove(a.churchId));
+      _cambiar(() => _quitando.remove(a.churchId));
       return;
     }
-    setState(() => _saliendo.add(a.churchId));
-    await Future<void>.delayed(duracionSuave(context));
-    if (!mounted) return;
-    setState(() {
+    if (mounted) {
+      setState(() => _saliendo.add(a.churchId));
+      await Future<void>.delayed(duracionSuave(context));
+    } else {
+      // La tarjeta ya no está a la vista para plegarse: el aviso lo cuenta.
+      avisarListo('Se quitó ${a.churchName ?? "la iglesia"} de esta cuenta.');
+    }
+    _cambiar(() {
       _quitando.remove(a.churchId);
       _saliendo.remove(a.churchId);
       _asignaciones = _asignaciones
@@ -266,17 +279,21 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
     final cat = _catalog;
     final todas = _allChurches;
     if (cat == null || todas == null) return;
+    // Desde el "Revisar" de un aviso la pantalla pudo cerrarse: el formulario
+    // se abre igual, con lo elegido, sobre lo que se esté viendo.
+    final ctx = mounted ? context : contextoRaiz();
+    if (ctx == null || !ctx.mounted) return;
     final assigned = _asignaciones.map((a) => a.churchId).toSet();
     final available = todas.where((c) => !assigned.contains(c.id)).toList();
     if (available.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.of(ctx).showSnackBar(
         const SnackBar(
           content: Text('Esta cuenta ya tiene todas las iglesias asignadas.'),
         ),
       );
       return;
     }
-    final result = await Navigator.of(context).push<_AssignResult>(
+    final result = await Navigator.of(ctx).push<_AssignResult>(
       MaterialPageRoute(
         builder: (_) => _AssignChurchScreen(
           churches: available,
@@ -286,7 +303,7 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
         ),
       ),
     );
-    if (result == null || !mounted) return;
+    if (result == null) return;
     await _asignar(result);
   }
 
@@ -295,6 +312,7 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
   /// otra vez el formulario con lo elegido.
   Future<void> _asignar(_AssignResult r) async {
     if (_asignando.contains(r.churchId)) return;
+    final cuenta = widget.accountId;
     final nombre = _allChurches
         ?.where((c) => c.id == r.churchId)
         .map((c) => c.name)
@@ -305,29 +323,30 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
       churchName: nombre,
       permissions: r.permissions,
     );
-    setState(() {
+    _cambiar(() {
       _asignando.add(r.churchId);
-      _asignaciones = [..._asignaciones, provisional];
+      _asignaciones = [
+        ..._asignaciones.where((x) => x.churchId != r.churchId),
+        provisional,
+      ];
       _draftChurchPerms[r.churchId] = {...r.permissions};
       _confirmadoIglesia[r.churchId] = {...r.permissions};
     });
     String? motivo;
     final ok = await esperarServidor(
       tarea: () => Locator.security.assignChurch(
-        widget.accountId,
+        cuenta,
         churchId: r.churchId,
         permissions: r.permissions,
       ),
       queFallo: 'No se pudo asignar la iglesia',
-      // "Revisar" vuelve al formulario con lo elegido y el motivo.
+      // "Revisar" vuelve al formulario con lo elegido y el motivo, también
+      // si la pantalla ya se cerró.
       accion: 'Revisar',
-      alAccion: () {
-        if (mounted) _addChurch(inicial: r, errorPrevio: motivo);
-      },
+      alAccion: () => _addChurch(inicial: r, errorPrevio: motivo),
       alFallar: (e) => motivo = motivoServidor(e),
     );
-    if (!mounted) return;
-    setState(() {
+    _cambiar(() {
       _asignando.remove(r.churchId);
       if (!ok) {
         _asignaciones = _asignaciones
@@ -337,6 +356,8 @@ class _AccountPermissionsScreenState extends State<AccountPermissionsScreen> {
         _confirmadoIglesia.remove(r.churchId);
       }
     });
+    // Fuera de la pantalla nadie ve la tarjeta quedarse: el aviso lo cuenta.
+    if (ok && !mounted) avisarListo('Se asignó ${nombre ?? "la iglesia"}.');
     // Si la respuesta se perdió pero sí quedó asignada, el refresco la trae.
     _load();
   }

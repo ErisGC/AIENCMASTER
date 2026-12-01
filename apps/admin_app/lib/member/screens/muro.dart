@@ -85,9 +85,10 @@ class FeedTabState extends State<FeedTab> {
   }
 
   /// Algo se confirmó (publicar, borrar, bloquear…): lo guardado en el
-  /// teléfono quedó viejo y se trae de nuevo por detrás.
+  /// teléfono quedó viejo y se trae de nuevo por detrás, sin recortar lo que
+  /// ya se cargó más abajo (la persona puede estar leyendo la página 3).
   void _alPedirRefresco() {
-    if (mounted) recargar();
+    if (mounted) recargar(fusionar: true);
   }
 
   static bool _encaja(Publicacion p, String filtro) => switch (filtro) {
@@ -100,7 +101,11 @@ class FeedTabState extends State<FeedTab> {
   /// Trae la primera página. Lo guardado en el teléfono se ve al instante y
   /// lo nuevo llega por detrás (con el indicador de la esquina): la lista
   /// nunca se cambia por una rueda de carga.
-  Future<void> recargar() async {
+  ///
+  /// Con [fusionar] (refresco por detrás), la primera página nueva reemplaza
+  /// solo su tramo y lo que ya estaba cargado más abajo se queda, así no se
+  /// pierde el lugar donde se iba leyendo.
+  Future<void> recargar({bool fusionar = false}) async {
     final mio = ++_pedido;
     final filtro = _filtro;
     final pedidoEn = DateTime.now();
@@ -124,11 +129,18 @@ class FeedTabState extends State<FeedTab> {
       );
       if (!mounted || mio != _pedido) return;
       final l = _a.unificar(pagina.items, pedidoEn: pedidoEn, delMuro: true);
+      // Sin más páginas en el servidor, lo de más abajo ya no existe. Con
+      // cola null, la lista se queda como está (ver _colaBajo).
+      final cola = fusionar && _filtroMostrado == filtro && pagina.hasMore ? _colaBajo(l) : const <Publicacion>[];
       setState(() {
-        _items
-          ..clear()
-          ..addAll(l);
-        _hayMas = pagina.hasMore;
+        if (cola != null) {
+          _items
+            ..clear()
+            ..addAll(l)
+            ..addAll(cola);
+          // La cola conserva su propio "hay más" (el de la última página que se pidió).
+          if (cola.isEmpty) _hayMas = pagina.hasMore;
+        }
         _filtroMostrado = filtro;
         _cargando = false;
         _sinConexion = false;
@@ -149,6 +161,27 @@ class FeedTabState extends State<FeedTab> {
       if (!nada && !Sincronia.esDeRed(e)) Sincronia.I.avisarFallo('No se pudo actualizar el muro', e);
     }
     await urgentes;
+  }
+
+  /// Lo ya cargado más abajo de [primera] (páginas 2, 3…). Lo que quedaba
+  /// dentro del tramo de la primera página y el servidor ya no trae (se
+  /// borró, se silenció, se bloqueó) se deja ir.
+  ///
+  /// Null si la página nueva no alcanza a llegar hasta lo más nuevo que ya se
+  /// veía (otros publicaron más de una página desde la última carga): unir
+  /// las dos dejaría entre ellas un hueco que nunca se pediría, y cambiarlas
+  /// sacaría a la persona de donde va leyendo. Lo que está a la vista sigue
+  /// completo y en orden (lo borrado, bloqueado o silenciado ya se filtra
+  /// aquí); lo nuevo llega al refrescar arriba.
+  List<Publicacion>? _colaBajo(List<Publicacion> primera) {
+    if (primera.isEmpty || _items.isEmpty) return const [];
+    final hasta = primera.last.createdAt;
+    if (hasta.isAfter(_items.first.createdAt)) return null;
+    final ya = {for (final p in primera) p.id};
+    return [
+      for (final p in _items)
+        if (!ya.contains(p.id) && !p.createdAt.isAfter(hasta)) p,
+    ];
   }
 
   Future<void> _cargarUrgentes() async {
@@ -863,21 +896,31 @@ Future<void> publicarActualizacion(BuildContext context, Publicacion p, {String 
 
 /// Silencia a alguien en el muro de una vez, con la opción de deshacerlo.
 void silenciarEnMuro(String id, String nombre) {
-  unawaited(MuroAlmacen.I.silenciar(id, on: true, nombre: nombre));
+  final a = MuroAlmacen.I;
+  final g = a.generacion;
+  unawaited(a.silenciar(id, on: true, nombre: nombre));
   avisarSiempre(
     'Ya no verás las publicaciones de $nombre en el muro.',
     accion: 'Deshacer',
-    alAccion: () => MuroAlmacen.I.silenciar(id, on: false, nombre: nombre),
+    // El aviso puede seguir a la vista tras cerrar la sesión: deshacer no
+    // debe tocar la cuenta de quien entre después.
+    alAccion: () {
+      if (a.sigue(g)) a.silenciar(id, on: false, nombre: nombre);
+    },
   );
 }
 
 /// Bloquea a alguien: todo lo suyo desaparece de una vez.
 void bloquearHermano(String id, String nombre, {VoidCallback? alConfirmar}) {
-  unawaited(MuroAlmacen.I.bloquear(id, on: true, nombre: nombre, alConfirmar: alConfirmar));
+  final a = MuroAlmacen.I;
+  final g = a.generacion;
+  unawaited(a.bloquear(id, on: true, nombre: nombre, alConfirmar: alConfirmar));
   avisarSiempre(
     'Bloqueaste a $nombre.',
     accion: 'Deshacer',
-    alAccion: () => MuroAlmacen.I.bloquear(id, on: false, nombre: nombre),
+    alAccion: () {
+      if (a.sigue(g)) a.bloquear(id, on: false, nombre: nombre);
+    },
   );
 }
 
@@ -918,9 +961,14 @@ Future<void> denunciar(BuildContext context, {required String tipo, required Str
     ),
   );
   if (motivo == null) return;
+  // Un "Reintentar" después de cerrar la sesión no la envía a nombre de
+  // quien entre después.
+  final g = MuroAlmacen.I.generacion;
   unawaited(optimista<void>(
-    aplicar: () => avisarSiempre('Gracias. El pastor de esa iglesia lo revisará.'),
-    tarea: () => Locator.m.report(targetType: tipo, targetId: id, reason: motivo),
+    aplicar: () {
+      if (MuroAlmacen.I.sigue(g)) avisarSiempre('Gracias. El pastor de esa iglesia lo revisará.');
+    },
+    tarea: () => MuroAlmacen.I.soloSiSigue(g, () => Locator.m.report(targetType: tipo, targetId: id, reason: motivo)),
     queFallo: 'No se envió la denuncia',
   ));
 }
@@ -1243,6 +1291,21 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   final Set<String> _borrandoC = {};
   final Set<Timer> _relojes = {};
 
+  /// Comentarios propios que el servidor confirmó en esta pantalla, con la
+  /// hora de la confirmación. Una respuesta del detalle que salió antes no
+  /// los conoce: sin esto, el comentario desaparecería al llegar.
+  final Map<String, (Comentario, DateTime)> _confirmados = {};
+
+  /// El último comentario que no se alcanzó a confirmar. Si se vuelve a
+  /// enviar el mismo texto va con el mismo id: si el primer envío sí llegó,
+  /// el servidor no lo duplica.
+  ({String texto, String id})? _fallido;
+
+  /// Cuándo salió el pedido cuya respuesta se ve ahora. Una respuesta que
+  /// salió antes y llega después (un refresco rápido le ganó a la carga
+  /// inicial lenta) ya no aporta nada y quitaría lo que mostró la nueva.
+  DateTime? _vistoEn;
+
   @override
   void initState() {
     super.initState();
@@ -1266,14 +1329,19 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _cargar() async {
+  /// Con [silencioso] (para ver si un comentario que falló sí quedó
+  /// publicado) no gira la esquina ni avisa si falla: ya hay un aviso abajo.
+  Future<void> _cargar({bool silencioso = false}) async {
     final pedidoEn = DateTime.now();
     try {
-      final d = await Locator.m.post(widget.id, enCache: (g) {
-        if (!mounted || _comentarios != null) return;
-        _aplicar(g, null);
-      });
-      if (!mounted) return;
+      final d = silencioso
+          ? await Locator.m.post(widget.id)
+          : await Locator.m.post(widget.id, enCache: (g) {
+              if (!mounted || _comentarios != null) return;
+              _aplicar(g, null);
+            });
+      if (!mounted || _yaHayMasNuevo(pedidoEn)) return;
+      _vistoEn = pedidoEn;
       _aplicar(d, pedidoEn);
       if (_sinConexion || _error != null) {
         setState(() {
@@ -1282,7 +1350,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      // Si ya se ve lo de un pedido posterior, este fallo no cambia nada.
+      if (!mounted || silencioso || _yaHayMasNuevo(pedidoEn)) return;
       if (e is MemberApiException && e.status == 404) {
         setState(() => _yaNoEsta = true);
       } else if (_p == null) {
@@ -1295,18 +1364,37 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     }
   }
 
+  bool _yaHayMasNuevo(DateTime pedidoEn) {
+    final v = _vistoEn;
+    return v != null && pedidoEn.isBefore(v);
+  }
+
   void _aplicar(Publicacion d, DateTime? pedidoEn) {
     final p = _a.unificar([d], pedidoEn: pedidoEn).first;
-    // Los comentarios propios que aún van en camino se conservan.
-    final enCamino = [
+    final enServidor = {for (final c in d.comments) c.id};
+    if (pedidoEn != null) {
+      // Lo confirmado antes de que saliera este pedido ya lo conoce el
+      // servidor: si lo trae, se ve desde ahí; si no, se borró allá.
+      _confirmados.removeWhere((_, v) => v.$2.isBefore(pedidoEn));
+      // El que falló en duda sí había llegado: ya está publicado, así que su
+      // texto sale de la caja (si nadie lo cambió).
+      final f = _fallido;
+      if (f != null && enServidor.contains(f.id)) {
+        _fallido = null;
+        if (_comentario.text.trim() == f.texto) _comentario.clear();
+      }
+    }
+    // Se conservan, en su sitio, los propios que van en camino y los
+    // confirmados que esta respuesta (más vieja) todavía no conoce.
+    final propios = [
       for (final c in _comentarios ?? const <Comentario>[])
-        if (_enviando.contains(c.id) && !d.comments.any((x) => x.id == c.id)) c,
+        if (!enServidor.contains(c.id) && (_enviando.contains(c.id) || _confirmados.containsKey(c.id))) c,
     ];
     setState(() {
       _p = p;
       _comentarios = [
         ...d.comments.where((c) => !_a.comentarioBorrado(c.id)),
-        ...enCamino,
+        ...propios,
       ];
       _actualizaciones = List.of(d.updates);
       _orando = d.praying;
@@ -1331,10 +1419,42 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     final t = _comentario.text.trim();
     final p = _p;
     if (t.isEmpty || p == null) return;
-    final id = MuroAlmacen.nuevoId();
+    // El mismo texto que no se alcanzó a confirmar va con el mismo id; si lo
+    // cambió, es otro comentario.
+    final f = _fallido;
+    final id = f != null && f.texto == t ? f.id : MuroAlmacen.nuevoId();
+    _fallido = null;
+    _enviarComentario(p, t, id);
+  }
+
+  /// "Reintentar" del aviso, con el mismo id. Si mientras tanto el refresco
+  /// mostró que el primer envío sí llegó, no hay nada que repetir.
+  void _reintentarComentario(Publicacion p, String t, String id) {
+    if (mounted) {
+      if (_comentarios?.any((c) => c.id == id) ?? false) return;
+      if (_fallido?.id == id) _fallido = null;
+    }
+    _enviarComentario(p, t, id);
+  }
+
+  /// ¿El pedido pudo llegar aunque falló? (se perdió la respuesta o el
+  /// servidor falló a medias). Un rechazo claro o un pedido que no salió del
+  /// teléfono no dejan nada creado.
+  static bool _quizaLlego(Object e) {
+    if (Sincronia.noLlego(e)) return false;
+    if (e is MemberApiException) return e.status == 0 || e.status >= 500;
+    return true;
+  }
+
+  void _enviarComentario(Publicacion p, String t, String id) {
+    // Un doble toque no manda dos veces el mismo comentario a la vez.
+    if (_enviando.contains(id)) return;
+    final g = _a.generacion;
     final provisional = Comentario(id: id, body: t, createdAt: DateTime.now(), mine: true, author: autorYo());
     unawaited(optimista<Comentario>(
       aplicar: () {
+        // Tras cerrar la sesión, un reintento no toca nada.
+        if (!_a.sigue(g)) return;
         _a.ocupar(p.id);
         _a.sumarComentario(p.id, 1);
         if (!mounted) return;
@@ -1345,8 +1465,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         });
         _bajarAlFinal();
       },
-      tarea: () => Locator.m.comment(p.id, t, id: id),
+      tarea: () => _a.soloSiSigue(g, () => Locator.m.comment(p.id, t, id: id)),
       confirmar: (c) {
+        if (!_a.sigue(g)) return;
         _a.soltar(p.id);
         if (!mounted) return;
         setState(() {
@@ -1356,6 +1477,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           ];
           _enviando.remove(id);
           _listos.add(c.id);
+          _confirmados[c.id] = (c, DateTime.now());
         });
         late final Timer reloj;
         reloj = Timer(const Duration(milliseconds: 1400), () {
@@ -1364,7 +1486,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         });
         _relojes.add(reloj);
       },
-      revertir: (_) {
+      revertir: (e) {
+        if (!_a.sigue(g)) return;
         _a.soltar(p.id);
         _a.sumarComentario(p.id, -1);
         if (!mounted) return;
@@ -1372,9 +1495,15 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           _comentarios = [...?_comentarios?.where((c) => c.id != id)];
           _enviando.remove(id);
         });
+        _fallido = (texto: t, id: id);
         if (_comentario.text.trim().isEmpty) _comentario.text = t;
+        // Si el pedido pudo llegar, se mira en silencio: si quedó publicado,
+        // aparece y la caja se limpia.
+        if (_quizaLlego(e)) unawaited(_cargar(silencioso: true));
       },
       queFallo: 'No se publicó tu comentario',
+      accion: 'Reintentar',
+      alAccion: () => _reintentarComentario(p, t, id),
     ));
   }
 
@@ -1386,16 +1515,20 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (!await confirmar(context, titulo: 'Borrar comentario', texto: '¿Borrar este comentario?', si: 'Borrar', peligroso: true)) {
       return;
     }
+    final g = _a.generacion;
     unawaited(optimista<void>(
       aplicar: () {
+        if (!_a.sigue(g)) return;
         _a.ocupar(p.id);
         _a.sumarComentario(p.id, -1);
         if (mounted) setState(() => _borrandoC.add(c.id));
       },
-      tarea: () => Locator.m.removeComment(c.id),
+      tarea: () => _a.soloSiSigue(g, () => Locator.m.removeComment(c.id)),
       confirmar: (_) {
+        if (!_a.sigue(g)) return;
         _a.soltar(p.id);
         _a.marcarComentarioBorrado(c.id);
+        _confirmados.remove(c.id);
         if (!mounted) return;
         setState(() {
           _borrandoC.remove(c.id);
@@ -1403,6 +1536,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         });
       },
       revertir: (_) {
+        if (!_a.sigue(g)) return;
         _a.soltar(p.id);
         _a.sumarComentario(p.id, 1);
         if (mounted) setState(() => _borrandoC.remove(c.id));

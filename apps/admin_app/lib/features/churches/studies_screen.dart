@@ -45,6 +45,9 @@ class _StudiesScreenState extends State<StudiesScreen> {
   PlatformFile? _audio;
   String? _error;
 
+  /// Un doble toque en Subir no debe validar el formulario ya vacío.
+  final _pausa = PausaTrasEnviar();
+
   late final ListaViva<ChurchStudy> _lista = Estudios.de(widget.churchId);
 
   @override
@@ -61,6 +64,7 @@ class _StudiesScreenState extends State<StudiesScreen> {
   void dispose() {
     _lista.removeListener(_cambio);
     Estudios.soltarFormulario(widget.churchId, _recibirBorrador);
+    _pausa.soltar();
     _teacherCtrl.dispose();
     _topicCtrl.dispose();
     _outlineCtrl.dispose();
@@ -105,6 +109,7 @@ class _StudiesScreenState extends State<StudiesScreen> {
   }
 
   void _submit() {
+    if (_pausa.activa) return;
     final teacher = _teacherCtrl.text.trim();
     final topic = _topicCtrl.text.trim();
     if (teacher.isEmpty || topic.isEmpty) {
@@ -125,6 +130,7 @@ class _StudiesScreenState extends State<StudiesScreen> {
       audio: audio,
     );
     // El formulario queda libre enseguida; la lista ya muestra la subida.
+    _pausa.empezar();
     _teacherCtrl.clear();
     _topicCtrl.clear();
     _outlineCtrl.clear();

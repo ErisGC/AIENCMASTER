@@ -222,6 +222,51 @@ void main() {
     await cerrar(t);
   });
 
+  testWidgets('una lectura que empezó antes de bloquear no devuelve el compositor', (t) async {
+    pantallaAlta(t);
+    await entrarNueva();
+    servidor();
+    admin.al('PATCH', '/admin/support/inbox/v1/status', (p) {
+      estado = (p.data as Map)['status'] as String;
+      return conversacion();
+    }, demora: const Duration(milliseconds: 300));
+    await abrirConversacion(t);
+    expect(find.byType(TextField), findsOneWidget);
+
+    // El próximo sondeo es lento y trae lo que el servidor leyó antes del
+    // bloqueo: la petición pequeña del bloqueo vuelve primero.
+    admin.al('GET', '/admin/support/inbox/v1', (_) => {
+          'conversation': {...conversacion(), 'status': 'OPEN'},
+          'messages': mensajes,
+        }, demora: const Duration(seconds: 2), veces: 1);
+    final antes = admin.de('GET', '/admin/support/inbox/v1').length;
+    for (var i = 0; i < 80 && admin.de('GET', '/admin/support/inbox/v1').length == antes; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(admin.de('GET', '/admin/support/inbox/v1').length, antes + 1, reason: 'el sondeo empezó');
+
+    await t.tap(find.byTooltip('Opciones'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    await t.tap(find.text('Bloquear a esta persona'));
+    await avanzar(t, const Duration(milliseconds: 400));
+    await t.tap(find.text('Bloquear'));
+    await avanzar(t, const Duration(milliseconds: 500));
+    expect(estado, 'BLOCKED', reason: 'el servidor ya confirmó');
+
+    await avanzar(t, const Duration(seconds: 1));
+    expect(admin.de('GET', '/admin/support/inbox/v1').length, antes + 1, reason: 'la lectura vieja ya llegó');
+    expect(find.text('Esta conversación está bloqueada.'), findsOneWidget,
+        reason: 'la lectura vieja no pisa el bloqueo confirmado');
+    expect(find.byType(TextField), findsNothing);
+
+    // El sondeo siguiente sí empezó después y manda.
+    await avanzar(t, const Duration(seconds: 5));
+    expect(admin.de('GET', '/admin/support/inbox/v1').length, greaterThan(antes + 1));
+    expect(find.text('Esta conversación está bloqueada.'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await cerrar(t);
+  });
+
   testWidgets('desbloquear: la opción existe y se confirma con el servidor', (t) async {
     pantallaAlta(t);
     await entrarNueva();

@@ -62,6 +62,39 @@ void main() {
     expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
   });
 
+  testWidgets('registro: si el código cambia mientras se revisa, no queda marcado con la iglesia del anterior', (t) async {
+    hermano.al('GET', '/m/auth/churches', (_) => <Object>[]);
+    hermano.al(
+      'POST',
+      '/m/auth/check-code',
+      (o) => (o.data as Map)['code'] == 'AAAA-AAAA-AAAA'
+          ? {'churchId': 'c1', 'churchName': 'Betania'}
+          : {'churchId': 'c2', 'churchName': 'Shalom'},
+      demora: const Duration(seconds: 1),
+    );
+    await t.pumpWidget(envolverConRutas(const MemberRegisterScreen()));
+    final campo = find.widgetWithText(TextField, 'Código de tu iglesia');
+    await t.enterText(campo, 'AAAA-AAAA-AAAA');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await avanzar(t, const Duration(milliseconds: 300));
+
+    // Lo corrige y sale del campo mientras se revisa el primero.
+    await t.enterText(campo, 'BBBB-BBBB-BBBB');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await avanzar(t, const Duration(milliseconds: 800));
+    expect(find.text('Código de Betania'), findsNothing, reason: 'esa respuesta era de otro código');
+    expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+
+    // El código nuevo se revisa solo.
+    await avanzar(t, const Duration(milliseconds: 1100));
+    expect(find.text('Código de Shalom'), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+    expect(
+      hermano.de('POST', '/m/auth/check-code').map((p) => (p.data as Map)['code']).toList(),
+      ['AAAA-AAAA-AAAA', 'BBBB-BBBB-BBBB'],
+    );
+  });
+
   test('la regla de la contraseña es la misma en todas partes (acepta tildes y ñ)', () {
     expect(problemaDeClave('corta1'), isNotNull);
     expect(problemaDeClave('sinnumerosaqui'), isNotNull);

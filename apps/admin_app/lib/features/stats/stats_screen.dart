@@ -72,7 +72,8 @@ class _StatsScreenState extends State<StatsScreen> {
   }
 
   void _elegirRango(int dias) {
-    if (_dias == dias) return;
+    // Puede llegar desde el botón de un aviso, que sobrevive a la pantalla.
+    if (!mounted || _dias == dias) return;
     Ajustes.I.tocar();
     setState(() => _dias = dias);
     SharedPreferences.getInstance()
@@ -85,6 +86,7 @@ class _StatsScreenState extends State<StatsScreen> {
   /// con el indicador de la esquina. Antes, cambiar de rango rápido podía
   /// dejar en pantalla la respuesta de un rango anterior.
   Future<void> _cargar() async {
+    if (!mounted) return;
     final mia = ++_cargaVigente;
     final dias = _dias;
     final habiaDatos = _datos != null;
@@ -129,7 +131,9 @@ class _StatsScreenState extends State<StatsScreen> {
             'No se pudieron actualizar las estadísticas',
             e,
             accion: 'Reintentar',
-            alAccion: _cargar,
+            alAccion: () {
+              if (mounted) _cargar();
+            },
           );
         }
       } else if (mostrado != null) {
@@ -143,7 +147,9 @@ class _StatsScreenState extends State<StatsScreen> {
           'No se pudo cargar ese rango',
           e,
           accion: 'Reintentar',
-          alAccion: () => _elegirRango(dias),
+          alAccion: () {
+            if (mounted) _elegirRango(dias);
+          },
         );
       } else {
         setState(() => _error = Sincronia.motivoDe(e));

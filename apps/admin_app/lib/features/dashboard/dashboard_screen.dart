@@ -169,7 +169,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _elegirRango(RangoPanel r) {
-    if (r == _rango) return;
+    if (!mounted || r == _rango) return;
     Ajustes.I.tocar();
     setState(() => _ponerRango(r));
     _guardarPreferencias();
@@ -186,8 +186,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Se creó o eliminó un informe: las cifras se ponen al día por detrás. Si
+  /// ese refresco falla no avisa, porque taparía el aviso de la acción (por
+  /// ejemplo, "No se guardó el informe… Revisar"), que es el que importa.
   void _alCambiar() {
-    if (mounted) _load();
+    if (mounted) _load(avisar: false);
   }
 
   /// Si cambia la iglesia activa, las métricas son otras.
@@ -200,7 +203,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   static String _dia(DateTime d) => d.toIso8601String().substring(0, 10);
 
-  Future<void> _load() async {
+  /// Con [avisar] en false (refrescos que nadie pidió), un fallo no muestra
+  /// aviso abajo; las cifras siguen como estaban.
+  Future<void> _load({bool avisar = true}) async {
+    // Puede llegar desde el botón de un aviso, que sobrevive a la pantalla.
+    if (!mounted) return;
     final mia = ++_cargaVigente;
     final iglesia = Locator.authState.activeChurchId;
     _iglesia = iglesia;
@@ -254,12 +261,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _error = Sincronia.motivoDe(e);
         }
       });
-      if (hayDeEste && !Sincronia.esDeRed(e)) {
+      if (avisar && hayDeEste && !Sincronia.esDeRed(e)) {
         Sincronia.I.avisarFallo(
           'No se pudieron actualizar las métricas',
           e,
           accion: 'Reintentar',
-          alAccion: _load,
+          alAccion: () {
+            if (mounted) _load();
+          },
         );
       }
     } finally {

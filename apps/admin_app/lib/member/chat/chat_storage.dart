@@ -115,6 +115,18 @@ class ChatStorage {
     }
   }
 
+  /// Borra un archivo. Va en la misma fila que las escrituras de ese nombre:
+  /// una escritura que todavía no terminaba no lo vuelve a crear después.
+  Future<void> borrar(String nombre) {
+    final anterior = _filas[nombre] ?? Future.value();
+    final esta = anterior.then((_) async {
+      final f = _archivo(nombre);
+      if (await f.exists()) await f.delete();
+    }).catchError((_) {});
+    _filas[nombre] = esta;
+    return esta;
+  }
+
   /// Copia cifrada de un archivo recibido (foto, audio), para no bajarlo dos veces.
   File cacheMedia(String id) => File('${_dir.path}${Platform.pathSeparator}media_$id');
 

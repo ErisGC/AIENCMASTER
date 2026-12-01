@@ -225,10 +225,14 @@ class ApiClient {
     Map<String, dynamic>? query,
     void Function(Object guardado) enCache,
   ) async {
+    final cache = CacheLocal.admin;
     final clave = CacheLocal.claveDe(path, query);
+    // Se anota de quién es la lectura: si la sesión cambia antes de que
+    // llegue la respuesta, no se guarda en la memoria de otra cuenta.
+    final turno = cache.turno;
     var mostrado = false;
     try {
-      final guardado = await CacheLocal.admin.leer(clave);
+      final guardado = await cache.leer(clave);
       if (guardado != null) {
         enCache(guardado);
         mostrado = true;
@@ -236,12 +240,21 @@ class ApiClient {
     } catch (_) {
       // Lo guardado no sirvió (formato viejo): se espera lo del servidor.
     }
-    final pedido = _dio.get(path, queryParameters: query);
+    // El estado se revisa DENTRO de lo que sigue la esquina: el cliente no
+    // lanza ante 4xx/5xx, y sin esto un rechazo se contaba como éxito.
+    final pedido = _dio.get(path, queryParameters: query).then((res) {
+      // Ya no existe o ya no se puede ver: lo guardado tampoco debe volver a
+      // aparecer al abrir la pantalla.
+      if (CacheLocal.yaNoSeMuestra(res.statusCode ?? 0)) {
+        cache.borrar(clave, turno: turno);
+      }
+      ensureOk(res);
+      return res;
+    });
     final res = mostrado
         ? await Sincronia.I.seguir(pedido, silencioso: true)
         : await pedido;
-    ensureOk(res);
-    CacheLocal.admin.guardar(clave, res.data);
+    cache.guardar(clave, res.data, turno: turno);
     return res.data;
   }
 

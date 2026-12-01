@@ -268,6 +268,110 @@ void main() {
       expect(find.byWidgetPredicate(conFotoLocal), findsNothing, reason: 'confirmada, se usa la del servidor');
       await dejarTerminar(t);
     });
+
+    testWidgets('un doble toque en Agregar no muestra un error falso', (t) async {
+      await entrar();
+      admin.al('GET', _rutaRep, (_) => []);
+      admin.al('POST', _rutaRep, (_) => representante('d2', 'Marta Díaz'), demora: const Duration(seconds: 2));
+      await abrir(t);
+      await avanzar(t, const Duration(milliseconds: 200));
+
+      await t.enterText(find.widgetWithText(TextField, 'Nombre'), 'Marta Díaz');
+      await t.ensureVisible(find.text('Agregar representante'));
+      await t.tap(find.text('Agregar representante'));
+      await t.pump(const Duration(milliseconds: 80));
+      // El segundo toque encuentra el formulario ya vacío.
+      await t.tap(find.text('Agregar representante'));
+      await t.pump();
+      expect(find.text('El nombre es obligatorio.'), findsNothing);
+      expect(find.text('Marta Díaz'), findsOneWidget);
+      await avanzar(t, const Duration(seconds: 2));
+      expect(admin.de('POST', _rutaRep), hasLength(1));
+
+      // Pasado ese instante, el formulario vacío sí se valida.
+      await t.tap(find.text('Agregar representante'));
+      await t.pump();
+      expect(find.text('El nombre es obligatorio.'), findsOneWidget);
+      await dejarTerminar(t);
+    });
+
+    // Tal como responde el servidor: la lista trae la cuenta vinculada (su
+    // foto gana sobre la propia), pero editar devuelve el registro solo.
+    Map<String, dynamic> vinculado({String? fotoCuenta, String? fotoPropia}) => {
+          ...representante('d1', 'Luis Gómez'),
+          'photoUrl': fotoPropia,
+          'linkedAdminAccountId': 'cuenta-9',
+          'linkedAdminPhotoUrl': fotoCuenta,
+          'linkedAdminUsername': 'lgomez',
+        };
+    Map<String, dynamic> registroSolo({String? fotoPropia}) => {
+          ...representante('d1', 'Luis Gómez', cargo: 'Anciano'),
+          'photoUrl': fotoPropia,
+          'linkedAdminAccountId': 'cuenta-9',
+        };
+    BorradorRepresentante edicion({File? foto}) => BorradorRepresentante(
+          churchId: 'c1',
+          churchName: 'Betania',
+          editandoId: 'd1',
+          nombre: 'Luis Gómez',
+          cargo: 'Anciano',
+          celular: '3001234567',
+          correo: '',
+          foto: foto,
+        );
+
+    // Sin pintar la lista: el avatar pediría la foto por internet.
+    Future<ListaViva<ChurchDirector>> cargarSinPantalla(WidgetTester t) async {
+      await t.pumpWidget(envolver(const SizedBox()));
+      final lista = Representantes.de('c1');
+      lista.cargar();
+      await avanzar(t, const Duration(milliseconds: 200));
+      return lista;
+    }
+
+    testWidgets('editar a uno vinculado a una cuenta conserva la foto y el usuario de esa cuenta', (t) async {
+      await entrar();
+      const fotoCuenta = 'https://res.cloudinary.com/demo/image/upload/v1/perfil.jpg';
+      admin.al('GET', _rutaRep, (_) => [vinculado(fotoCuenta: fotoCuenta)]);
+      admin.al('PATCH', '/admin/directors/d1', (_) => registroSolo(), demora: _seg);
+      final lista = await cargarSinPantalla(t);
+      expect(lista.buscar('d1')!.photoUrl, fotoCuenta);
+
+      guardarRepresentante(edicion());
+      await avanzar(t, const Duration(milliseconds: 1300));
+      expect(lista.pendiente('d1'), isFalse);
+      final d = lista.buscar('d1')!;
+      expect(d.role, 'Anciano');
+      expect(d.photoUrl, fotoCuenta, reason: 'la foto de la cuenta vinculada sigue');
+      expect(d.linkedAdminUsername, 'lgomez');
+      expect(admin.de('GET', _rutaRep), hasLength(1), reason: 'sin foto nueva ya se sabe cómo quedó');
+      await dejarTerminar(t);
+
+      final guardado = await CacheLocal.admin.leer(CacheLocal.claveDe(_rutaRep));
+      final g = (guardado as List).single as Map;
+      expect(g['role'], 'Anciano');
+      expect(g['photoUrl'], fotoCuenta, reason: 'el teléfono no guarda la versión sin foto');
+      expect(g['linkedAdminUsername'], 'lgomez');
+    });
+
+    testWidgets('con foto nueva a uno vinculado, se pregunta cuál quedó a la vista', (t) async {
+      await entrar();
+      const vieja = 'https://res.cloudinary.com/demo/image/upload/v1/vieja.jpg';
+      const nueva = 'https://res.cloudinary.com/demo/image/upload/v2/nueva.jpg';
+      var vueltas = 0;
+      // La cuenta vinculada no tiene foto: en la lista gana la recién subida.
+      admin.al('GET', _rutaRep, (_) => [vinculado(fotoPropia: vueltas++ == 0 ? vieja : nueva)]);
+      admin.al('PATCH', '/admin/directors/d1', (_) => registroSolo(fotoPropia: nueva), demora: _seg);
+      final lista = await cargarSinPantalla(t);
+
+      guardarRepresentante(edicion(foto: File('C:/tmp/luis.jpg')));
+      await avanzar(t, const Duration(milliseconds: 1300));
+      expect(admin.de('GET', _rutaRep), hasLength(2), reason: 'se pregunta sin que se note');
+      final d = lista.buscar('d1')!;
+      expect(d.photoUrl, nueva);
+      expect(d.linkedAdminUsername, 'lgomez');
+      await dejarTerminar(t);
+    });
   });
 
   group('Estudios en audio', () {
@@ -336,6 +440,25 @@ void main() {
       expect(t.widget<TextButton>(escuchar).onPressed, isNotNull);
       final enviados = {for (final f in (admin.de('POST', _rutaEst).single.data as FormData).fields) f.key: f.value};
       expect(enviados['topic'], 'La gracia');
+      await dejarTerminar(t);
+    });
+
+    testWidgets('un doble toque en Subir estudio no muestra un error falso', (t) async {
+      await entrar();
+      admin.al('GET', _rutaEst, (_) => []);
+      admin.al('POST', _rutaEst, (_) => estudio('s2', 'La gracia'), demora: const Duration(seconds: 2));
+      await t.pumpWidget(envolver(StudiesScreen(churchId: 'c1', churchName: 'Betania', borrador: borrador())));
+      await avanzar(t, const Duration(milliseconds: 200));
+
+      await t.ensureVisible(find.text('Subir estudio'));
+      await t.tap(find.text('Subir estudio'));
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tap(find.text('Subir estudio'));
+      await t.pump();
+      expect(find.text('El enseñador y el tema son obligatorios.'), findsNothing);
+      expect(find.text('La gracia'), findsOneWidget);
+      await avanzar(t, const Duration(seconds: 2));
+      expect(admin.de('POST', _rutaEst), hasLength(1));
       await dejarTerminar(t);
     });
 
