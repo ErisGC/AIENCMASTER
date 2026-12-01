@@ -447,7 +447,13 @@ export class ChatService {
     id: string,
     envelopes: EnvelopeInput[],
   ) {
-    await this.soyMiembro(chatId, me.id);
+    const yo = await this.soyMiembro(chatId, me.id);
+    // En un canal solo publican sus administradores (los demás leen).
+    if (yo.kind === "CHANNEL" && yo.role !== "ADMIN") {
+      throw new ForbiddenException(
+        "En este canal solo publican sus administradores.",
+      );
+    }
     const [ya] = await filas<{ createdAt: Date }>(
       this.db,
       `SELECT "createdAt" FROM chat_messages WHERE id = $1 AND "senderId" = $2`,

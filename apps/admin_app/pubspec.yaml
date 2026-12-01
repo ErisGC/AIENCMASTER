@@ -77,7 +77,8 @@ dependencies:
   uuid: ^4.6.0
   # Clave maestra del almacenamiento cifrado del chat, en el Keystore de
   # Android / Keychain de iPhone.
-  flutter_secure_storage: ^11.2.0
+  # 10.x: su parte de Windows 4.1 funciona con el win32 5.15 fijado abajo.
+  flutter_secure_storage: ^10.3.4
   # Notas de voz: grabar y reproducir (desde memoria, sin dejar el audio
   # descifrado en el disco).
   record: ^6.2.1
@@ -123,6 +124,8 @@ dependency_overrides:
   # rompe. Pineamos a las últimas versiones SIN hook hasta resolver la ruta.
   path_provider_foundation: 2.4.4
   win32: 5.15.0
+  # La 4.2 exige win32 6.x (con el hook que rompe la compilación aquí).
+  flutter_secure_storage_windows: 4.1.0
 
 
 flutter:

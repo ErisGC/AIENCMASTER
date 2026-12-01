@@ -73,6 +73,7 @@ class MeTab extends StatelessWidget {
               _Fila(Icons.notifications_none_rounded, 'Notificaciones', 'Qué te avisamos y en qué horario', '/m/ajustes/notificaciones'),
               _Fila(Icons.shield_outlined, 'Privacidad', 'Quién ve tu teléfono, correo y cumpleaños', '/m/ajustes/privacidad'),
               _Fila(Icons.block_rounded, 'Personas bloqueadas', null, '/m/ajustes/bloqueados'),
+              _Fila(Icons.cloud_sync_outlined, 'Copia de seguridad del chat', 'Guardada con un PIN que solo tú sabes', '/m/ajustes/respaldo'),
               _Fila(Icons.manage_accounts_outlined, 'Cuenta', 'Contraseña, cerrar sesión, borrar la cuenta', '/m/ajustes/cuenta'),
             ]),
             _Grupo('AIENC', [
@@ -811,3 +812,84 @@ class AccountScreen extends StatelessWidget {
     );
   }
 }
+
+/* ───────────────────────── Copia de seguridad del chat ───────────────────────── */
+
+class RespaldoScreen extends StatefulWidget {
+  const RespaldoScreen({super.key});
+
+  @override
+  State<RespaldoScreen> createState() => _RespaldoScreenState();
+}
+
+class _RespaldoScreenState extends State<RespaldoScreen> {
+  final _pin = TextEditingController();
+  bool _trabajando = false;
+
+  @override
+  void dispose() {
+    _pin.dispose();
+    super.dispose();
+  }
+
+  Future<void> _hacer(bool guardar) async {
+    final pin = _pin.text.trim();
+    if (pin.length < 6 || !RegExp(r'^\d+$').hasMatch(pin)) {
+      avisar(context, 'El PIN debe tener al menos 6 números.');
+      return;
+    }
+    setState(() => _trabajando = true);
+    try {
+      if (guardar) {
+        await Locator.chat.respaldar(pin);
+        if (mounted) avisar(context, 'Copia guardada. Sin este PIN nadie la puede abrir, ni la AIENC.');
+      } else {
+        final n = await Locator.chat.restaurar(pin);
+        if (mounted) avisar(context, n == 0 ? 'Todo estaba al día.' : 'Se recuperaron $n mensajes.');
+      }
+    } on MemberApiException catch (e) {
+      if (mounted) avisar(context, e.status == 404 ? 'No tienes copia guardada.' : e.message);
+    } catch (_) {
+      if (mounted) avisar(context, guardar ? 'No se pudo guardar la copia.' : 'El PIN no es el correcto.');
+    } finally {
+      if (mounted) setState(() => _trabajando = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Copia de seguridad del chat')),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        Text(
+          'Tus mensajes solo existen en tu teléfono. Si lo pierdes o cambias de teléfono, '
+          'puedes recuperarlos con esta copia, que se guarda cifrada con un PIN que solo tú sabes. '
+          'Si olvidas el PIN, la copia no se puede abrir: así funciona el cifrado de punta a punta.',
+          style: TextStyle(color: GemPalette.textMuted, height: 1.5),
+        ),
+        const SizedBox(height: 18),
+        TextField(
+          controller: _pin,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          maxLength: 12,
+          decoration: const InputDecoration(labelText: 'PIN de la copia (6 números o más)'),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          onPressed: _trabajando ? null : () => _hacer(true),
+          icon: const Icon(Icons.cloud_upload_outlined),
+          label: const Text('Guardar copia ahora'),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _trabajando ? null : () => _hacer(false),
+          icon: const Icon(Icons.cloud_download_outlined),
+          label: const Text('Recuperar mensajes de la copia'),
+        ),
+        if (_trabajando) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+      ]),
+    );
+  }
+}
+

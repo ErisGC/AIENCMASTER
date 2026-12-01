@@ -170,6 +170,7 @@ class ChatEngine extends ChangeNotifier {
 
   CancelToken? _corte;
   Timer? _reintento;
+  Timer? _revision;
   Future<void> _cola = Future.value();
   bool _activo = false;
 
@@ -212,6 +213,7 @@ class ChatEngine extends ChangeNotifier {
     _activo = false;
     _corte?.cancel();
     _reintento?.cancel();
+    _revision?.cancel();
     conectado = false;
   }
 
@@ -576,6 +578,12 @@ class ChatEngine extends ChangeNotifier {
       final r = await api.stream('/m/chat/stream', cancel: _corte);
       conectado = true;
       notifyListeners();
+      // Red de seguridad: si algún aviso en vivo se pierde, el mensaje igual
+      // llega en la siguiente revisión de la bandeja.
+      _revision?.cancel();
+      _revision = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (_activo) unawaited(_sincronizar().catchError((_) {}));
+      });
       unawaited(_reenviarPendientes());
       unawaited(_ponerseAlDia());
       var evento = '';
@@ -590,13 +598,16 @@ class ChatEngine extends ChangeNotifier {
         } else if (linea.isEmpty && datos.isNotEmpty) {
           final d = jsonDecode(datos.toString()) as Map<String, dynamic>;
           datos.clear();
-          unawaited(_evento(evento, d));
+          unawaited(_evento(evento, d).catchError((Object e) {
+            debugPrint('Chat: no se pudo procesar "$evento": $e');
+          }));
           evento = '';
         }
       }
     } catch (_) {
       // Se corta la conexión: se reintenta.
     }
+    _revision?.cancel();
     conectado = false;
     notifyListeners();
     _programarReintento();

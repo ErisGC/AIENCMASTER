@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Recordatorios de eventos (modo feligrés) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Notas de voz del chat -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Biometría / pantalla de bloqueo del dispositivo (BiometricPrompt). -->

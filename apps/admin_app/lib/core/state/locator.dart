@@ -9,6 +9,7 @@ import '../services/linked_devices_service.dart';
 import '../services/local_auth_service.dart';
 import '../services/stats_service.dart';
 import '../theme/theme_controller.dart';
+import '../../member/chat/chat_engine.dart';
 import '../../member/member_api.dart';
 import '../../member/member_service.dart';
 import '../../member/member_session.dart';
@@ -42,6 +43,7 @@ class Locator {
   static late final MemberApi memberApi;
   static late final MemberSession member;
   static late final MemberService m;
+  static late final ChatEngine chat;
   static final AppModeController modo = AppModeController();
 
   static Future<void> init() async {
@@ -80,6 +82,9 @@ class Locator {
     memberApi = await MemberApi.create();
     member = MemberSession(memberApi);
     m = MemberService(memberApi);
+    chat = ChatEngine(memberApi);
+    // Al cerrar sesión se borran las claves y los mensajes de este teléfono.
+    member.alCerrar = () => chat.olvidar();
     // Quien ya configuró el bloqueo de la app de administración la venía
     // usando: sigue entrando directo a ese modo.
     await modo.load(tieneAdmin: await localAuth.lockChoiceMade());

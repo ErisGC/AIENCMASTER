@@ -49,8 +49,17 @@ List<RouteBase> memberRoutes(ConstructorPagina page) => [
       ),
       GoRoute(
         path: '/m/chat/:id',
-        pageBuilder: (_, s) => page(s, ChatScreen(peerId: s.pathParameters['id']!)),
+        pageBuilder: (_, s) => page(s, ChatScreen(chatId: s.pathParameters['id']!)),
       ),
+      GoRoute(
+        path: '/m/chat/:id/info',
+        pageBuilder: (_, s) => page(s, ChatInfoScreen(chatId: s.pathParameters['id']!)),
+      ),
+      GoRoute(
+        path: '/m/escribir/:memberId',
+        pageBuilder: (_, s) => page(s, EscribirAScreen(memberId: s.pathParameters['memberId']!)),
+      ),
+      GoRoute(path: '/m/ajustes/respaldo', pageBuilder: (_, s) => page(s, const RespaldoScreen())),
       GoRoute(path: '/m/notificaciones', pageBuilder: (_, s) => page(s, const NotificationsScreen())),
       GoRoute(path: '/m/perfil/editar', pageBuilder: (_, s) => page(s, const EditProfileScreen())),
       GoRoute(path: '/m/ajustes/apariencia', pageBuilder: (_, s) => page(s, const AppearanceScreen())),

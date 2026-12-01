@@ -25,6 +25,9 @@ class MemberSession extends ChangeNotifier {
   int unread = 0;
   Timer? _sondeo;
 
+  /// Lo que hay que limpiar al cerrar sesión (el chat cifrado).
+  Future<void> Function()? alCerrar;
+
   Future<void> bootstrap() async {
     if (!api.hasToken) {
       _poner(MemberPhase.signedOut);
@@ -138,6 +141,9 @@ class MemberSession extends ChangeNotifier {
 
   Future<void> _cerrarLocal() async {
     _sondeo?.cancel();
+    try {
+      await alCerrar?.call();
+    } catch (_) {}
     await api.setToken(null);
     yo = null;
     unread = 0;

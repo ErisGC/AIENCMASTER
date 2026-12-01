@@ -23,6 +23,13 @@ class _MemberShellState extends State<MemberShell> {
   static const _tabs = ['inicio', 'iglesia', 'mensajes', 'hermanos', 'yo'];
   late int _i = _tabs.indexOf(widget.tabInicial ?? 'inicio').clamp(0, 4);
   final _feed = GlobalKey<FeedTabState>();
+  @override
+  void initState() {
+    super.initState();
+    final yo = Locator.member.yo;
+    if (yo != null) Locator.chat.iniciar(yo.id);
+  }
+
   late final List<Widget> _paginas = [
     FeedTab(key: _feed),
     const ChurchTab(),
@@ -113,23 +120,33 @@ class _MemberShellState extends State<MemberShell> {
         ],
       ),
       body: IndexedStack(index: _i, children: _paginas),
-      floatingActionButton: _i == 0
-          ? FloatingActionButton.extended(
-              onPressed: _publicar,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Publicar'),
-            )
-          : null,
+      floatingActionButton: switch (_i) {
+        0 => FloatingActionButton.extended(
+            onPressed: _publicar,
+            icon: const Icon(Icons.add_rounded),
+            label: const Text('Publicar'),
+          ),
+        2 => FloatingActionButton(
+            tooltip: 'Nuevo mensaje',
+            onPressed: () => nuevoChat(context),
+            child: const Icon(Icons.edit_square),
+          ),
+        _ => null,
+      },
       bottomNavigationBar: NavigationBar(
         selectedIndex: _i,
         onDestinationSelected: (i) {
           if (i == 0 && _i == 0) _feed.currentState?.subirAlInicio();
           setState(() => _i = i);
         },
-        destinations: const [
+        destinations: const <Widget>[
           NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Inicio'),
           NavigationDestination(icon: Icon(Icons.church_outlined), selectedIcon: Icon(Icons.church_rounded), label: 'Iglesia'),
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline_rounded), selectedIcon: Icon(Icons.chat_bubble_rounded), label: 'Mensajes'),
+          NavigationDestination(
+            icon: _ConNoLeidos(child: Icon(Icons.chat_bubble_outline_rounded)),
+            selectedIcon: _ConNoLeidos(child: Icon(Icons.chat_bubble_rounded)),
+            label: 'Mensajes',
+          ),
           NavigationDestination(icon: Icon(Icons.people_outline_rounded), selectedIcon: Icon(Icons.people_rounded), label: 'Hermanos'),
           NavigationDestination(icon: Icon(Icons.person_outline_rounded), selectedIcon: Icon(Icons.person_rounded), label: 'Yo'),
         ],
@@ -137,3 +154,19 @@ class _MemberShellState extends State<MemberShell> {
     );
   }
 }
+
+/// Cuántos chats tienen mensajes sin leer (en el ícono de Mensajes).
+class _ConNoLeidos extends StatelessWidget {
+  const _ConNoLeidos({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Locator.chat,
+        builder: (context, _) {
+          final n = Locator.chat.chats.where((c) => c.noLeidos > 0).length;
+          return Badge(isLabelVisible: n > 0, label: Text('$n'), child: child);
+        },
+      );
+}
+

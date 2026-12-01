@@ -354,7 +354,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                     children: [
                       if (!_soyYo)
                         FilledButton.icon(
-                          onPressed: () => context.push('/m/chat/${h.id}'),
+                          onPressed: () => context.push('/m/escribir/${h.id}'),
                           icon: const Icon(Icons.chat_bubble_rounded),
                           label: const Text('Mensaje'),
                         ),
