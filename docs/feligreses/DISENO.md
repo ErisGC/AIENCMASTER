@@ -96,3 +96,46 @@ El trabajo arranca por las fases 1 y 3 en el servidor, porque el chat se apoya e
 - **Proyecto de Firebase** a nombre de la AIENC, para el push.
 - **Un iPhone para pruebas.**
 - **Identificador de la app:** se cambiará de `co.aienc.admin` a uno definitivo (por ejemplo `org.aienc.app`) antes de crear las fichas.
+
+## Estado (1 de diciembre de 2026)
+
+Todo está en la rama `feature/feligreses`. No se ha fusionado en `main` ni desplegado.
+
+### Hecho y probado
+
+- **Servidor.** Módulo `members`, con las migraciones `1795000000000-AddMembers` y `1796000000000-AddChat`:
+  - cuentas, códigos, aprobación, perfil, privacidad y directorio;
+  - muro y oración, urgente moderado y "Actualización de";
+  - notificaciones (bandeja, preferencias, horario de silencio, FCM listo para configurar);
+  - moderación y denuncias;
+  - chat cifrado (claves, sobres por dispositivo, tiempo real, estados, archivos cifrados, respaldo).
+  - **Pruebas:** jest (199), `api_feligreses.py` (46 comprobaciones) y `api_chat.py` (31).
+- **App** (`lib/member/`):
+  - entrada por modo, muro, oración, iglesia (anuncios y eventos con recordatorio), hermanos, notificaciones y ajustes (apariencia, notificaciones, privacidad, cuenta, respaldo);
+  - chat completo: directo, grupos y canales; texto, fotos, documentos y notas de voz; chulitos; número de seguridad;
+  - en el modo administrador, la pantalla "Hermanos" (solicitudes, urgentes, denuncias, códigos).
+  - **Pruebas:**
+    - `test/e2e_test.dart`: 8 pruebas del protocolo.
+    - `test/chat_engine_test.dart`: 3 pruebas con teléfonos simulados contra la API.
+    - `integration_test/modo_feligres_test.dart` y `integration_test/chat_test.dart`, en el emulador.
+- **Web:** `/admin/hermanos` (solicitudes, urgentes, denuncias, hermanos, códigos, confidenciales).
+- **iPhone:** proyecto `ios/` generado con los textos de permisos. Se compila en macOS.
+
+### Pendiente
+
+1. **Push con la app cerrada.** Falta el proyecto de Firebase de la AIENC: `google-services.json` y `GoogleService-Info.plist` en la app, y `FCM_SERVICE_ACCOUNT` en Railway. Mientras tanto, las notificaciones llegan a la campanita y el chat funciona en tiempo real con la app abierta.
+2. **Fotos, documentos y notas de voz del chat contra Cloudinary real.** El cifrado y descifrado están probados, pero el entorno local no tiene credenciales de Cloudinary. Hay que probarlo en un ambiente de staging.
+3. **Pantalla "Hermanos" del modo administrador.** No se probó en un teléfono, porque entrar como administrador exige aprobar el dispositivo. La versión web y la API sí están probadas.
+4. **Compilación de iPhone.** Exige un Mac o un servicio de compilación con macOS, y la cuenta de Apple Developer de la AIENC.
+5. **Fase 4:**
+   - revisión externa de la implementación del cifrado;
+   - pruebas de carga;
+   - fichas de Play Store y App Store;
+   - cambiar el identificador a uno definitivo (por ejemplo `org.aienc.app`);
+   - términos revisados por el abogado.
+6. **Tiempo real en más de una instancia.** El canal en vivo usa la memoria de una sola instancia de la API, como hoy en Railway. Si se escala a varias, pasa a Redis.
+
+### Notas del entorno de desarrollo (Windows)
+
+- Las herramientas de Android no leen rutas con tilde ("Rubén"). Por eso se compila y se prueba desde el acceso `C:\aienc2`, que apunta a este repositorio, con `C:\flutter\bin\flutter.bat`.
+- `flutter_secure_storage` está en 10.3.4, con `flutter_secure_storage_windows` fijado en 4.1.0, por el `win32` 5.15 que ya estaba fijado.

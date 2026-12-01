@@ -8,6 +8,7 @@ import '../features/auth/lock_screen.dart';
 import '../features/auth/reauth_screen.dart';
 import '../features/auth/setup_lock_screen.dart';
 import '../features/churches/church_edit_screen.dart';
+import '../features/members/admin_members_screen.dart';
 import '../features/reports/new_report_screen.dart';
 import '../features/shell/home_shell.dart';
 import 'theme/gem_palette.dart';
@@ -150,6 +151,10 @@ GoRouter buildRouter() {
       GoRoute(
         path: '/',
         pageBuilder: (_, state) => _page(state, const HomeShell()),
+      ),
+      GoRoute(
+        path: '/hermanos',
+        pageBuilder: (_, state) => _page(state, const AdminMembersScreen()),
       ),
       GoRoute(
         path: '/reports/new',

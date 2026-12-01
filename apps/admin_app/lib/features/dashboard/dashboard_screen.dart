@@ -10,6 +10,7 @@ import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/coach_card.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../member/member_session.dart';
+import 'package:go_router/go_router.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
@@ -234,6 +235,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
             icon: const Icon(Icons.calendar_month_outlined),
             onPressed: _pickRange,
             tooltip: 'Elegir las fechas',
+          ),
+          IconButton(
+            icon: const Icon(Icons.how_to_reg_outlined),
+            tooltip: 'Hermanos: solicitudes, urgentes y denuncias',
+            onPressed: () => context.push('/hermanos'),
           ),
           IconButton(
             icon: const Icon(Icons.people_alt_outlined),
