@@ -1,7 +1,10 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/config/app_config.dart';
+import '../core/sync/cache_local.dart';
+import '../core/sync/sincronia.dart';
 
 /// Cliente HTTP del modo feligrés. Va aparte del de administración: no usa
 /// cookies sino un token de sesión en el encabezado, y los mensajes de error
@@ -63,6 +66,10 @@ class MemberApi {
 
   bool get hasToken => _token != null;
 
+  /// Para pruebas: cambiar el adaptador HTTP por uno falso (con demoras).
+  @visibleForTesting
+  Dio get dio => _dio;
+
   Future<void> setToken(String? token) async {
     _token = token;
     try {
@@ -88,8 +95,32 @@ class MemberApi {
     }
   }
 
-  Future<T> get<T>(String path, {Map<String, dynamic>? query}) =>
-      _run(() => _dio.get(path, queryParameters: query));
+  /// Con [enCache], primero entrega lo último que se vio (guardado cifrado en
+  /// el teléfono, ver [CacheLocal]) para pintar al instante, y luego devuelve
+  /// lo nuevo, que también queda guardado. Mientras llega se ve el indicador
+  /// de la esquina.
+  Future<T> get<T>(
+    String path, {
+    Map<String, dynamic>? query,
+    void Function(T guardado)? enCache,
+  }) async {
+    if (enCache == null) return _run(() => _dio.get(path, queryParameters: query));
+    final clave = CacheLocal.claveDe(path, query);
+    var mostrado = false;
+    try {
+      final guardado = await CacheLocal.hermano.leer(clave);
+      if (guardado != null) {
+        enCache(guardado as T);
+        mostrado = true;
+      }
+    } catch (_) {
+      // Lo guardado no sirvió: se espera lo del servidor.
+    }
+    final pedido = _run<T>(() => _dio.get(path, queryParameters: query));
+    final r = mostrado ? await Sincronia.I.seguir(pedido, silencioso: true) : await pedido;
+    CacheLocal.hermano.guardar(clave, r);
+    return r;
+  }
 
   Future<T> post<T>(String path, [Object? body]) =>
       _run(() => _dio.post(path, data: body));
@@ -131,13 +162,17 @@ class MemberApi {
 }
 
 class MemberApiException implements Exception {
-  MemberApiException(this.status, this.message, {this.code});
+  MemberApiException(this.status, this.message, {this.code, this.sinLlegar = false});
 
   final int status;
   final String message;
 
   /// Código del servidor (MEMBER_PENDING, MEMBER_SUSPENDED…), si lo hay.
   final String? code;
+
+  /// La petición no alcanzó a llegar al servidor (sin red, o el servidor no
+  /// contestó la conexión). Solo en ese caso es seguro repetirla sola.
+  final bool sinLlegar;
 
   static final _ingles = RegExp(
     r'\b(must|should|property|is not|invalid|cannot)\b',
@@ -150,6 +185,8 @@ class MemberApiException implements Exception {
       return MemberApiException(
         0,
         'Sin conexión con el servidor. Revisa tu internet.',
+        sinLlegar: e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout,
       );
     }
     final status = r.statusCode ?? 0;

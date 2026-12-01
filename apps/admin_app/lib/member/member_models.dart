@@ -29,6 +29,9 @@ class Privacidad {
     required this.email,
     required this.birthday,
     required this.readReceipts,
+    this.messages = Audiencia.everyone,
+    this.groupAdd = Audiencia.everyone,
+    this.directory = true,
   });
 
   Audiencia phone;
@@ -36,11 +39,24 @@ class Privacidad {
   bool birthday;
   bool readReceipts;
 
+  /// Quién puede escribirme por primera vez (las conversaciones que ya
+  /// existen siguen igual).
+  Audiencia messages;
+
+  /// Quién puede añadirme a un grupo.
+  Audiencia groupAdd;
+
+  /// Aparecer en el directorio de hermanos.
+  bool directory;
+
   factory Privacidad.fromJson(Map<String, dynamic> j) => Privacidad(
         phone: audienciaDe(j['phone']),
         email: audienciaDe(j['email']),
         birthday: j['birthday'] as bool? ?? true,
         readReceipts: j['readReceipts'] as bool? ?? true,
+        messages: j['messages'] == null ? Audiencia.everyone : audienciaDe(j['messages']),
+        groupAdd: j['groupAdd'] == null ? Audiencia.everyone : audienciaDe(j['groupAdd']),
+        directory: j['directory'] as bool? ?? true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -48,10 +64,46 @@ class Privacidad {
         'email': audienciaApi(email),
         'birthday': birthday,
         'readReceipts': readReceipts,
+        'messages': audienciaApi(messages),
+        'groupAdd': audienciaApi(groupAdd),
+        'directory': directory,
       };
+
+  Privacidad copia() => Privacidad.fromJson(toJson());
 }
 
-/// Categorías de notificación, en el orden en que se muestran.
+/// Una sesión abierta de la cuenta (un teléfono donde se entró).
+class SesionAbierta {
+  SesionAbierta({
+    required this.id,
+    required this.deviceName,
+    this.platform,
+    required this.createdAt,
+    this.lastUsedAt,
+    required this.current,
+  });
+
+  final String id;
+  final String deviceName;
+  final String? platform;
+  final DateTime createdAt;
+  final DateTime? lastUsedAt;
+
+  /// Es este teléfono.
+  final bool current;
+
+  factory SesionAbierta.fromJson(Map<String, dynamic> j) => SesionAbierta(
+        id: j['id'] as String,
+        deviceName: (j['deviceName'] as String?)?.trim().isNotEmpty == true
+            ? (j['deviceName'] as String).trim()
+            : 'Teléfono',
+        platform: j['platform'] as String?,
+        createdAt: DateTime.tryParse(j['createdAt'] as String? ?? '')?.toLocal() ?? DateTime.now(),
+        lastUsedAt: DateTime.tryParse(j['lastUsedAt'] as String? ?? '')?.toLocal(),
+        current: j['current'] as bool? ?? false,
+      );
+}
+
 const categoriasNotificacion = <String, String>{
   'ANNOUNCEMENTS_GLOBAL': 'Anuncios de la AIENC',
   'ANNOUNCEMENTS_CHURCH': 'Anuncios de mi iglesia',
@@ -180,6 +232,9 @@ class Hermano {
     this.email,
     this.birthday,
     this.blockedByMe = false,
+    this.mutedByMe = false,
+    this.canMessage = true,
+    this.canAddToGroup = true,
     this.daysUntil,
   });
 
@@ -195,6 +250,15 @@ class Hermano {
   /// "MM-DD" (nunca el año).
   final String? birthday;
   final bool blockedByMe;
+
+  /// Lo silencié en el muro (sigo pudiendo ver su perfil y escribirle).
+  final bool mutedByMe;
+
+  /// Su privacidad me deja escribirle por primera vez.
+  final bool canMessage;
+
+  /// Su privacidad me deja añadirlo a un grupo.
+  final bool canAddToGroup;
   final int? daysUntil;
 
   factory Hermano.fromJson(Map<String, dynamic> j) => Hermano(
@@ -208,6 +272,9 @@ class Hermano {
         email: _texto(j['email']),
         birthday: _texto(j['birthday']),
         blockedByMe: j['blockedByMe'] as bool? ?? false,
+        mutedByMe: j['mutedByMe'] as bool? ?? false,
+        canMessage: j['canMessage'] as bool? ?? true,
+        canAddToGroup: j['canAddToGroup'] as bool? ?? true,
         daysUntil: (j['daysUntil'] as num?)?.toInt(),
       );
 }

@@ -13,10 +13,12 @@ class StatsService {
   Future<StatsReport> get({
     required DateTime from,
     required DateTime to,
+    void Function(StatsReport)? enCache,
   }) async {
     final data = await _api.getJson<Map<String, dynamic>>(
       '/admin/stats',
       query: {'from': _dia(from), 'to': _dia(to)},
+      enCache: enCache == null ? null : (g) => enCache(StatsReport.fromJson(g)),
     );
     return StatsReport.fromJson(data);
   }

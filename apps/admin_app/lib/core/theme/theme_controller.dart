@@ -23,17 +23,42 @@ class ThemeController extends ChangeNotifier {
   double escalaTexto = 1.0;
 
   ThemeMode _mode = ThemeMode.light;
+
+  /// Lo elegido: claro, oscuro o automático (`ThemeMode.system`, el que use
+  /// el teléfono).
   ThemeMode get mode => _mode;
-  bool get isDark => _mode == ThemeMode.dark;
+
+  /// Brillo del teléfono, para el modo automático. Las pruebas lo cambian.
+  Brightness Function() brilloDelSistema = () =>
+      WidgetsBinding.instance.platformDispatcher.platformBrightness;
+
+  /// ¿Se ve oscuro ahora mismo? En automático depende del teléfono.
+  bool get isDark => switch (_mode) {
+        ThemeMode.dark => true,
+        ThemeMode.light => false,
+        ThemeMode.system => brilloDelSistema() == Brightness.dark,
+      };
+
+  bool get automatico => _mode == ThemeMode.system;
+
+  /// El teléfono cambió entre claro y oscuro (por ejemplo, al anochecer).
+  /// Solo importa en automático.
+  void brilloCambio() {
+    if (_mode != ThemeMode.system) return;
+    _apply();
+    notifyListeners();
+  }
 
   /// Lee la elección guardada. Se llama antes de pintar la primera pantalla
   /// para que la app no arranque con una tonalidad y salte a la otra.
   Future<void> load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      _mode = prefs.getString(_kTheme) == 'dark'
-          ? ThemeMode.dark
-          : ThemeMode.light;
+      _mode = switch (prefs.getString(_kTheme)) {
+        'dark' => ThemeMode.dark,
+        'system' => ThemeMode.system,
+        _ => ThemeMode.light,
+      };
       Color? leer(String k) {
         final v = prefs.getInt(k);
         return v == null ? null : Color(v);
@@ -53,12 +78,16 @@ class ThemeController extends ChangeNotifier {
 
   Future<void> setMode(ThemeMode mode) async {
     if (mode == _mode) return;
-    _mode = mode == ThemeMode.dark ? ThemeMode.dark : ThemeMode.light;
+    _mode = mode;
     _apply();
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kTheme, isDark ? 'dark' : 'light');
+      await prefs.setString(_kTheme, switch (mode) {
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+        ThemeMode.light => 'light',
+      });
     } catch (_) {
       // Sin almacenamiento: la elección vale mientras la app siga abierta.
     }

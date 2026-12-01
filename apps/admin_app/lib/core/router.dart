@@ -50,8 +50,14 @@ CustomTransitionPage<void> _page(GoRouterState state, Widget child) {
   );
 }
 
+/// Navegador de toda la app. Sirve para abrir una pantalla desde un aviso
+/// (por ejemplo, "Revisar" cuando algo que se guardaba por detrás falló y la
+/// pantalla que lo pidió ya se cerró).
+final GlobalKey<NavigatorState> navegadorRaiz = GlobalKey<NavigatorState>();
+
 GoRouter buildRouter() {
   return GoRouter(
+    navigatorKey: navegadorRaiz,
     initialLocation: '/',
     refreshListenable: Listenable.merge([
       Locator.authState,

@@ -1,5 +1,7 @@
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../ajustes/ajustes_app.dart';
+import '../sync/cache_local.dart';
 import '../api/api_client.dart';
 import '../config/app_config.dart';
 import '../services/auth_service.dart';
@@ -61,6 +63,7 @@ class Locator {
     }
 
     await theme.load();
+    await Ajustes.I.load();
 
     await ApiClient.init();
     device = DeviceIdentityService();
@@ -83,8 +86,21 @@ class Locator {
     member = MemberSession(memberApi);
     m = MemberService(memberApi);
     chat = ChatEngine(memberApi);
-    // Al cerrar sesión se borran las claves y los mensajes de este teléfono.
-    member.alCerrar = () => chat.olvidar();
+    // Al cerrar sesión se borran las claves y los mensajes de este teléfono,
+    // y lo que recordaba de las listas.
+    member.alCerrar = () async {
+      await chat.olvidar();
+      await CacheLocal.hermano.olvidar();
+    };
+    // La memoria local de las listas va por cuenta: se abre la de quien entra.
+    member.addListener(() {
+      final yo = member.yo;
+      if (yo != null) CacheLocal.hermano.usarCuenta(yo.id);
+    });
+    authState.addListener(() {
+      final cuenta = authState.account;
+      if (cuenta != null) CacheLocal.admin.usarCuenta(cuenta.id);
+    });
     // Quien ya configuró el bloqueo de la app de administración la venía
     // usando: sigue entrando directo a ese modo.
     await modo.load(tieneAdmin: await localAuth.lockChoiceMade());

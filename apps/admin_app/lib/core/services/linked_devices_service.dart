@@ -12,8 +12,15 @@ class LinkedDevicesService {
 
   static const _base = '/admin/me/devices';
 
-  Future<LinkedOverview> overview() async {
-    final data = await _api.getJson<Map<String, dynamic>>(_base);
+  Future<LinkedOverview> overview({
+    void Function(LinkedOverview)? enCache,
+  }) async {
+    final data = await _api.getJson<Map<String, dynamic>>(
+      _base,
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(LinkedOverview.fromJson(g)),
+    );
     return LinkedOverview.fromJson(data);
   }
 
@@ -70,10 +77,13 @@ class LinkedDevicesService {
 
   // ── Respaldo de la cuenta principal: solicitudes de cualquier cuenta ──
 
-  Future<List<PanelAccessRequest>> panelRequests() {
+  Future<List<PanelAccessRequest>> panelRequests({
+    void Function(List<PanelAccessRequest>)? enCache,
+  }) {
     return _api.getList(
       '/admin/security/access-requests',
       PanelAccessRequest.fromJson,
+      enCache: enCache,
     );
   }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../sync/cache_local.dart';
 import '../api/api_client.dart';
 import '../models/domain.dart';
 import '../services/auth_service.dart';
@@ -345,6 +346,8 @@ class AuthState extends ChangeNotifier {
   Future<void> signOut() async {
     await _auth.logout();
     await _localAuth.clearAll();
+    // Lo que el teléfono recordaba de las listas del panel se borra.
+    await CacheLocal.admin.olvidar();
     _lockedInPlace = false;
     _account = null;
     _isRootDevice = false;

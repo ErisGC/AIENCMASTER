@@ -97,8 +97,14 @@ class GemColors {
       textPrimary: textPrimary,
       textMuted: textMuted,
       danger: danger,
+      // Tres colores, como los de fábrica: el degradado declara tres
+      // paradas y con dos Flutter lanza un error al pintar los botones.
       primaryGradientColors: acento != null
-          ? [principal, Color.lerp(principal, emerald, 0.55)!]
+          ? [
+              principal,
+              Color.lerp(principal, emerald, 0.3)!,
+              Color.lerp(principal, emerald, 0.55)!,
+            ]
           : primaryGradientColors,
       surfaceGradientColors: surfaceGradientColors,
       welcomeGlow: [welcomeGlow.first, welcomeGlow[1], base],

@@ -9,14 +9,17 @@ class ChurchService {
   ChurchService(this._api);
   final ApiClient _api;
 
-  Future<List<Church>> list() async {
-    return _api.getList('/admin/churches', Church.fromJson);
+  /// Con [enCache], primero lo último que se vio (ver [ApiClient.getList]).
+  Future<List<Church>> list({void Function(List<Church>)? enCache}) async {
+    return _api.getList('/admin/churches', Church.fromJson, enCache: enCache);
   }
 
-  Future<Church> get(String id) async {
-    final res = await _api.dio.get('/admin/churches/$id');
-    _api.ensureOk(res);
-    return Church.fromJson(res.data as Map<String, dynamic>);
+  Future<Church> get(String id, {void Function(Church)? enCache}) async {
+    final data = await _api.getJson<Map<String, dynamic>>(
+      '/admin/churches/$id',
+      enCache: enCache == null ? null : (g) => enCache(Church.fromJson(g)),
+    );
+    return Church.fromJson(data);
   }
 
   /// El endpoint PATCH de iglesias en el backend procesa `req.parts()` —
@@ -84,14 +87,24 @@ class AnnouncementService {
   AnnouncementService(this._api);
   final ApiClient _api;
 
-  Future<List<Announcement>> listGlobal() async {
-    return _api.getList('/admin/announcements', Announcement.fromJson);
+  Future<List<Announcement>> listGlobal({
+    void Function(List<Announcement>)? enCache,
+  }) async {
+    return _api.getList(
+      '/admin/announcements',
+      Announcement.fromJson,
+      enCache: enCache,
+    );
   }
 
-  Future<List<Announcement>> listForChurch(String churchId) async {
+  Future<List<Announcement>> listForChurch(
+    String churchId, {
+    void Function(List<Announcement>)? enCache,
+  }) async {
     return _api.getList(
       '/admin/churches/$churchId/announcements',
       Announcement.fromJson,
+      enCache: enCache,
     );
   }
 
@@ -195,10 +208,14 @@ class DirectorService {
   DirectorService(this._api);
   final ApiClient _api;
 
-  Future<List<ChurchDirector>> list(String churchId) async {
+  Future<List<ChurchDirector>> list(
+    String churchId, {
+    void Function(List<ChurchDirector>)? enCache,
+  }) async {
     return _api.getList(
       '/admin/churches/$churchId/directors',
       ChurchDirector.fromJson,
+      enCache: enCache,
     );
   }
 
@@ -275,10 +292,14 @@ class StudyService {
   StudyService(this._api);
   final ApiClient _api;
 
-  Future<List<ChurchStudy>> list(String churchId) async {
+  Future<List<ChurchStudy>> list(
+    String churchId, {
+    void Function(List<ChurchStudy>)? enCache,
+  }) async {
     return _api.getList(
       '/admin/churches/$churchId/studies',
       ChurchStudy.fromJson,
+      enCache: enCache,
     );
   }
 
@@ -327,6 +348,7 @@ class ReportService {
     bool withDocuments = false,
     int? limit,
     int? offset,
+    void Function(ReportListResponse)? enCache,
   }) async {
     final query = <String, dynamic>{};
     if (churchId != null && churchId.isNotEmpty) query['churchId'] = churchId;
@@ -340,9 +362,14 @@ class ReportService {
     if (toDate != null) {
       query['toDate'] = toDate.toIso8601String().substring(0, 10);
     }
-    final res = await _api.dio.get('/admin/reports', queryParameters: query);
-    _api.ensureOk(res);
-    return ReportListResponse.fromJson(res.data as Map<String, dynamic>);
+    final data = await _api.getJson<Map<String, dynamic>>(
+      '/admin/reports',
+      query: query,
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(ReportListResponse.fromJson(g)),
+    );
+    return ReportListResponse.fromJson(data);
   }
 
   Future<Report> create({
@@ -423,6 +450,7 @@ class ReportService {
     String? churchId,
     DateTime? fromDate,
     DateTime? toDate,
+    void Function(MetricsTimeline)? enCache,
   }) async {
     final q = <String, dynamic>{};
     if (churchId != null && churchId.isNotEmpty) q['churchId'] = churchId;
@@ -432,11 +460,15 @@ class ReportService {
     if (toDate != null) {
       q['toDate'] = toDate.toIso8601String().substring(0, 10);
     }
-    final res = await _api.dio.get(
+    // Antes no se validaba el estado: un error se leía como métricas vacías.
+    final data = await _api.getJson<Map<String, dynamic>>(
       '/admin/reports/metrics/timeline',
-      queryParameters: q,
+      query: q,
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(MetricsTimeline.fromJson(g)),
     );
-    return MetricsTimeline.fromJson(res.data as Map<String, dynamic>);
+    return MetricsTimeline.fromJson(data);
   }
 }
 
@@ -445,25 +477,50 @@ class SecurityService {
   SecurityService(this._api);
   final ApiClient _api;
 
-  Future<PermissionsCatalog> catalog() async {
-    final res = await _api.dio.get('/admin/security/permissions/catalog');
-    _api.ensureOk(res);
-    return PermissionsCatalog.fromJson(res.data as Map<String, dynamic>);
+  Future<PermissionsCatalog> catalog({
+    void Function(PermissionsCatalog)? enCache,
+  }) async {
+    final data = await _api.getJson<Map<String, dynamic>>(
+      '/admin/security/permissions/catalog',
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(PermissionsCatalog.fromJson(g)),
+    );
+    return PermissionsCatalog.fromJson(data);
   }
 
-  Future<List<AdminAccount>> listAccounts() async {
-    return _api.getList('/admin/security/accounts', AdminAccount.fromJson);
+  Future<List<AdminAccount>> listAccounts({
+    void Function(List<AdminAccount>)? enCache,
+  }) async {
+    return _api.getList(
+      '/admin/security/accounts',
+      AdminAccount.fromJson,
+      enCache: enCache,
+    );
   }
 
-  Future<AccountHistoryResponse> accountHistory(String id) async {
-    final res = await _api.dio.get('/admin/security/accounts/$id/history');
-    _api.ensureOk(res);
-    return AccountHistoryResponse.fromJson(res.data as Map<String, dynamic>);
+  Future<AccountHistoryResponse> accountHistory(
+    String id, {
+    void Function(AccountHistoryResponse)? enCache,
+  }) async {
+    final data = await _api.getJson<Map<String, dynamic>>(
+      '/admin/security/accounts/$id/history',
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(AccountHistoryResponse.fromJson(g)),
+    );
+    return AccountHistoryResponse.fromJson(data);
   }
 
   /// Registro de auditoría GLOBAL (todas las acciones del sistema).
-  Future<List<AuditLogEntry>> auditLogs() async {
-    return _api.getList('/admin/security/audit-logs', AuditLogEntry.fromJson);
+  Future<List<AuditLogEntry>> auditLogs({
+    void Function(List<AuditLogEntry>)? enCache,
+  }) async {
+    return _api.getList(
+      '/admin/security/audit-logs',
+      AuditLogEntry.fromJson,
+      enCache: enCache,
+    );
   }
 
   /// Actualiza los permisos globales de una cuenta no-ROOT.
@@ -520,10 +577,13 @@ class InvitationService {
   InvitationService(this._api);
   final ApiClient _api;
 
-  Future<List<AdminInvitation>> list() async {
+  Future<List<AdminInvitation>> list({
+    void Function(List<AdminInvitation>)? enCache,
+  }) async {
     return _api.getList(
       '/admin/security/invitations',
       AdminInvitation.fromJson,
+      enCache: enCache,
     );
   }
 
@@ -577,16 +637,25 @@ class SupportService {
   final ApiClient _api;
 
   /// Hilos propios del administrador autenticado.
-  Future<List<SupportConversation>> mine() async {
+  Future<List<SupportConversation>> mine({
+    void Function(List<SupportConversation>)? enCache,
+  }) async {
     return _api.getList(
       '/admin/support/conversations',
       SupportConversation.fromJson,
+      enCache: enCache,
     );
   }
 
   /// Bandeja completa (sólo administrador principal).
-  Future<List<SupportConversation>> inbox() async {
-    return _api.getList('/admin/support/inbox', SupportConversation.fromJson);
+  Future<List<SupportConversation>> inbox({
+    void Function(List<SupportConversation>)? enCache,
+  }) async {
+    return _api.getList(
+      '/admin/support/inbox',
+      SupportConversation.fromJson,
+      enCache: enCache,
+    );
   }
 
   /// Número de hilos con mensajes sin leer (para el aviso).
@@ -600,13 +669,21 @@ class SupportService {
     return 0;
   }
 
-  Future<SupportThread> thread(String id, {required bool asRoot}) async {
+  Future<SupportThread> thread(
+    String id, {
+    required bool asRoot,
+    void Function(SupportThread)? enCache,
+  }) async {
     final path = asRoot
         ? '/admin/support/inbox/$id'
         : '/admin/support/conversations/$id';
-    final res = await _api.dio.get(path);
-    _api.ensureOk(res);
-    return SupportThread.fromJson(res.data as Map<String, dynamic>);
+    final data = await _api.getJson<Map<String, dynamic>>(
+      path,
+      enCache: enCache == null
+          ? null
+          : (g) => enCache(SupportThread.fromJson(g)),
+    );
+    return SupportThread.fromJson(data);
   }
 
   /// Primer mensaje. Cada cuenta tiene una sola conversación: si ya existe,
@@ -696,6 +773,7 @@ class EventService {
     DateTime? to,
     String? churchId,
     EventScope? scope,
+    void Function(List<ChurchEvent>)? enCache,
   }) async {
     final desde = from == null ? null : _dia(from);
     final hasta = to == null ? null : _dia(to);
@@ -708,12 +786,14 @@ class EventService {
         'churchId': ?churchId,
         'scope': ?scope?.name,
       },
+      enCache: enCache,
     );
   }
 
-  Future<EventAlerts> alerts() async {
+  Future<EventAlerts> alerts({void Function(EventAlerts)? enCache}) async {
     final data = await _api.getJson<Map<String, dynamic>>(
       '/admin/events/alerts',
+      enCache: enCache == null ? null : (g) => enCache(EventAlerts.fromJson(g)),
     );
     return EventAlerts.fromJson(data);
   }
@@ -853,11 +933,15 @@ class EventService {
 
   /// Tipos propios: los de toda la Asociación y, si se indica, los de esa
   /// iglesia.
-  Future<List<EventCustomType>> types({String? churchId}) {
+  Future<List<EventCustomType>> types({
+    String? churchId,
+    void Function(List<EventCustomType>)? enCache,
+  }) {
     return _api.getList(
       '/admin/events/types',
       EventCustomType.fromJson,
       query: {'churchId': ?churchId},
+      enCache: enCache,
     );
   }
 

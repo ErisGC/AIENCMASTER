@@ -7,9 +7,12 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
+import 'core/ajustes/ajustes_app.dart';
 import 'core/router.dart';
 import 'core/state/auth_state.dart';
 import 'core/state/locator.dart';
+import 'core/sync/indicador_sincronia.dart';
+import 'core/sync/sincronia.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/gem_palette.dart';
 import 'core/theme/theme_controller.dart';
@@ -50,13 +53,18 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   /// Momento en que la app pasó a segundo plano. Se usa para exigir
   /// re-autenticación local si vuelve tras más de [_inactivityThreshold].
   DateTime? _pausedAt;
-  static const Duration _inactivityThreshold = Duration(minutes: 2);
+
+  /// Tiempo fuera de la app tras el cual el modo administración pide el PIN o
+  /// la huella. Se elige en Ajustes, con dos minutos como máximo.
+  Duration get _inactivityThreshold =>
+      Duration(seconds: Ajustes.I.adminBloqueoTras);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Locator.theme.addListener(_onThemeChanged);
+    Ajustes.I.addListener(_onAjustesChanged);
     Locator.authState.addListener(_onAuthChanged);
     _router = buildRouter();
     _appLinks = AppLinks();
@@ -75,10 +83,22 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
   void dispose() {
     _linkSub?.cancel();
     Locator.theme.removeListener(_onThemeChanged);
+    Ajustes.I.removeListener(_onAjustesChanged);
     Locator.authState.removeListener(_onAuthChanged);
     Locator.authState.removeListener(_consumePendingLink);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// El teléfono pasó de claro a oscuro o al revés (tema automático).
+  @override
+  void didChangePlatformBrightness() {
+    Locator.theme.brilloCambio();
+  }
+
+  /// Letra en negrita o animaciones: se vuelve a pintar todo.
+  void _onAjustesChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -181,18 +201,31 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.build(Locator.theme.colorsFor(Brightness.light)),
       darkTheme: AppTheme.build(Locator.theme.colorsFor(Brightness.dark)),
-      // Tamaño de letra elegido en Apariencia (modo feligrés).
+      // Avisos de toda la app: los fallos de lo que se guardaba por detrás se
+      // anuncian aunque la pantalla que lo pidió ya se haya cerrado.
+      scaffoldMessengerKey: Sincronia.avisos,
+      // Tamaño y grosor de letra y animaciones elegidos en Apariencia, y el
+      // indicador de la esquina encima de todas las pantallas.
       builder: (context, child) {
         final mq = MediaQuery.of(context);
         final escala = Locator.theme.escalaTexto;
-        if (escala == 1.0) return child ?? const SizedBox.shrink();
+        final ajustes = Ajustes.I;
         return MediaQuery(
           data: mq.copyWith(
-            textScaler: TextScaler.linear(
-              mq.textScaler.scale(1) * escala,
-            ),
+            textScaler: escala == 1.0
+                ? mq.textScaler
+                : TextScaler.linear(mq.textScaler.scale(1) * escala),
+            boldText: mq.boldText || ajustes.negrita,
+            disableAnimations:
+                mq.disableAnimations || ajustes.reducirAnimaciones,
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              child ?? const SizedBox.shrink(),
+              const IndicadorSincronia(),
+            ],
+          ),
         );
       },
       themeMode: Locator.theme.mode,

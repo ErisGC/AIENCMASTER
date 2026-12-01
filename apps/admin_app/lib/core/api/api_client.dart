@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../config/app_config.dart';
 import '../security/cookie_crypto.dart';
+import '../sync/cache_local.dart';
+import '../sync/sincronia.dart';
 
 /// Contenedor mutable del estado de cifrado del cookie jar. Los pre-handlers
 /// del FileStorage lo leen en cada lectura/escritura, de modo que la llave se
@@ -197,10 +199,50 @@ class ApiClient {
   }
 
   /// Helper GET tipado.
-  Future<T> getJson<T>(String path, {Map<String, dynamic>? query}) async {
-    final res = await _dio.get(path, queryParameters: query);
+  ///
+  /// Con [enCache], primero entrega lo último que se vio (guardado cifrado en
+  /// el teléfono, ver [CacheLocal]) para pintar la pantalla al instante, y
+  /// luego devuelve lo nuevo del servidor, que también queda guardado.
+  /// Mientras llega lo nuevo se ve el indicador de la esquina.
+  Future<T> getJson<T>(
+    String path, {
+    Map<String, dynamic>? query,
+    void Function(T guardado)? enCache,
+  }) async {
+    if (enCache == null) {
+      final res = await _dio.get(path, queryParameters: query);
+      ensureOk(res);
+      return res.data as T;
+    }
+    final res = await _conCache(path, query, (v) => enCache(v as T));
+    return res as T;
+  }
+
+  /// Lectura con memoria local: entrega lo guardado (si hay) y luego trae lo
+  /// nuevo. Devuelve el cuerpo crudo de la respuesta.
+  Future<Object?> _conCache(
+    String path,
+    Map<String, dynamic>? query,
+    void Function(Object guardado) enCache,
+  ) async {
+    final clave = CacheLocal.claveDe(path, query);
+    var mostrado = false;
+    try {
+      final guardado = await CacheLocal.admin.leer(clave);
+      if (guardado != null) {
+        enCache(guardado);
+        mostrado = true;
+      }
+    } catch (_) {
+      // Lo guardado no sirvió (formato viejo): se espera lo del servidor.
+    }
+    final pedido = _dio.get(path, queryParameters: query);
+    final res = mostrado
+        ? await Sincronia.I.seguir(pedido, silencioso: true)
+        : await pedido;
     ensureOk(res);
-    return res.data as T;
+    CacheLocal.admin.guardar(clave, res.data);
+    return res.data;
   }
 
   /// Helper GET para listas, validando el estado.
@@ -211,19 +253,32 @@ class ApiClient {
   /// coincidía con lo esperado y el servicio devolvía la lista vacía: una
   /// sesión caída o un error del servidor se veían en pantalla como "no hay
   /// iglesias" o "no hay informes", sin ningún aviso.
+  ///
+  /// Con [enCache], como en [getJson]: primero lo último que se vio, luego lo
+  /// nuevo.
   Future<List<T>> getList<T>(
     String path,
     T Function(Map<String, dynamic>) fromJson, {
     Map<String, dynamic>? query,
+    void Function(List<T> guardado)? enCache,
   }) async {
-    final res = await _dio.get(path, queryParameters: query);
-    ensureOk(res);
-    final data = res.data;
-    if (data is! List) return const [];
-    return data
-        .whereType<Map<String, dynamic>>()
-        .map(fromJson)
-        .toList(growable: false);
+    List<T> parse(Object? data) {
+      if (data is! List) return const [];
+      return data
+          .whereType<Map<String, dynamic>>()
+          .map(fromJson)
+          .toList(growable: false);
+    }
+
+    if (enCache == null) {
+      final res = await _dio.get(path, queryParameters: query);
+      ensureOk(res);
+      return parse(res.data);
+    }
+    final data = await _conCache(path, query, (v) {
+      if (v is List) enCache(parse(v));
+    });
+    return parse(data);
   }
 
   /// Helper POST tipado.
@@ -267,6 +322,16 @@ class ApiClient {
   void ensureOk(Response res) {
     final code = res.statusCode ?? 0;
     if (code >= 200 && code < 300) return;
+    // La sesión venció a mitad del uso. Como el cliente acepta los 4xx sin
+    // lanzar, el aviso del interceptor nunca llegaba a dispararse y cada
+    // pantalla se quedaba con "Sesión no válida" sin salida: ahora se pide la
+    // contraseña (o se vuelve al inicio) como estaba previsto.
+    final path = res.requestOptions.path;
+    if (code == 401 &&
+        path.contains('/admin/') &&
+        !path.contains('/admin/auth/')) {
+      onAdminSessionExpired?.call();
+    }
     throw ApiException.fromResponse(res);
   }
 }

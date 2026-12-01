@@ -34,6 +34,18 @@ class ChatStorage {
     return ChatStorage._(dir, SecretKey(await _claveMaestra()));
   }
 
+  /// Otra carpeta cifrada con la misma clave maestra (la memoria local de las
+  /// listas, por ejemplo). [partes] son subcarpetas dentro de la de la app.
+  static Future<ChatStorage> abrirCarpeta(List<String> partes) async {
+    final base = await getApplicationSupportDirectory();
+    final dir = Directory([base.path, ...partes].join(Platform.pathSeparator));
+    await dir.create(recursive: true);
+    return ChatStorage._(dir, SecretKey(await _claveMaestra()));
+  }
+
+  /// Carpeta donde vive este almacenamiento (para medir lo que ocupa).
+  Directory get carpeta => _dir;
+
   static Future<List<int>> _claveMaestra() async {
     String? guardada;
     const seguro = FlutterSecureStorage();
