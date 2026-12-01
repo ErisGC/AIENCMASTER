@@ -5,6 +5,7 @@ import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
 import '../../core/widgets/version_chip.dart';
+import '../../core/state/locator.dart';
 
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
@@ -101,7 +102,12 @@ class WelcomeScreen extends StatelessWidget {
                             fontSize: 12,
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () => Locator.modo.set(null),
+                          child: const Text('¿No eres administrador? Entrar como hermano'),
+                        ),
+                        const SizedBox(height: 8),
                         const Center(child: VersionChip()),
                       ],
                     ),

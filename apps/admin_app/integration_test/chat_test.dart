@@ -17,6 +17,16 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const codigo = String.fromEnvironment('CODIGO_PRUEBA');
+const capturas = bool.fromEnvironment('CAPTURAS');
+
+/// Pausa para tomar una captura desde fuera (adb), solo si se pide.
+Future<void> captura(WidgetTester t, String nombre) async {
+  if (!capturas) return;
+  debugPrint('CAPTURA:$nombre');
+  for (var i = 0; i < 40; i++) {
+    await t.pump(const Duration(milliseconds: 250));
+  }
+}
 
 Future<void> esperar(WidgetTester t, Finder f, {int segundos = 25}) async {
   final fin = DateTime.now().add(Duration(seconds: segundos));
@@ -120,11 +130,15 @@ void main() {
     await esperar(t, chulito('Leído'));
     await motorR.enviar(chatId, tipo: 'texto', texto: 'Claro, a las 7');
     await esperar(t, find.text('Claro, a las 7'));
+    await motorR.enviar(chatId, tipo: 'texto', texto: 'Llevo la lista de motivos que nos pidieron en el culto del domingo.');
+    await esperar(t, find.textContaining('Llevo la lista'));
+    await captura(t, 'chat');
     expect(motorR.mensajesCargados(chatId).where((m) => m.tipo == 'error'), isEmpty);
 
     // De vuelta en la lista: la vista previa es la del mensaje descifrado.
     await t.binding.handlePopRoute();
-    await esperar(t, find.text('Claro, a las 7'));
+    await esperar(t, find.textContaining('Llevo la lista'));
+    await captura(t, 'lista');
     motorR.detener();
   });
 }

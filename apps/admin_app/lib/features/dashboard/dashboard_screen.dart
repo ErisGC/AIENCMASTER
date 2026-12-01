@@ -9,6 +9,7 @@ import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/coach_card.dart';
 import '../../core/widgets/gem_widgets.dart';
+import '../../member/member_session.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
@@ -233,6 +234,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
             icon: const Icon(Icons.calendar_month_outlined),
             onPressed: _pickRange,
             tooltip: 'Elegir las fechas',
+          ),
+          IconButton(
+            icon: const Icon(Icons.people_alt_outlined),
+            tooltip: 'Cambiar al modo hermano',
+            onPressed: () async {
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (c) => AlertDialog(
+                  title: const Text('Modo hermano'),
+                  content: const Text(
+                    'Pasas al muro, la oración, el directorio y los mensajes. '
+                    'Tu sesión de administración queda guardada para volver.',
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+                    FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Cambiar')),
+                  ],
+                ),
+              );
+              if (ok != true) return;
+              await Locator.modo.set(AppMode.member);
+              await Locator.member.bootstrap();
+            },
           ),
         ],
       ),
