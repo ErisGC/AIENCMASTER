@@ -929,6 +929,7 @@ class _EventsScreenState extends State<EventsScreen> {
             right: 16,
             bottom: 16,
             child: FloatingActionButton.extended(
+              heroTag: 'fab-eventos',
               backgroundColor: GemPalette.emerald,
               foregroundColor: Colors.white,
               icon: const Icon(Icons.add),

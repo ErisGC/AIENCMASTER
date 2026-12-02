@@ -133,6 +133,9 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
             right: 16,
             bottom: 16,
             child: FloatingActionButton.extended(
+              // Etiqueta propia: las pestañas del panel viven juntas y dos
+              // botones con la de fábrica chocan al abrir otra pantalla.
+              heroTag: 'fab-anuncios',
               backgroundColor: GemPalette.emerald,
               foregroundColor: Colors.white,
               icon: const Icon(Icons.add),

@@ -150,11 +150,13 @@ class _MemberShellState extends State<MemberShell> {
         body: IndexedStack(index: _i, children: _paginas),
         floatingActionButton: switch (_i) {
           0 => FloatingActionButton.extended(
+              heroTag: 'fab-publicar',
               onPressed: _publicar,
               icon: const Icon(Icons.add_rounded),
               label: const Text('Publicar'),
             ),
           2 => FloatingActionButton(
+              heroTag: 'fab-nuevo-mensaje',
               tooltip: 'Nuevo mensaje',
               onPressed: () => nuevoChat(context),
               child: const Icon(Icons.edit_square),

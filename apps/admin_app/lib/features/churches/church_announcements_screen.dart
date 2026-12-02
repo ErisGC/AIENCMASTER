@@ -68,6 +68,7 @@ class _ChurchAnnouncementsScreenState extends State<ChurchAnnouncementsScreen> {
     return Scaffold(
       appBar: GemAppBar(title: const Text('Anuncios de la iglesia')),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'fab-anuncios-iglesia',
         backgroundColor: GemPalette.emerald,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add),

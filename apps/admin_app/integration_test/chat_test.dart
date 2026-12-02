@@ -91,11 +91,20 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
     await prefs.setString('aienc_modo', 'member');
-    await prefs.setString('aienc_m_token', tokenS);
+    // El token vive en el almacén seguro del teléfono, que comparten todas
+    // las instancias: se deja el de Samuel (el motor de Raquel conserva el
+    // suyo en memoria).
+    await (await MemberApi.create()).setToken(tokenS);
     app.main();
 
     await tocar(t, find.text('Mensajes'));
-    await esperar(t, find.text('Tus mensajes'));
+    try {
+      await esperar(t, find.text('Tus mensajes'), segundos: 40);
+    } catch (_) {
+      final textos = find.byType(Text).evaluate().map((e) => (e.widget as Text).data).whereType<String>().take(25).toList();
+      debugPrint('DIAG lista listo=${Locator.chat.listo} error=${Locator.chat.error} textos=$textos');
+      rethrow;
+    }
     await tocar(t, find.byTooltip('Nuevo mensaje'));
     await tocar(t, find.text('Mensaje a un hermano'));
     await t.enterText(find.byType(TextField).last, raquel.split(' ').last);

@@ -264,6 +264,7 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     return Scaffold(
       appBar: GemAppBar(title: const Text('Invitaciones')),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'fab-invitaciones',
         backgroundColor: GemPalette.emerald,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.add),

@@ -461,6 +461,7 @@ class _HomeShellState extends State<HomeShell>
         ),
         floatingActionButton: _idx == _idxInformes && _puedeEnviarInformes
             ? FloatingActionButton.extended(
+                heroTag: 'fab-panel',
                 backgroundColor: GemPalette.emerald,
                 foregroundColor: Colors.white,
                 icon: const Icon(Icons.add),
