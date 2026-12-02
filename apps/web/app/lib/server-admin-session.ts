@@ -1,16 +1,29 @@
 import 'server-only';
 
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 import { API_BASE_URL } from './api';
 import type { AdminSessionResponse } from './admin-auth';
+import { CLIENT_IP_HEADER, signedClientIpHeader } from './client-ip';
+
+/**
+ * Estas consultas salen del servidor de la web, no del navegador: sin la IP
+ * firmada, la API anotaría la IP de Vercel como la del administrador.
+ */
+async function clientIpHeaders(): Promise<Record<string, string>> {
+  const value = signedClientIpHeader(await headers());
+  return value ? { [CLIENT_IP_HEADER]: value } : {};
+}
 
 export async function getServerAdminSession(): Promise<AdminSessionResponse> {
   const cookieHeader = (await cookies()).toString();
 
   const res = await fetch(`${API_BASE_URL}/admin/auth/session`, {
-    headers: cookieHeader ? { cookie: cookieHeader } : undefined,
+    headers: {
+      ...(cookieHeader ? { cookie: cookieHeader } : {}),
+      ...(await clientIpHeaders()),
+    },
     cache: 'no-store',
   });
 
@@ -61,14 +74,15 @@ export async function serverAdminFetch<T>(
   init?: RequestInit,
 ): Promise<T> {
   const cookieHeader = (await cookies()).toString();
-  const headers: HeadersInit = {
+  const outgoing: HeadersInit = {
     ...(init?.headers ?? {}),
     ...(cookieHeader ? { cookie: cookieHeader } : {}),
+    ...(await clientIpHeaders()),
   };
 
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
-    headers,
+    headers: outgoing,
     cache: 'no-store',
   });
 

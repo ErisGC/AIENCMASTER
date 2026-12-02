@@ -1,8 +1,9 @@
 import { BadRequestException } from "@nestjs/common";
 
 /**
- * Hard limits enforced at the application level, in addition to the
- * Fastify multipart global limit (50 MB in main.ts).
+ * Topes por tipo que aplica la aplicación. Cada ruta pasa además sus propios
+ * límites al lector de multipart (ver multipart-reader.ts), así que ningún
+ * archivo se acumula en memoria por encima de lo que esa ruta admite.
  */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -52,10 +53,24 @@ const ALLOWED_PDF_MIMES = new Set(["application/pdf"]);
  * su marca propia está en la posición 8. Comprobar sólo "RIFF" dejaba pasar
  * cualquier otro contenedor RIFF (un WAV o un AVI) declarado como imagen.
  */
-const MAGIC_BYTES: Array<{
-  mime: string;
-  segments: Array<{ offset: number; bytes: number[] }>;
-}> = [
+type Firma = Array<{ offset: number; bytes: number[] }>;
+
+const texto = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+/** "ftyp" en la posición 4: contenedores MP4, MOV, M4A, 3GP. */
+const FTYP: Firma = [{ offset: 4, bytes: texto("ftyp") }];
+/** Cabecera EBML: WebM y Matroska. */
+const EBML: Firma = [{ offset: 0, bytes: [0x1a, 0x45, 0xdf, 0xa3] }];
+
+/**
+ * Archivos QuickTime antiguos no traen la caja "ftyp": empiezan directamente
+ * por otra caja. Se aceptan las de primer nivel que se ven en la práctica.
+ */
+const QUICKTIME_ANTIGUO: Firma[] = ["moov", "mdat", "wide", "free", "skip"].map(
+  (caja) => [{ offset: 4, bytes: texto(caja) }],
+);
+
+const MAGIC_BYTES: Array<{ mime: string; segments: Firma }> = [
   { mime: "image/jpeg", segments: [{ offset: 0, bytes: [0xff, 0xd8, 0xff] }] },
   {
     mime: "image/png",
@@ -76,7 +91,23 @@ const MAGIC_BYTES: Array<{
     mime: "application/pdf",
     segments: [{ offset: 0, bytes: [0x25, 0x50, 0x44, 0x46] }], // "%PDF"
   },
+  // Antes los videos se aceptaban por el tipo declarado, sin mirar el
+  // contenido: un SVG o cualquier otro archivo declarado como video/mp4 pasaba
+  // y Cloudinary lo clasificaba según lo que de verdad era.
+  { mime: "video/mp4", segments: FTYP },
+  { mime: "video/quicktime", segments: FTYP },
+  ...QUICKTIME_ANTIGUO.map((segments) => ({
+    mime: "video/quicktime",
+    segments,
+  })),
+  { mime: "video/webm", segments: EBML },
 ];
+
+function coincide(buffer: Buffer, firma: Firma): boolean {
+  return firma.every((seg) =>
+    seg.bytes.every((byte, i) => buffer[seg.offset + i] === byte),
+  );
+}
 
 type Kind = "image" | "video" | "pdf";
 
@@ -87,21 +118,98 @@ function detectKind(mimetype: string): Kind | null {
   return null;
 }
 
-function verifyMagicBytes(buffer: Buffer, mimetype: string): boolean {
-  // Videos don't have a simple universal magic check, we trust mime.
-  if (mimetype.startsWith("video/")) return true;
+/**
+ * Comprueba que el contenido corresponde al tipo declarado.
+ *
+ * Falla cerrado: un tipo sin firma conocida se rechaza. Antes devolvía
+ * verdadero ("que Cloudinary lo resuelva"), y Cloudinary no lo resolvía: con
+ * `resource_type: auto` guardaba el archivo según su contenido real.
+ */
+export function verifyMagicBytes(buffer: Buffer, mimetype: string): boolean {
+  const mime = mimetype === "image/jpg" ? "image/jpeg" : mimetype;
+  const matches = MAGIC_BYTES.filter((m) => m.mime === mime);
+  if (matches.length === 0) return false;
+  return matches.some((m) => coincide(buffer, m.segments));
+}
 
-  const matches = MAGIC_BYTES.filter((m) =>
-    mimetype === "image/jpg" ? m.mime === "image/jpeg" : m.mime === mimetype,
-  );
-  if (matches.length === 0) {
-    return true; // unknown mapping — let cloudinary handle it
+/* ── Familias de contenido ─────────────────────────────────────────────── */
+
+export type FormatoImagen = "jpeg" | "png" | "gif" | "webp";
+
+/** Formato de imagen según los primeros bytes, o null si no es una imagen. */
+export function formatoDeImagen(buffer: Buffer): FormatoImagen | null {
+  if (coincide(buffer, [{ offset: 0, bytes: [0xff, 0xd8, 0xff] }]))
+    return "jpeg";
+  if (
+    coincide(buffer, [
+      { offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+    ])
+  )
+    return "png";
+  if (coincide(buffer, [{ offset: 0, bytes: texto("GIF8") }])) return "gif";
+  if (
+    coincide(buffer, [
+      { offset: 0, bytes: texto("RIFF") },
+      { offset: 8, bytes: texto("WEBP") },
+    ])
+  )
+    return "webp";
+  return null;
+}
+
+/**
+ * Si los primeros bytes son de un contenedor de audio conocido.
+ *
+ * Se compara por familia, no por formato exacto: el portal etiqueta toda nota
+ * de voz como `audio/webm` aunque Safari la grabe en MP4.
+ */
+export function pareceAudio(buffer: Buffer): boolean {
+  if (buffer.length < 4) return false;
+  if (coincide(buffer, [{ offset: 0, bytes: texto("ID3") }])) return true;
+  // Sincronía de trama MPEG (MP3) o ADTS (AAC). No choca con JPEG (FF D8).
+  if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) return true;
+  if (coincide(buffer, [{ offset: 0, bytes: texto("OggS") }])) return true;
+  if (
+    coincide(buffer, [
+      { offset: 0, bytes: texto("RIFF") },
+      { offset: 8, bytes: texto("WAVE") },
+    ])
+  )
+    return true;
+  return coincide(buffer, FTYP) || coincide(buffer, EBML);
+}
+
+/** Tipo de entrega en Cloudinary según el tipo (ya validado) del archivo. */
+export type TipoSubida = "imagen" | "video" | "audio" | "pdf" | "crudo";
+
+export function tipoSubidaPara(mimetype: string): TipoSubida | null {
+  if (ALLOWED_IMAGE_MIMES.has(mimetype)) return "imagen";
+  if (ALLOWED_VIDEO_MIMES.has(mimetype)) return "video";
+  if (ALLOWED_PDF_MIMES.has(mimetype)) return "pdf";
+  if (ALLOWED_AUDIO_MIMES.has(mimetype)) return "audio";
+  return null;
+}
+
+/** Tope por archivo de un anuncio según su tipo declarado (null: no se acepta). */
+export function topeDeAnuncio(mimetype: string): number | null {
+  switch (detectKind(mimetype)) {
+    case "image":
+      return MAX_IMAGE_BYTES;
+    case "video":
+      return MAX_VIDEO_BYTES;
+    case "pdf":
+      return MAX_PDF_BYTES;
+    default:
+      return null;
   }
-  return matches.some((m) =>
-    m.segments.every((seg) =>
-      seg.bytes.every((byte, i) => buffer[seg.offset + i] === byte),
-    ),
-  );
+}
+
+export function esImagenPermitida(mimetype: string): boolean {
+  return ALLOWED_IMAGE_MIMES.has(mimetype);
+}
+
+export function esAudioPermitido(mimetype: string): boolean {
+  return ALLOWED_AUDIO_MIMES.has(mimetype);
 }
 
 export interface ValidatableFile {
@@ -169,6 +277,13 @@ export function validateStudyAudio(file: ValidatableFile): void {
   if (file.buffer.byteLength > MAX_AUDIO_BYTES) {
     throw new BadRequestException(
       `El audio ${file.filename} excede el tamaño máximo (25 MB).`,
+    );
+  }
+  // Antes sólo se miraba el tipo declarado: un video, un PDF o un SVG
+  // declarados como audio se publicaban igual.
+  if (!pareceAudio(file.buffer)) {
+    throw new BadRequestException(
+      `El archivo ${file.filename} no parece un audio válido.`,
     );
   }
 }

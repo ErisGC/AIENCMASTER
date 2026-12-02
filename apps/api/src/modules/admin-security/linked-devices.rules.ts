@@ -18,6 +18,14 @@ import { AdminRole } from "./enums/admin-role.enum";
  *    del dispositivo principal clásico (ROOT_DEVICE), que se conserva.
  */
 
+/**
+ * Nota con la que se cancela una solicitud cuando en la app se elige un
+ * número equivocado. Los bloqueos por cuenta la buscan para contar cuántas
+ * veces pasó.
+ */
+export const NOTA_NUMERO_EQUIVOCADO =
+  "Número de confirmación equivocado en la app";
+
 /** "En uso": hubo actividad en los últimos minutos. */
 export const IN_USE_WINDOW_MS = 3 * 60 * 1000;
 

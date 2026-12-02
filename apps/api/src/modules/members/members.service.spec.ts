@@ -211,3 +211,58 @@ describe("silenciar no se salta la regla del perfil", () => {
     expect(where).toContain(`x."blockerId" = m.id AND x."blockedId" = $1`);
   });
 });
+
+describe("directorio y borrar la cuenta (S57, S32)", () => {
+  const conBase = (respuesta: (sql: string) => unknown[] = () => []) => {
+    const query = jest.fn((...[sql]: [string, unknown[]?]) =>
+      Promise.resolve(respuesta(sql)),
+    );
+    const nube = {
+      delete: jest.fn(() => Promise.resolve()),
+      deletePrivateDocument: jest.fn(() => Promise.resolve()),
+    };
+    const members = { delete: jest.fn(() => Promise.resolve()) };
+    const svc = new MembersService(
+      members as unknown as Repository<Member>,
+      {} as Repository<MemberBlock>,
+      {} as Repository<Church>,
+      { query } as unknown as DataSource,
+      nube as unknown as CloudinaryService,
+    );
+    return { svc, query, nube, members };
+  };
+
+  it("un offset raro (Infinity, 1e21, 1.5, negativo) nunca llega crudo a Postgres", async () => {
+    const casos: Array<[number, number]> = [
+      [Infinity, 0],
+      [Number.NaN, 0],
+      [1e21, 10_000],
+      [1.5, 1],
+      [-5, 0],
+      [80, 80],
+    ];
+    for (const [pedido, esperado] of casos) {
+      const { svc, query } = conBase();
+      await svc.directory(
+        { memberId: "yo", churchId: "iglesia-1" },
+        { offset: pedido },
+      );
+      const p = query.mock.calls[0][1] as unknown[];
+      expect(p[p.length - 1]).toBe(esperado);
+    }
+  });
+
+  it("al borrar la cuenta se borran también sus archivos cifrados del chat", async () => {
+    const { svc, nube, members } = conBase((sql) =>
+      sql.includes("FROM chat_media")
+        ? [{ publicId: "chat-cifrado/1" }, { publicId: "chat-cifrado/2" }]
+        : [],
+    );
+    await svc.deleteAccount({ id: "yo", photoPublicId: null } as Member);
+    expect(members.delete).toHaveBeenCalledWith("yo");
+    expect(nube.deletePrivateDocument.mock.calls).toEqual([
+      ["chat-cifrado/1"],
+      ["chat-cifrado/2"],
+    ]);
+  });
+});

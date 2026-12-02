@@ -42,23 +42,31 @@ export class AdminOriginGuard implements CanActivate {
       return true;
     }
 
-    await this.auditService.log({
-      actorAdminAccountId: request.adminAuth?.account.id ?? null,
-      actorDeviceId: request.adminAuth?.device.id ?? null,
-      actionType: "ADMIN_ORIGIN_REJECTED",
-      targetType: "ADMIN_HTTP_REQUEST",
-      description: `Request bloqueada por validación de Origin/Referer: ${request.method} ${request.url}`,
-      ip: request.ip ?? null,
-      userAgent:
-        typeof request.headers["user-agent"] === "string"
-          ? request.headers["user-agent"]
-          : "",
-      metadata: {
-        origin,
-        referer,
-        allowedOrigins,
+    // Cualquiera puede provocar este rechazo sin cuenta, así que no se guarda
+    // una fila por petición: una por IP cada diez minutos (con la cuenta de
+    // las omitidas) y con tope global (ver AdminAuditService.logThrottled).
+    // Se registra solo la ruta, sin la query, y ya no la lista de orígenes
+    // permitidos.
+    const ruta = (request.url ?? "").split("?")[0];
+    await this.auditService.logThrottled(
+      `ADMIN_ORIGIN_REJECTED:${request.ip ?? "?"}`,
+      {
+        actorAdminAccountId: request.adminAuth?.account.id ?? null,
+        actorDeviceId: request.adminAuth?.device.id ?? null,
+        actionType: "ADMIN_ORIGIN_REJECTED",
+        targetType: "ADMIN_HTTP_REQUEST",
+        description: `Request bloqueada por validación de Origin/Referer: ${request.method} ${ruta}`,
+        ip: request.ip ?? null,
+        userAgent:
+          typeof request.headers["user-agent"] === "string"
+            ? request.headers["user-agent"]
+            : "",
+        metadata: {
+          origin,
+          referer,
+        },
       },
-    });
+    );
 
     throw new ForbiddenException("Invalid request origin");
   }

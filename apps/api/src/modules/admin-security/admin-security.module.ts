@@ -13,7 +13,6 @@ import { AdminAuthController } from "./admin-auth.controller";
 import { AdminLinkedDevicesController } from "./admin-linked-devices.controller";
 import { AdminLinkedDevicesService } from "./admin-linked-devices.service";
 import { AdminAuthService } from "./admin-auth.service";
-import { AdminAssignmentsMigratorService } from "./admin-assignments-migrator.service";
 import { AdminAuditService } from "./admin-audit.service";
 import { AdminChurchAssignment } from "./admin-church-assignment.entity";
 import { AdminInvitation } from "./admin-invitation.entity";
@@ -28,6 +27,7 @@ import { AdminSecurityController } from "./admin-security.controller";
 import { AdminSecurityService } from "./admin-security.service";
 import { AdminSessionService } from "./admin-session.service";
 import { AdminDevice } from "./admin_device.entity";
+import { AdminUploadTicketUse } from "./admin-upload-ticket-use.entity";
 import { AdminAuthGuard } from "./guards/admin-auth.guard";
 import { AdminOriginGuard } from "./guards/admin-origin.guard";
 import { RootDeviceGuard } from "./guards/root-device.guard";
@@ -45,6 +45,7 @@ import { PermissionsService } from "./permissions/permissions.service";
       AdminActionLog,
       AdminInvitation,
       AdminChurchAssignment,
+      AdminUploadTicketUse,
       Church,
     ]),
     CloudinaryModule,
@@ -73,7 +74,9 @@ import { PermissionsService } from "./permissions/permissions.service";
     RootDeviceGuard,
     PermissionsService,
     GlobalPermissionsGuard,
-    AdminAssignmentsMigratorService,
+    // Ya no hay "migrador legacy" de asignaciones: corría en cada arranque y
+    // devolvía con TODOS los permisos las iglesias que la principal había
+    // retirado. Toda forma de crear una cuenta escribe ya su asignación real.
   ],
   exports: [
     AdminAuditService,

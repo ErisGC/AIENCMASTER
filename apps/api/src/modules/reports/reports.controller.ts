@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -20,6 +19,7 @@ import {
   MAX_REPORT_DOCUMENTS_PER_UPLOAD,
   type ValidatableFile,
 } from "../../common/validation/file-validation";
+import { leerMultipart } from "../../common/validation/multipart-reader";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
 import { AdminSessionService } from "../admin-security/admin-session.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
@@ -36,14 +36,6 @@ import { UpdateReportDto } from "./dto/update-report.dto";
 import { QueryMetricsDto } from "./dto/query-metrics.dto";
 import { QueryReportsDto } from "./dto/query-reports.dto";
 
-interface MultipartPart {
-  type: "file" | "field";
-  filename: string;
-  mimetype: string;
-  fieldname: string;
-  toBuffer(): Promise<Buffer>;
-}
-
 /** Alcance del permiso de subida directa: un informe concreto. */
 const alcanceSubida = (reportId: string) => `report-documents:${reportId}`;
 
@@ -55,46 +47,28 @@ function userAgentDe(req: AdminRequest) {
 
 /**
  * Lee los documentos del formulario multipart con límites propios: como
- * máximo los que admite una subida y un byte más del tope por archivo, para
- * no cargar en memoria archivos que de todos modos se van a rechazar.
+ * máximo los que admite una subida, 10 MB por archivo (cortado mientras
+ * llega, sin acumular el resto) y apenas unos campos de texto.
  */
 async function leerDocumentos(req: AdminRequest): Promise<ValidatableFile[]> {
-  const files: ValidatableFile[] = [];
-  try {
-    const partes = req.parts({
-      limits: {
-        files: MAX_REPORT_DOCUMENTS_PER_UPLOAD,
-        fileSize: MAX_REPORT_DOCUMENT_BYTES + 1,
-      },
-    }) as AsyncIterable<MultipartPart>;
-    for await (const part of partes) {
-      if (part.type !== "file") continue;
-      files.push({
-        filename: part.filename,
-        mimetype: part.mimetype,
-        buffer: await part.toBuffer(),
-      });
-    }
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "FST_REQ_FILE_TOO_LARGE") {
-      throw new BadRequestException(
+  const { archivos } = await leerMultipart(req, {
+    maxArchivos: MAX_REPORT_DOCUMENTS_PER_UPLOAD,
+    maxBytesArchivo: MAX_REPORT_DOCUMENT_BYTES,
+    maxCampos: 4,
+    maxBytesCampo: 1024,
+    mensajes: {
+      archivoGrande: () =>
         "Uno de los archivos supera el tamaño máximo de 10 MB.",
-      );
-    }
-    if (code === "FST_FILES_LIMIT") {
-      throw new BadRequestException(
-        `Se pueden subir hasta ${MAX_REPORT_DOCUMENTS_PER_UPLOAD} documentos a la vez.`,
-      );
-    }
-    if (code === "FST_INVALID_MULTIPART_CONTENT_TYPE") {
-      throw new BadRequestException(
+      demasiadosArchivos: `Se pueden subir hasta ${MAX_REPORT_DOCUMENTS_PER_UPLOAD} documentos a la vez.`,
+      noEsFormulario:
         "Los documentos deben enviarse como formulario de archivos.",
-      );
-    }
-    throw err;
-  }
-  return files;
+    },
+  });
+  return archivos.map(({ filename, mimetype, buffer }) => ({
+    filename,
+    mimetype,
+    buffer,
+  }));
 }
 
 async function auditarSubida(
@@ -259,6 +233,9 @@ export class ReportsController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
+    // El permiso se revisa ANTES de leer los archivos: quien no puede
+    // adjuntar a este informe no obliga al servidor a recibirlos.
+    await this.service.assertPuedeAdjuntar(id, actor.account);
     const files = await leerDocumentos(req);
     const out = await this.service.addDocuments(id, files, actor.account);
     await auditarSubida(
@@ -379,6 +356,8 @@ export class ReportDirectUploadController {
       ticket,
       alcanceSubida(id),
     );
+    // El permiso pudo cambiar desde que se emitió el ticket (hasta 10 min).
+    await this.service.assertPuedeAdjuntar(id, account);
     const files = await leerDocumentos(req);
     const out = await this.service.addDocuments(id, files, account);
     await auditarSubida(

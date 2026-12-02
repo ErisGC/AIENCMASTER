@@ -412,8 +412,11 @@ export function SupportWidget({ mode }: { mode: Mode }) {
             {loadingThread && messages.length === 0 && <p className={styles.empty}>Cargando…</p>}
             {!loadingThread && messages.length === 0 && !isRoot && (
               <p className={styles.intro}>
-                Cuéntanos qué pasó, qué falta o qué se te ocurre. Puedes adjuntar fotos o una
-                nota de voz. Todo queda en esta misma conversación.
+                Cuéntanos qué pasó, qué falta o qué se te ocurre.{' '}
+                {mode === 'guest'
+                  ? 'Puedes adjuntar hasta 3 fotos.'
+                  : 'Puedes adjuntar fotos o una nota de voz.'}{' '}
+                Todo queda en esta misma conversación.
               </p>
             )}
             {messages.map((m) => {
@@ -473,15 +476,19 @@ export function SupportWidget({ mode }: { mode: Mode }) {
                   Foto
                   <input
                     type="file"
-                    accept="image/*"
+                    accept={mode === 'guest' ? 'image/jpeg,image/png,image/webp' : 'image/*'}
                     multiple
                     hidden
                     onChange={(e) => setFiles((p) => [...p, ...Array.from(e.target.files ?? [])])}
                   />
                 </label>
-                <button type="button" className={styles.ghost} onClick={() => void toggleRecording()}>
-                  {recording ? 'Detener' : 'Voz'}
-                </button>
+                {/* Los visitantes sin cuenta solo pueden mandar fotos pequeñas: la
+                    API ya no acepta audio por el canal anónimo. */}
+                {mode !== 'guest' && (
+                  <button type="button" className={styles.ghost} onClick={() => void toggleRecording()}>
+                    {recording ? 'Detener' : 'Voz'}
+                  </button>
+                )}
                 <textarea
                   rows={1}
                   value={draft}

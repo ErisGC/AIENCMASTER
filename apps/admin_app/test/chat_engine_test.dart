@@ -150,10 +150,18 @@ void main() {
     await esperar(() => motorHugo2.mensajesCargados(g).any((m) => m.texto == 'Yo llevo la guitarra'),
         que: 'Hugo al reconectar');
 
-    // Respaldo con PIN: sale, y con otro PIN no se abre.
-    await fer.motor.respaldar('482915');
-    await expectLater(fer.motor.restaurar('000000'), throwsA(anything));
-    expect(await fer.motor.restaurar('482915'), 0);
+    // Respaldo con la contraseña de la cuenta y una clave propia: sale, y con
+    // otra clave (o sin la contraseña correcta) no se abre.
+    await fer.motor.respaldar(contrasena: 'Clave2026segura', clave: 'monte-sion-48');
+    await expectLater(
+      fer.motor.restaurar(contrasena: 'Clave2026segura', clave: 'otra-clave-99'),
+      throwsA(anything),
+    );
+    await expectLater(
+      fer.motor.restaurar(contrasena: 'NoEsLaClave1', clave: 'monte-sion-48'),
+      throwsA(anything),
+    );
+    expect(await fer.motor.restaurar(contrasena: 'Clave2026segura', clave: 'monte-sion-48'), 0);
 
     fer.motor.detener();
     gabi.motor.detener();

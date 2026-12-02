@@ -133,6 +133,53 @@ void main() {
     expect(identidad.dh.publica, ana.identidad.dh.publica);
   });
 
+  test('el contexto (chat, id, autor, teléfono) queda autenticado', () async {
+    await conversar();
+    final ctx = contextoDeMensaje(chatId: 'c1', mensajeId: 'm1', autorId: 'ana', dispositivoId: 'd1');
+    final (h, c) = await sa.cifrar(utf8.encode('en c1'), contexto: ctx);
+    // Otro chat, otro id, otro autor u otro teléfono: no se abre, y la sesión no cambia.
+    for (final otro in [
+      contextoDeMensaje(chatId: 'g1', mensajeId: 'm1', autorId: 'ana', dispositivoId: 'd1'),
+      contextoDeMensaje(chatId: 'c1', mensajeId: 'm2', autorId: 'ana', dispositivoId: 'd1'),
+      contextoDeMensaje(chatId: 'c1', mensajeId: 'm1', autorId: 'carla', dispositivoId: 'd1'),
+      contextoDeMensaje(chatId: 'c1', mensajeId: 'm1', autorId: 'ana', dispositivoId: 'd9'),
+      const <int>[],
+    ]) {
+      await expectLater(sb.descifrar(h, c, contexto: otro), throwsA(anything));
+    }
+    expect(utf8.decode(await sb.descifrar(h, c, contexto: ctx)), 'en c1');
+    // Los campos no se pueden correr de uno a otro.
+    expect(
+      contextoDeMensaje(chatId: 'ab', mensajeId: 'c', autorId: 'x', dispositivoId: 'y'),
+      isNot(contextoDeMensaje(chatId: 'a', mensajeId: 'bc', autorId: 'x', dispositivoId: 'y')),
+    );
+  });
+
+  test('un mensaje falso no gasta la clave guardada de uno que llegó en desorden', () async {
+    await conversar();
+    final m1 = await _cerrar(sa, 'uno');
+    final m2 = await _cerrar(sa, 'dos');
+    expect(await _abrir(sb, m2), 'dos');
+    expect(sb.saltadas, hasLength(1));
+    final falso = Sobre(h: m1.h, c: Uint8List.fromList([...m1.c]..[0] ^= 0x01));
+    await expectLater(_abrir(sb, falso), throwsA(anything));
+    expect(sb.saltadas, hasLength(1), reason: 'la clave sigue ahí');
+    expect(await _abrir(sb, m1), 'uno');
+    expect(sb.saltadas, isEmpty);
+  });
+
+  test('número de seguridad con todos los teléfonos', () async {
+    final a1 = (await Identidad.nueva()).dh.publica;
+    final a2 = (await Identidad.nueva()).dh.publica;
+    final b1 = (await Identidad.nueva()).dh.publica;
+    final soloUno = await numeroDeSeguridadDeTodos(miId: 'a', misIdentidades: [a1], suId: 'b', susIdentidades: [b1]);
+    expect(soloUno, await numeroDeSeguridad(miId: 'a', miIdentidad: a1, suId: 'b', suIdentidad: b1));
+    final dos = await numeroDeSeguridadDeTodos(miId: 'a', misIdentidades: [a1, a2], suId: 'b', susIdentidades: [b1]);
+    expect(dos, isNot(soloUno), reason: 'un teléfono de más cambia el número');
+    // El orden no importa y los dos teléfonos ven lo mismo.
+    expect(await numeroDeSeguridadDeTodos(miId: 'b', misIdentidades: [b1], suId: 'a', susIdentidades: [a2, a1]), dos);
+  });
+
   test('archivos cifrados y número de seguridad', () async {
     final datos = Uint8List.fromList(List.generate(5000, (i) => i % 251));
     final c = await cifrarArchivo(datos);

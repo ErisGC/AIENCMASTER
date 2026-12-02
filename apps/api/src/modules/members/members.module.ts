@@ -9,6 +9,7 @@ import { ChatController } from "./chat.controller";
 import { ChatHub, ChatService } from "./chat.service";
 import { FeedService } from "./feed.service";
 import { MemberAuthGuard, MemberAuthService } from "./member-auth";
+import { MemberRateLimitService } from "./member-rate-limit";
 import {
   FcmService,
   MemberNotificationsService,
@@ -68,6 +69,7 @@ import { MembersService } from "./members.service";
   providers: [
     MemberAuthService,
     MemberAuthGuard,
+    MemberRateLimitService,
     MembersService,
     FeedService,
     FcmService,
@@ -80,6 +82,7 @@ import { MembersService } from "./members.service";
     MemberNotificationsService,
     MemberAuthService,
     MemberAuthGuard,
+    MemberRateLimitService,
     MembersService,
   ],
 })

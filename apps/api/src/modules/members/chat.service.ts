@@ -4,14 +4,29 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from "@nestjs/common";
 import { InjectDataSource } from "@nestjs/typeorm";
 import { Observable, Subject } from "rxjs";
 import { DataSource } from "typeorm";
 
 import { CloudinaryService } from "../cloudinary/cloudinary.service";
+import {
+  CUOTA_DIARIA_CHAT,
+  DIAS_RETENCION_CHAT,
+  MAX_ARCHIVO_CHAT,
+  MAX_ARCHIVOS_DIA_CHAT,
+  MIN_ARCHIVO_CHAT,
+  pareceArchivoSinCifrar,
+  publicIdDeArchivo,
+  urlFirmadaDelChat,
+} from "./chat-media";
 import { MemberNotificationsService } from "./member-notifications.service";
 import { Member } from "./members.entities";
 import { esDuplicado, filas, filasEn } from "./members.db";
@@ -38,12 +53,26 @@ export interface ChatEvent {
  * del proceso: con una sola instancia de la API basta. Si algún día hay
  * varias, esto pasa a Redis (publicar/suscribir).
  */
+/** Canales abiertos a la vez por teléfono (el que reconecta reemplaza al viejo). */
+export const MAX_CANALES_POR_DISPOSITIVO = 2;
+
 @Injectable()
 export class ChatHub {
   private readonly porDispositivo = new Map<string, Set<Subject<ChatEvent>>>();
   private readonly porMiembro = new Map<string, Set<string>>();
 
   conectar(memberId: string, deviceId: string): Observable<ChatEvent> {
+    // Antes cada conexión quedaba abierta para siempre, con su latido. Se
+    // cierran las más viejas en vez de rechazar la nueva: un teléfono que
+    // reconecta reemplaza su canal colgado.
+    const previos = [...(this.porDispositivo.get(deviceId) ?? [])];
+    for (const viejo of previos.slice(
+      0,
+      Math.max(0, previos.length - (MAX_CANALES_POR_DISPOSITIVO - 1)),
+    )) {
+      viejo.complete();
+      this.porDispositivo.get(deviceId)?.delete(viejo);
+    }
     const s = new Subject<ChatEvent>();
     if (!this.porDispositivo.has(deviceId))
       this.porDispositivo.set(deviceId, new Set());
@@ -117,9 +146,19 @@ export interface EnvelopeInput {
 }
 
 const MAX_SOBRE = 64 * 1024;
+/** Preclaves de un solo uso guardadas por teléfono (la app mantiene 50-100). */
+export const MAX_PRECLAVES = 300;
+/** Un mismo teléfono gasta una preclave de otro como mucho una vez al día. */
+const OPK_CADA_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
-export class ChatService {
+export class ChatService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ChatService.name);
+  /** "miTeléfono:suTeléfono" → cuándo se entregó la última preclave. */
+  private readonly opkEntregadas = new Map<string, number>();
+  private ultimaPodaOpk = 0;
+  private limpieza: NodeJS.Timeout | null = null;
+
   constructor(
     @InjectDataSource() private readonly db: DataSource,
     private readonly hub: ChatHub,
@@ -127,11 +166,38 @@ export class ChatService {
     private readonly cloudinary: CloudinaryService,
   ) {}
 
+  onModuleInit() {
+    // Dos veces al día se borran de la nube los archivos del chat que ya
+    // pasaron su tiempo de retención.
+    this.limpieza = setInterval(
+      () => void this.limpiarArchivosViejos().catch(() => undefined),
+      12 * 60 * 60 * 1000,
+    );
+    this.limpieza.unref();
+  }
+
+  onModuleDestroy() {
+    if (this.limpieza) clearInterval(this.limpieza);
+  }
+
   /* ───────────── Dispositivos y preclaves ───────────── */
 
-  /** Registra (o renueva) las claves públicas del dispositivo de esta sesión. */
-  async registerDevice(member: Member, sessionId: string, k: DeviceKeysInput) {
-    const [d] = await filas<{ id: string; identityKey: string }>(
+  /**
+   * Registra (o renueva) las claves públicas del dispositivo de esta sesión.
+   * Si el teléfono es nuevo, se le avisa a la dueña de la cuenta: un teléfono
+   * agregado en silencio recibiría sus mensajes nuevos.
+   */
+  async registerDevice(
+    member: Member,
+    sessionId: string,
+    k: DeviceKeysInput,
+    deviceName = "",
+  ) {
+    const [d] = await filas<{
+      id: string;
+      identityKey: string;
+      creado: boolean;
+    }>(
       this.db,
       `INSERT INTO member_devices ("memberId", "sessionId", "identityKey", "signingKey",
                                    "signedPreKeyId", "signedPreKey", "signedPreKeySignature")
@@ -141,7 +207,7 @@ export class ChatService {
               "signedPreKey" = EXCLUDED."signedPreKey",
               "signedPreKeySignature" = EXCLUDED."signedPreKeySignature",
               "lastSeenAt" = now()
-       RETURNING id, "identityKey"`,
+       RETURNING id, "identityKey", (xmax = 0) AS creado`,
       [
         member.id,
         sessionId,
@@ -160,6 +226,19 @@ export class ChatService {
         message:
           "Este dispositivo ya tiene otra identidad. Cierra sesión y vuelve a entrar.",
       });
+    }
+    if (d.creado) {
+      const nombre = deviceName.trim() || "un teléfono nuevo";
+      this.notifications.notify(
+        { memberIds: [member.id] },
+        {
+          category: "ACCOUNT",
+          title: "Se agregó un teléfono a tu cuenta",
+          body: `Se activó el chat en ${nombre}. Si no fuiste tú, cambia tu contraseña y cierra las demás sesiones.`,
+          data: { route: "sessions" },
+          urgent: false,
+        },
+      );
     }
     if (k.oneTimePreKeys?.length) await this.addPreKeys(d.id, k.oneTimePreKeys);
     return { deviceId: d.id, oneTimePreKeys: await this.preKeyCount(d.id) };
@@ -180,11 +259,17 @@ export class ChatService {
     return d.id;
   }
 
+  /**
+   * Guarda preclaves nuevas, sin pasar de MAX_PRECLAVES por teléfono (antes
+   * cada llamada sumaba 200 más sin ningún tope).
+   */
   async addPreKeys(
     deviceId: string,
     keys: Array<{ id: number; publicKey: string }>,
   ) {
-    for (const k of keys.slice(0, 200)) {
+    const libres = MAX_PRECLAVES - (await this.preKeyCount(deviceId));
+    if (libres <= 0) return;
+    for (const k of keys.slice(0, Math.min(200, libres))) {
       await this.db.query(
         `INSERT INTO member_prekeys ("deviceId", "keyId", "publicKey") VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING`,
@@ -214,30 +299,61 @@ export class ChatService {
   }
 
   /**
-   * Paquetes de preclaves de los dispositivos de un hermano. Cada consulta
-   * gasta una preclave de un solo uso por dispositivo (si quedan).
+   * Paquetes de preclaves de los dispositivos de un hermano, con la fecha en
+   * que se registró cada teléfono (`createdAt`) para que la app note uno
+   * nuevo.
+   *
+   * Solo de alguien con quien comparto un chat (o de mí mismo): antes
+   * cualquiera podía pedir las claves de toda la asociación, ver cuántos
+   * teléfonos tenía cada persona y gastarle las preclaves. Un chat
+   * compartido solo nace de direct() o de un grupo, que ya respetan la
+   * privacidad de cada quien.
+   *
+   * Cada teléfono que pregunta gasta como mucho una preclave de un solo uso
+   * por teléfono destino al día; si vuelve a preguntar (la app lo hace tras
+   * un 409), recibe el paquete sin preclave, que X3DH acepta.
    */
-  async bundles(viewer: Member, memberId: string, excludeDeviceId?: string) {
-    await this.assertPuedeEscribir(viewer.id, memberId);
+  async bundles(viewer: Member, memberId: string, viewerDeviceId?: string) {
+    const otro = memberId.toLowerCase();
+    await this.assertPuedeEscribir(viewer.id, otro);
+    if (otro !== viewer.id) {
+      const [r] = await filas<{ ok: boolean }>(
+        this.db,
+        `SELECT EXISTS (SELECT 1 FROM chat_members a
+                          JOIN chat_members b ON b."chatId" = a."chatId"
+                         WHERE a."memberId" = $1 AND b."memberId" = $2) AS ok`,
+        [viewer.id, otro],
+      );
+      if (!r?.ok)
+        throw new NotFoundException("Esa persona no está disponible.");
+    }
     const devs = await filas<Record<string, unknown> & { id: string }>(
       this.db,
       `SELECT d.id AS "deviceId", d."memberId", d."identityKey", d."signingKey", d."signedPreKeyId",
-              d."signedPreKey", d."signedPreKeySignature", d.id
+              d."signedPreKey", d."signedPreKeySignature", d."createdAt", d.id
          FROM member_devices d JOIN member_sessions s ON s.id = d."sessionId"
         WHERE d."memberId" = $1 AND s."revokedAt" IS NULL AND s."expiresAt" > now()`,
-      [memberId],
+      [otro],
     );
+    const ahora = Date.now();
+    this.podarOpk(ahora);
     const out: Array<Record<string, unknown>> = [];
     for (const d of devs) {
-      if (d.id === excludeDeviceId) continue;
-      const [opk] = await filas<{ keyId: number; publicKey: string }>(
-        this.db,
-        `DELETE FROM member_prekeys WHERE ("deviceId", "keyId") IN (
-           SELECT "deviceId", "keyId" FROM member_prekeys WHERE "deviceId" = $1 LIMIT 1
-           FOR UPDATE SKIP LOCKED)
-         RETURNING "keyId", "publicKey"`,
-        [d.id],
-      );
+      if (d.id === viewerDeviceId) continue;
+      const llave = `${viewerDeviceId ?? viewer.id}:${d.id}`;
+      const ultima = this.opkEntregadas.get(llave);
+      let opk: { keyId: number; publicKey: string } | undefined;
+      if (ultima === undefined || ahora - ultima >= OPK_CADA_MS) {
+        [opk] = await filas<{ keyId: number; publicKey: string }>(
+          this.db,
+          `DELETE FROM member_prekeys WHERE ("deviceId", "keyId") IN (
+             SELECT "deviceId", "keyId" FROM member_prekeys WHERE "deviceId" = $1 LIMIT 1
+             FOR UPDATE SKIP LOCKED)
+           RETURNING "keyId", "publicKey"`,
+          [d.id],
+        );
+        if (opk) this.opkEntregadas.set(llave, ahora);
+      }
       const { id: _id, ...resto } = d;
       void _id;
       out.push({
@@ -249,16 +365,39 @@ export class ChatService {
     return out;
   }
 
-  /** Con alguien bloqueado (en cualquier sentido) no se puede chatear. */
-  private async assertPuedeEscribir(a: string, b: string) {
-    if (a === b) return;
+  private podarOpk(ahora: number) {
+    if (ahora - this.ultimaPodaOpk < 10 * 60 * 1000) return;
+    this.ultimaPodaOpk = ahora;
+    for (const [k, t] of this.opkEntregadas)
+      if (ahora - t >= OPK_CADA_MS) this.opkEntregadas.delete(k);
+  }
+
+  /** ¿Hay un bloqueo, en cualquier sentido, entre estas dos personas? */
+  private async hayBloqueo(a: string, b: string): Promise<boolean> {
+    if (a === b) return false;
     const [r] = await filas<{ n: number }>(
       this.db,
       `SELECT count(*)::int AS n FROM member_blocks
         WHERE ("blockerId" = $1 AND "blockedId" = $2) OR ("blockerId" = $2 AND "blockedId" = $1)`,
       [a, b],
     );
-    if (r.n > 0)
+    return r.n > 0;
+  }
+
+  /** En un chat directo: el otro miembro (o null si ya no está). */
+  private async otroDelDirecto(chatId: string, meId: string) {
+    const [o] = await filas<{ memberId: string }>(
+      this.db,
+      `SELECT "memberId" FROM chat_members WHERE "chatId" = $1 AND "memberId" <> $2 LIMIT 1`,
+      [chatId, meId],
+    );
+    return o?.memberId ?? null;
+  }
+
+  /** Con alguien bloqueado (en cualquier sentido) no se puede chatear. */
+  private async assertPuedeEscribir(a: string, b: string) {
+    if (a === b) return;
+    if (await this.hayBloqueo(a, b))
       throw new ForbiddenException("No puedes escribirle a esa persona.");
     const [m] = await filas<{ status: string }>(
       this.db,
@@ -706,6 +845,14 @@ export class ChatService {
         "En este canal solo publican sus administradores.",
       );
     }
+    // Un bloqueo corta también el chat directo que ya existía: antes solo se
+    // revisaba al abrirlo, y quien fue bloqueado seguía escribiendo (con push
+    // y todo). Se revisa antes de guardar nada.
+    if (yo.kind === "DIRECT") {
+      const otro = await this.otroDelDirecto(chatId, me.id);
+      if (otro && (await this.hayBloqueo(me.id, otro)))
+        throw new ForbiddenException("No puedes escribirle a esa persona.");
+    }
     const [ya] = await filas<{ createdAt: Date }>(
       this.db,
       `SELECT "createdAt" FROM chat_messages WHERE id = $1 AND "senderId" = $2`,
@@ -888,7 +1035,14 @@ export class ChatService {
 
   /** "Leí hasta aquí": todos los mensajes de otros hasta ese, en ese chat. */
   async read(me: Member, chatId: string, upTo: string) {
-    await this.soyMiembro(chatId, me.id);
+    const yo = await this.soyMiembro(chatId, me.id);
+    // Con un bloqueo en un chat directo, la otra persona tampoco se entera
+    // de que leí (no se le emite el estado en vivo).
+    let callar = false;
+    if (yo.kind === "DIRECT") {
+      const otro = await this.otroDelDirecto(chatId, me.id);
+      callar = !!otro && (await this.hayBloqueo(me.id, otro));
+    }
     const leidos = await filas<{ messageId: string; senderId: string }>(
       this.db,
       `UPDATE chat_receipts r SET "readAt" = now(), "deliveredAt" = COALESCE(r."deliveredAt", now())
@@ -898,8 +1052,9 @@ export class ChatService {
         RETURNING r."messageId", m."senderId"`,
       [chatId, me.id, upTo],
     );
-    for (const l of leidos)
-      await this.emitirEstado(l.senderId, chatId, l.messageId);
+    if (!callar)
+      for (const l of leidos)
+        await this.emitirEstado(l.senderId, chatId, l.messageId);
     return { read: leidos.length };
   }
 
@@ -991,9 +1146,101 @@ export class ChatService {
 
   /* ───────────── Archivos cifrados y respaldo ───────────── */
 
-  async uploadEncrypted(buffer: Buffer) {
-    const r = await this.cloudinary.uploadToFolder(buffer, "chat-cifrado");
-    return { url: r.secure_url };
+  /** Lo que la persona ya subió en las últimas 24 horas. */
+  private async usoDelDia(memberId: string) {
+    const [u] = await filas<{ bytes: string | number; n: number }>(
+      this.db,
+      `SELECT COALESCE(sum(bytes), 0) AS bytes, count(*)::int AS n
+         FROM chat_media WHERE "memberId" = $1 AND "createdAt" > now() - interval '1 day'`,
+      [memberId],
+    );
+    return { bytes: Number(u?.bytes ?? 0), n: u?.n ?? 0 };
+  }
+
+  /**
+   * Cuota diaria de archivos (se revisa antes de recibir el archivo y otra
+   * vez con su tamaño real).
+   */
+  async revisarCuota(memberId: string, bytesNuevos = 0) {
+    const uso = await this.usoDelDia(memberId);
+    if (
+      uso.n >= MAX_ARCHIVOS_DIA_CHAT ||
+      uso.bytes + bytesNuevos > CUOTA_DIARIA_CHAT
+    ) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          message: "Llegaste al límite de archivos de hoy. Intenta mañana.",
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  /**
+   * Sube un archivo YA CIFRADO en el teléfono. Antes cualquier miembro podía
+   * subir lo que fuera (fotos y videos a la vista, páginas) sin límite ni
+   * registro, como alojamiento gratis a nombre de la asociación. Ahora: solo
+   * lo que parece cifrado, con tope por archivo y por día, guardado como
+   * archivo crudo privado y anotado a nombre de quien lo subió (para la
+   * cuota, para borrarlo con su cuenta y para limpiarlo cuando envejece).
+   */
+  async uploadEncrypted(memberId: string, buffer: Buffer, chatId?: string) {
+    if (buffer.length < MIN_ARCHIVO_CHAT) {
+      throw new BadRequestException("El archivo no es válido.");
+    }
+    if (buffer.length > MAX_ARCHIVO_CHAT) {
+      throw new BadRequestException("El archivo puede pesar hasta 25 MB.");
+    }
+    if (pareceArchivoSinCifrar(buffer)) {
+      throw new BadRequestException(
+        "El archivo debe ir cifrado desde la app. Actualízala e intenta de nuevo.",
+      );
+    }
+    if (chatId) {
+      const yo = await this.soyMiembro(chatId, memberId);
+      if (yo.kind === "CHANNEL" && yo.role !== "ADMIN") {
+        throw new ForbiddenException(
+          "En este canal solo publican sus administradores.",
+        );
+      }
+    }
+    await this.revisarCuota(memberId, buffer.length);
+    const id = randomUUID();
+    const subido = await this.cloudinary.uploadPrivateDocument(
+      buffer,
+      publicIdDeArchivo(id),
+    );
+    try {
+      await this.db.query(
+        `INSERT INTO chat_media (id, "memberId", "publicId", bytes) VALUES ($1, $2, $3, $4)`,
+        [id, memberId, subido.publicId, buffer.length],
+      );
+    } catch (e) {
+      // Sin registro no se podría borrar nunca: mejor no dejarlo en la nube.
+      await this.cloudinary.deletePrivateDocument(subido.publicId);
+      throw e;
+    }
+    return { url: urlFirmadaDelChat(subido.publicId) };
+  }
+
+  /** Borra de la nube los archivos del chat que pasaron su retención. */
+  async limpiarArchivosViejos() {
+    const viejos = await filas<{ id: string; publicId: string }>(
+      this.db,
+      `SELECT id, "publicId" FROM chat_media
+        WHERE "createdAt" < now() - make_interval(days => $1)
+        ORDER BY "createdAt" LIMIT 200`,
+      [DIAS_RETENCION_CHAT],
+    );
+    if (viejos.length === 0) return 0;
+    for (const v of viejos)
+      await this.cloudinary.deletePrivateDocument(v.publicId);
+    await this.db.query(`DELETE FROM chat_media WHERE id = ANY($1::uuid[])`, [
+      viejos.map((v) => v.id),
+    ]);
+    this.logger.log(`Archivos del chat vencidos borrados: ${viejos.length}`);
+    return viejos.length;
   }
 
   async putBackup(memberId: string, blob: string) {
@@ -1011,6 +1258,26 @@ export class ChatService {
       [memberId],
     );
     if (!b) throw new NotFoundException("No tienes respaldo guardado.");
+    return b;
+  }
+
+  /**
+   * Entrega el respaldo (la contraseña ya se revisó) y le avisa a la dueña:
+   * si no fue ella, sabe que alguien más tiene su contraseña.
+   */
+  async downloadBackup(member: Member, deviceName = "") {
+    const b = await this.getBackup(member.id);
+    const nombre = deviceName.trim() || "un teléfono";
+    this.notifications.notify(
+      { memberIds: [member.id] },
+      {
+        category: "ACCOUNT",
+        title: "Se descargó tu copia del chat",
+        body: `Se recuperó tu copia del chat en ${nombre}. Si no fuiste tú, cambia tu contraseña y cierra las demás sesiones.`,
+        data: { route: "sessions" },
+        urgent: false,
+      },
+    );
     return b;
   }
 }

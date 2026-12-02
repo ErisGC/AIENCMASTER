@@ -70,7 +70,7 @@ class AjustesChatsScreen extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.cloud_sync_outlined),
               title: const Text('Copia de seguridad del chat'),
-              subtitle: const Text('Guardada con un PIN que solo tú sabes'),
+              subtitle: const Text('Cifrada con una clave que solo tú sabes'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => context.push('/m/ajustes/respaldo'),
             ),

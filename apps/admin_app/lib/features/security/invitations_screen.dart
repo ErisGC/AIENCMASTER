@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/api/api_client.dart';
@@ -11,6 +10,7 @@ import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
 import 'servidor_admin.dart';
+import '../../core/security/pantalla_segura.dart';
 
 class InvitationsScreen extends StatefulWidget {
   const InvitationsScreen({super.key});
@@ -398,7 +398,8 @@ Future<void> _showLinkDialog(BuildContext context, CreatedInvitation inv) async 
         actions: [
           TextButton(
             onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: deepLink));
+              // Se copia marcado como sensible: el teclado no lo guarda ni lo sugiere.
+              await PantallaSegura.copiarSensible(deepLink);
               setLocal(() => copiado = true);
             },
             child: Text(copiado ? 'Copiado ✓' : 'Copiar enlace'),

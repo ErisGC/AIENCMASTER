@@ -116,7 +116,11 @@ describe("EventsService", () => {
         { provide: DataSource, useValue: dataSource },
         {
           provide: getRepositoryToken(EventCustomType),
-          useValue: { findOne: jest.fn(), insert: jest.fn(), delete: jest.fn() },
+          useValue: {
+            findOne: jest.fn(),
+            insert: jest.fn(),
+            delete: jest.fn(),
+          },
         },
       ],
     }).compile();
@@ -240,5 +244,130 @@ describe("EventsService", () => {
         directorIds: ["11111111-1111-4111-8111-111111111111"],
       }),
     ).rejects.toThrow(/no pertenece/);
+  });
+
+  /* ── Alcance de las series y de la consulta de cruces ── */
+
+  const OTRA = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const SERIE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const fecha = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    scope: EventScope.LOCAL,
+    churchId: IGLESIA,
+    seriesId: SERIE,
+    ...over,
+  });
+
+  it("borrar toda la serie no alcanza fechas de otra iglesia ni globales", async () => {
+    repo.findOne.mockResolvedValueOnce(fecha("e1"));
+    repo.find.mockResolvedValueOnce([
+      fecha("e1"),
+      fecha("e2"),
+      fecha("e3", { churchId: OTRA }),
+      fecha("e4", { scope: EventScope.GLOBAL }),
+    ]);
+    const out = await service.eliminar(adminLocal, "e1", true);
+    const borrados = (
+      repo.remove.mock.calls as Array<[Array<{ id: string }>]>
+    )[0][0].map((h) => h.id);
+    expect(borrados).toEqual(["e1", "e2"]);
+    expect(out.count).toBe(2);
+  });
+
+  it("en una serie global, borra todas las globales aunque cambie la iglesia organizadora", async () => {
+    permissions.hasGlobalPermission.mockReturnValue(true);
+    repo.findOne.mockResolvedValueOnce(
+      fecha("g1", { scope: EventScope.GLOBAL, churchId: null }),
+    );
+    repo.find.mockResolvedValueOnce([
+      fecha("g1", { scope: EventScope.GLOBAL, churchId: null }),
+      fecha("g2", { scope: EventScope.GLOBAL, churchId: IGLESIA }),
+      fecha("l1"),
+    ]);
+    await service.eliminar(adminLocal, "g1", true);
+    const borrados = (
+      repo.remove.mock.calls as Array<[Array<{ id: string }>]>
+    )[0][0].map((h) => h.id);
+    expect(borrados).toEqual(["g1", "g2"]);
+  });
+
+  it("una fecha que pasa a otra iglesia se separa de su serie", async () => {
+    repo.findOne.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve({
+        ...fecha(where.id),
+        title: "Culto",
+        type: EventType.CULTO_JOVENES,
+        startsAt: new Date("2026-03-16T00:00:00Z"),
+        endsAt: new Date("2026-03-16T02:00:00Z"),
+        seriesRule: "WEEKLY",
+        directors: [],
+        church: { id: IGLESIA, name: "Central" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    );
+    churchRepo.findOne.mockResolvedValue({ id: OTRA, name: "Norte" });
+    await service.actualizar(adminLocal, "e1", { churchId: OTRA });
+    expect(repo.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        churchId: OTRA,
+        seriesId: null,
+        seriesRule: null,
+      }),
+    );
+  });
+
+  it("editar una fecha sin cambiar de ámbito la deja en su serie", async () => {
+    repo.findOne.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve({
+        ...fecha(where.id),
+        title: "Culto",
+        type: EventType.CULTO_JOVENES,
+        startsAt: new Date("2026-03-16T00:00:00Z"),
+        endsAt: new Date("2026-03-16T02:00:00Z"),
+        seriesRule: "WEEKLY",
+        directors: [],
+        church: { id: IGLESIA, name: "Central" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    );
+    await service.actualizar(adminLocal, "e1", { title: "Culto especial" });
+    expect(repo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ seriesId: SERIE, seriesRule: "WEEKLY" }),
+    );
+  });
+
+  it("consultar cruces exige poder gestionar ese evento", async () => {
+    permissions.assertChurchPermission.mockRejectedValueOnce(
+      new ForbiddenException("Permiso requerido sobre la iglesia"),
+    );
+    await expect(
+      service.comprobar(adminLocal, {
+        scope: EventScope.LOCAL,
+        churchId: OTRA,
+        startsAt: "2026-03-15T19:00:00-05:00",
+        endsAt: "2026-03-15T21:00:00-05:00",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.comprobar(adminLocal, {
+        scope: EventScope.GLOBAL,
+        startsAt: "2026-03-15T19:00:00-05:00",
+        endsAt: "2026-03-15T21:00:00-05:00",
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(repo.find).not.toHaveBeenCalled();
+  });
+
+  it("quien gestiona la iglesia sí consulta sus cruces", async () => {
+    await expect(
+      service.comprobar(adminLocal, {
+        scope: EventScope.LOCAL,
+        churchId: IGLESIA,
+        startsAt: "2026-03-15T19:00:00-05:00",
+        endsAt: "2026-03-15T21:00:00-05:00",
+      }),
+    ).resolves.toEqual([]);
   });
 });

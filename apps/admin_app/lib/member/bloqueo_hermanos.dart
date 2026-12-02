@@ -85,13 +85,23 @@ class AutenticadorDelTelefono implements Autenticador {
 bool _modoHermanoActivo() =>
     Locator.modo.mode == AppMode.member && Locator.member.phase == MemberPhase.active;
 
+bool _enModoHermano() => Locator.modo.mode == AppMode.member;
+
+bool _sesionHermanoCerrada() => Locator.member.phase == MemberPhase.signedOut;
+
 /// Bloqueo del modo hermano con la huella o el bloqueo del teléfono.
 ///
 /// Observa por sí mismo cuándo la app sale a segundo plano y, al volver, si
 /// pasó el tiempo elegido en Seguridad, pone encima de todo una pantalla de
 /// bloqueo que no se puede cerrar sin identificarse. Nunca bloquea el modo
 /// administración (ese tiene su propio PIN o huella). En un arranque con una
-/// sesión guardada bloquea antes de mostrar nada.
+/// sesión guardada bloquea antes de mostrar nada, y también al volver al modo
+/// hermano desde administración (el tiempo en administración no cuenta como
+/// tiempo dentro del modo hermano).
+///
+/// En la app, la pantalla de bloqueo va en la capa de main.dart, por encima
+/// del navegador ([pantallaEnCapa]); la ruta que se abre aquí solo tapa y
+/// detiene "atrás". Sin esa capa (pruebas), la ruta lleva la pantalla.
 class BloqueoHermanos with WidgetsBindingObserver {
   BloqueoHermanos({Autenticador? autenticador, DateTime Function()? reloj})
       : autenticador = autenticador ?? AutenticadorDelTelefono(),
@@ -111,12 +121,29 @@ class BloqueoHermanos with WidgetsBindingObserver {
   Future<void> Function() apagar = () => Ajustes.I.setBloqueoHermanos(false);
   Listenable? Function() sesion = () => Locator.member;
 
+  /// El modo elegido (hermano o administración) y si la app está en el del
+  /// hermano, aunque la sesión aún no esté lista.
+  Listenable? Function() modo = () => Locator.modo;
+  bool Function() enModoHermano = _enModoHermano;
+
+  /// La sesión del hermano se cerró: para volver hará falta la contraseña.
+  bool Function() sesionCerrada = _sesionHermanoCerrada;
+
+  /// La pantalla de bloqueo la pinta la capa de main.dart (encima de todo lo
+  /// que se abra en el navegador). La ruta queda solo como tapa.
+  bool pantallaEnCapa = false;
+
   /// Si está bloqueado ahora. La pantalla principal se tapa mientras sea así.
   final ValueNotifier<bool> bloqueado = ValueNotifier(false);
 
   bool _iniciado = false;
   Listenable? _escuchada;
+  Listenable? _modoEscuchado;
   DateTime? _salioA;
+
+  /// Se salió del modo hermano después de iniciar: al volver con la sesión
+  /// guardada se pide el desbloqueo otra vez.
+  bool _rearmar = false;
 
   /// Cosas fuera de la app que la persona abrió desde ella (la cámara, la
   /// galería, el propio diálogo de la huella): no cuentan como salir.
@@ -128,16 +155,28 @@ class BloqueoHermanos with WidgetsBindingObserver {
 
   bool get autenticando => _autenticando;
 
-  /// Se llama al abrir la pantalla principal del hermano (una sola vez por
-  /// apertura de la app). Con [arranqueEnFrio] (sesión restaurada, no recién
-  /// entrada con contraseña) y el bloqueo encendido, bloquea de una vez.
+  /// Se llama cada vez que se abre la pantalla principal del hermano. La
+  /// primera vez, con [arranqueEnFrio] (sesión restaurada, no recién entrada
+  /// con contraseña) y el bloqueo encendido, bloquea de una vez. Las
+  /// siguientes, bloquea si entre medio se pasó por administración y se
+  /// vuelve con la sesión guardada (antes el bloqueo no se volvía a poner y
+  /// cualquiera podía leer los chats cambiando de modo).
   void iniciar({required bool arranqueEnFrio}) {
-    if (_iniciado) return;
+    if (_iniciado) {
+      final volver = _rearmar;
+      _rearmar = false;
+      if (volver && activado() && modoHermano()) bloquear();
+      return;
+    }
     _iniciado = true;
+    _rearmar = false;
     WidgetsBinding.instance.addObserver(this);
     final s = sesion();
     _escuchada = s;
     s?.addListener(_alCambiarSesion);
+    final m = modo();
+    _modoEscuchado = m;
+    m?.addListener(_alCambiarModo);
     if (arranqueEnFrio && activado() && modoHermano()) bloquear();
   }
 
@@ -145,7 +184,31 @@ class BloqueoHermanos with WidgetsBindingObserver {
   /// estando bloqueado, se suelta: no hay nada que proteger y no debe quedar
   /// la pantalla encima de la entrada.
   void _alCambiarSesion() {
+    // Con la sesión cerrada, volver exige la contraseña: no hace falta pedir
+    // además el desbloqueo justo después de escribirla.
+    if (_sesionCerradaAhora()) _rearmar = false;
     if (bloqueado.value && !modoHermano()) _soltar();
+  }
+
+  void _alCambiarModo() {
+    if (!_enModoHermanoAhora()) _rearmar = true;
+    if (bloqueado.value && !modoHermano()) _soltar();
+  }
+
+  bool _enModoHermanoAhora() {
+    try {
+      return enModoHermano();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _sesionCerradaAhora() {
+    try {
+      return sesionCerrada();
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
@@ -203,7 +266,12 @@ class BloqueoHermanos with WidgetsBindingObserver {
       settings: const RouteSettings(name: 'bloqueo-hermanos'),
       transitionDuration: Duration.zero,
       reverseTransitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (_, _, _) => PantallaBloqueoHermanos(control: this),
+      // Con la capa de main.dart, la pantalla de verdad va allí (encima de
+      // todo); la ruta solo tapa lo de abajo y detiene "atrás". Así no se
+      // piden dos huellas a la vez.
+      pageBuilder: (_, _, _) => pantallaEnCapa
+          ? const PopScope(canPop: false, child: _TapaBloqueo())
+          : PantallaBloqueoHermanos(control: this),
       transitionsBuilder: (context, a, _, child) => FadeTransition(opacity: a, child: child),
     );
     _ruta = r;
@@ -297,6 +365,9 @@ class BloqueoHermanos with WidgetsBindingObserver {
     if (_iniciado) WidgetsBinding.instance.removeObserver(this);
     _escuchada?.removeListener(_alCambiarSesion);
     _escuchada = null;
+    _modoEscuchado?.removeListener(_alCambiarModo);
+    _modoEscuchado = null;
+    _rearmar = false;
     _iniciado = false;
     _salioA = null;
     _fuera = 0;
@@ -309,6 +380,22 @@ class BloqueoHermanos with WidgetsBindingObserver {
 
   @visibleForTesting
   bool get mostrandoPantalla => _ruta != null;
+
+  /// Si al volver al modo hermano se pedirá el desbloqueo (pruebas).
+  @visibleForTesting
+  bool get rearmado => _rearmar;
+}
+
+/// Ruta del bloqueo cuando la pantalla va en la capa de main.dart: solo
+/// fondo, sin nada que tocar.
+class _TapaBloqueo extends StatelessWidget {
+  const _TapaBloqueo();
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+        key: const ValueKey('tapa-bloqueo-hermanos'),
+        color: GemPalette.background,
+      );
 }
 
 /// Tapa lo que haya debajo mientras el modo hermano está bloqueado. Lo usa la

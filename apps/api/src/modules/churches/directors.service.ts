@@ -54,6 +54,21 @@ export class DirectorsService {
   }
 
   /**
+   * Autorización previa, para que el controlador la haga ANTES de leer el
+   * formulario con la foto: sin permiso sobre la iglesia no se recibe nada.
+   */
+  async assertPuedeGestionarIglesia(churchId: string, actor: AdminAccount) {
+    await this.assertScope(actor, churchId);
+  }
+
+  /** Igual, a partir del representante (para editarlo). */
+  async assertPuedeGestionarDirector(id: string, actor: AdminAccount) {
+    const director = await this.directorRepo.findOne({ where: { id } });
+    if (!director) throw new NotFoundException("Director no encontrado");
+    await this.assertScope(actor, director.churchId);
+  }
+
+  /**
    * Comprueba la cuenta que se vincula a un representante.
    *
    * Sólo se puede vincular una cuenta que tenga asignación real a esa iglesia;
@@ -161,6 +176,7 @@ export class DirectorsService {
       const uploaded = await this.cloudinary.uploadToFolder(
         photo.buffer,
         DIRECTORS_FOLDER,
+        { tipo: "imagen" },
       );
       photoUrl = uploaded.secure_url;
       photoPublicId = uploaded.public_id;
@@ -215,6 +231,7 @@ export class DirectorsService {
       const uploaded = await this.cloudinary.uploadToFolder(
         photo.buffer,
         DIRECTORS_FOLDER,
+        { tipo: "imagen" },
       );
       director.photoUrl = uploaded.secure_url;
       director.photoPublicId = uploaded.public_id;

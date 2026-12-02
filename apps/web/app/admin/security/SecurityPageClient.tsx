@@ -191,12 +191,30 @@ export function SecurityPageClient() {
     }
   }
 
-  async function handleApprove(id: string) {
+  async function handleApprove(request: SecurityAccessRequest) {
+    // Confirmación nativa, igual que rechazar y revocar: muestra qué se está
+    // aprobando y, al ser un diálogo del navegador, no se puede disparar con
+    // un clic engañoso desde otra página.
+    const quien =
+      request.adminAccount?.displayName ?? request.requestedUsername ?? 'esta cuenta';
+    if (
+      !window.confirm(
+        [
+          `¿Aprobar el acceso de "${request.deviceName}" (${quien})?`,
+          `IP: ${request.ip ?? 'sin IP'}`,
+          `Pedido: ${formatDateTimeWithSeconds(request.requestedAt)}`,
+          '',
+          request.approvalWarning || 'Ese equipo podrá entrar al panel con esa cuenta.',
+        ].join('\n'),
+      )
+    ) {
+      return;
+    }
     await ejecutarAccion(
-      () => adminApproveAccessRequest(id),
+      () => adminApproveAccessRequest(request.id),
       'Dispositivo aprobado.',
       'No se pudo aprobar el dispositivo.',
-      `req:${id}`,
+      `req:${request.id}`,
     );
   }
 
@@ -405,17 +423,25 @@ export function SecurityPageClient() {
                     </p>
                     <div className={styles.meta}>
                       <span>{request.adminAccount?.displayName ?? request.requestedUsername}</span>
+                      {request.clientKind && (
+                        <span>{request.clientKind === 'APP' ? 'App del teléfono' : 'Navegador'}</span>
+                      )}
                       <span>{request.browser}</span>
                       <span>{request.platform}</span>
                       <span>{request.ip ?? 'Sin IP'}</span>
                     </div>
+                    {request.approvalWarning && (
+                      <p className={styles.approvalWarning} role="note">
+                        {request.approvalWarning}
+                      </p>
+                    )}
                   </div>
 
                   <div className={styles.actions}>
                     <button
                       type="button"
                       className={styles.primaryBtn}
-                      onClick={() => void handleApprove(request.id)}
+                      onClick={() => void handleApprove(request)}
                       disabled={ocupado === `req:${request.id}`}
                     >
                       Aprobar

@@ -7,7 +7,10 @@ import { AdminAccessRequest } from "./admin-access-request.entity";
 import { AdminDevice } from "./admin_device.entity";
 import { AdminSessionService } from "./admin-session.service";
 import { AdminRole } from "./enums/admin-role.enum";
-import { ChurchPermission, GlobalPermission } from "./permissions/permission.enums";
+import {
+  ChurchPermission,
+  GlobalPermission,
+} from "./permissions/permission.enums";
 
 /**
  * Regresión de contrato: la cuenta que viaja en la respuesta de sesión y de
@@ -37,10 +40,16 @@ describe("AdminSessionService.serializeAccount — permisos efectivos", () => {
     const module = await Test.createTestingModule({
       providers: [
         AdminSessionService,
-        { provide: JwtService, useValue: { sign: jest.fn(), verify: jest.fn() } },
+        {
+          provide: JwtService,
+          useValue: { sign: jest.fn(), verify: jest.fn() },
+        },
         { provide: getRepositoryToken(AdminAccount), useValue: repoMock() },
         { provide: getRepositoryToken(AdminDevice), useValue: repoMock() },
-        { provide: getRepositoryToken(AdminAccessRequest), useValue: repoMock() },
+        {
+          provide: getRepositoryToken(AdminAccessRequest),
+          useValue: repoMock(),
+        },
       ],
     }).compile();
 

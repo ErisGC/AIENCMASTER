@@ -87,6 +87,14 @@ export type AdminSecuritySummary = {
 
 export type SecurityAccessRequest = {
   id: string;
+  /** Tipo de equipo que declara quien pide: "APP" (teléfono) o "WEB". */
+  clientKind?: 'WEB' | 'APP';
+  /**
+   * Aviso de la API cuando aprobar da más poder del habitual (por ejemplo,
+   * una app que se vuelve la llave de la cuenta). null si no hay nada que
+   * advertir.
+   */
+  approvalWarning?: string | null;
   requestedUsername: string | null;
   deviceId: string;
   deviceName: string;
@@ -250,15 +258,18 @@ async function adminRequest<T>(path: string, init?: RequestInit): Promise<T> {
                   ? 'Error del servidor. Intenta más tarde.'
                   : 'No se pudo completar la solicitud.';
     let serverMessage: string | undefined;
+    let serverCode: string | undefined;
     try {
-      const parsed = JSON.parse(text) as { message?: unknown };
+      const parsed = JSON.parse(text) as { message?: unknown; code?: unknown };
       if (typeof parsed.message === 'string') serverMessage = parsed.message;
+      if (typeof parsed.code === 'string') serverCode = parsed.code;
     } catch {
       // Respuesta sin JSON: basta el mensaje amigable.
     }
     throw Object.assign(new Error(friendly), {
       status: res.status,
       serverMessage,
+      serverCode,
     });
   }
 
@@ -322,12 +333,18 @@ export function adminWindowClosed() {
 }
 
 /**
- * El navegador ya está vinculado a otra cuenta administrativa (un computador
- * compartido, o alguien que probó una invitación en el suyo).
+ * La identidad guardada en este navegador no sirve para esta cuenta y hay que
+ * entrar con una nueva (que igual se aprueba):
+ * - el navegador ya está vinculado a otra cuenta administrativa (un computador
+ *   compartido, o alguien que probó una invitación en el suyo), o
+ * - el deviceId está aprobado pero el navegador no tiene su llave
+ *   (DEVICE_KEY_REQUIRED): alguien copió el identificador, que es visible
+ *   para cualquier script, o se borró la cookie de la llave.
  */
 export function esConflictoDeDispositivo(err: unknown) {
-  const e = err as { status?: number; serverMessage?: string } | null;
-  return e?.status === 409 && (e.serverMessage ?? '').includes('otra cuenta');
+  const e = err as { status?: number; serverMessage?: string; serverCode?: string } | null;
+  if (e?.status !== 409) return false;
+  return e.serverCode === 'DEVICE_KEY_REQUIRED' || (e.serverMessage ?? '').includes('otra cuenta');
 }
 
 export function adminLogin(payload: Record<string, string | boolean>) {

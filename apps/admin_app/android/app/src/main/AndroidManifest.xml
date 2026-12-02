@@ -20,6 +20,7 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false">
@@ -40,14 +41,35 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Deep link aiencadmin://invite?token=… para activar cuentas
-                 desde el navegador web mediante el botón "Ya tengo la app". -->
+            <!-- Enlaces de invitación verificados (App Links):
+                 https://aienc.org/admin/invite/<token> abre SOLO esta app una
+                 vez publicado https://aienc.org/.well-known/assetlinks.json con
+                 la huella de la llave de firma. Mientras no esté publicado, el
+                 enlace sigue abriendo la web, como hasta ahora. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data
+                    android:scheme="https"
+                    android:host="aienc.org"
+                    android:pathPrefix="/admin/invite/"/>
+            </intent-filter>
+            <!-- Esquema propio aiencadmin:// (botón "Ya tengo la app" de la web
+                 y aiencadmin://open). Cualquier app puede declararlo, así que
+                 el token que llegue por aquí se trata como no confiable: la
+                 app muestra quién invita y pide confirmar, nunca acepta sola. -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="aiencadmin"/>
             </intent-filter>
+            <!-- Los enlaces los maneja app_links (main.dart). Sin esto Flutter
+                 también los empujaría al router como rutas. -->
+            <meta-data
+                android:name="flutter_deeplinking_enabled"
+                android:value="false" />
         </activity>
         <meta-data
             android:name="flutterEmbedding"

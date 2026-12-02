@@ -16,24 +16,26 @@ import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
-} from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+} from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import { DataSource, Repository, ObjectLiteral } from "typeorm";
 
-import { AdminAccount } from './admin-account.entity';
-import { AdminChurchAssignment } from './admin-church-assignment.entity';
+import { AdminAccount } from "./admin-account.entity";
+import { AdminChurchAssignment } from "./admin-church-assignment.entity";
 import {
   AdminInvitation,
   AdminInvitationStatus,
-} from './admin-invitation.entity';
-import { AdminInvitationsService } from './admin-invitations.service';
-import { AdminRole } from './enums/admin-role.enum';
-import { Church } from '../churches/church.entity';
+} from "./admin-invitation.entity";
+import { AdminInvitationsService } from "./admin-invitations.service";
+import { AdminRole } from "./enums/admin-role.enum";
+import { Church } from "../churches/church.entity";
 
-type MockRepo<T> = Partial<Record<keyof Repository<T>, jest.Mock>>;
+type MockRepo<T extends ObjectLiteral> = Partial<
+  Record<keyof Repository<T>, jest.Mock>
+>;
 
-function repoMock<T>(): MockRepo<T> {
+function repoMock<T extends ObjectLiteral>(): MockRepo<T> {
   return {
     create: jest.fn((v: Partial<T>) => v as T),
     save: jest.fn((v: T) => Promise.resolve(v)),
@@ -43,16 +45,16 @@ function repoMock<T>(): MockRepo<T> {
   };
 }
 
-describe('AdminInvitationsService — cadena ROOT', () => {
+describe("AdminInvitationsService — cadena ROOT", () => {
   let service: AdminInvitationsService;
   let invitationRepo: MockRepo<AdminInvitation>;
   let accountRepo: MockRepo<AdminAccount>;
   let churchRepo: MockRepo<Church>;
   let assignmentRepo: MockRepo<AdminChurchAssignment>;
 
-  const ROOT_ACTOR_ID = '00000000-0000-0000-0000-000000000001';
-  const ADMIN_ACTOR_ID = '00000000-0000-0000-0000-000000000002';
-  const CHURCH_ID = '11111111-1111-1111-1111-111111111111';
+  const ROOT_ACTOR_ID = "00000000-0000-0000-0000-000000000001";
+  const ADMIN_ACTOR_ID = "00000000-0000-0000-0000-000000000002";
+  const CHURCH_ID = "11111111-1111-1111-1111-111111111111";
 
   beforeEach(async () => {
     invitationRepo = repoMock<AdminInvitation>();
@@ -65,7 +67,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     invitationRepo.findOne!.mockResolvedValue(null);
     churchRepo.findOne!.mockResolvedValue({
       id: CHURCH_ID,
-      name: 'Iglesia Demo',
+      name: "Iglesia Demo",
     } as Church);
 
     // accept() corre dentro de this.dataSource.transaction(level, cb) usando
@@ -82,7 +84,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     };
     const dataSourceMock = {
       transaction: jest.fn((arg1: unknown, arg2?: unknown) => {
-        const cb = (typeof arg1 === 'function' ? arg1 : arg2) as (
+        const cb = (typeof arg1 === "function" ? arg1 : arg2) as (
           m: typeof managerMock,
         ) => unknown;
         return cb(managerMock);
@@ -92,7 +94,10 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         AdminInvitationsService,
-        { provide: getRepositoryToken(AdminInvitation), useValue: invitationRepo },
+        {
+          provide: getRepositoryToken(AdminInvitation),
+          useValue: invitationRepo,
+        },
         { provide: getRepositoryToken(AdminAccount), useValue: accountRepo },
         { provide: getRepositoryToken(Church), useValue: churchRepo },
         {
@@ -107,11 +112,11 @@ describe('AdminInvitationsService — cadena ROOT', () => {
 
   // ── create() ───────────────────────────────────────────────────────
 
-  it('un ADMIN NO puede crear una invitación targetRole=ROOT', async () => {
+  it("un ADMIN NO puede crear una invitación targetRole=ROOT", async () => {
     await expect(
       service.create({
-        username: 'nuevoroot',
-        displayName: 'Nuevo Root',
+        username: "nuevoroot",
+        displayName: "Nuevo Root",
         createdByAdminAccountId: ADMIN_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ADMIN,
         targetRole: AdminRole.ROOT,
@@ -120,7 +125,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     expect(invitationRepo.save).not.toHaveBeenCalled();
   });
 
-  it('un ROOT activo SÍ puede crear una invitación targetRole=ROOT', async () => {
+  it("un ROOT activo SÍ puede crear una invitación targetRole=ROOT", async () => {
     accountRepo.findOne!.mockImplementation(async ({ where }) => {
       if ((where as { id?: string }).id === ROOT_ACTOR_ID) {
         return {
@@ -133,8 +138,8 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     });
 
     const result = await service.create({
-      username: 'segundo.root',
-      displayName: 'Segundo Root',
+      username: "segundo.root",
+      displayName: "Segundo Root",
       createdByAdminAccountId: ROOT_ACTOR_ID,
       createdByAdminAccountRole: AdminRole.ROOT,
       targetRole: AdminRole.ROOT,
@@ -152,7 +157,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     expect(saved.assignedChurchId).toBeNull();
   });
 
-  it('rechaza ROOT-invitation si el actor declarado ROOT ya no es ROOT activo en BD', async () => {
+  it("rechaza ROOT-invitation si el actor declarado ROOT ya no es ROOT activo en BD", async () => {
     accountRepo.findOne!.mockResolvedValue({
       id: ROOT_ACTOR_ID,
       role: AdminRole.ADMIN, // fue degradado a ADMIN entre el JWT y este momento
@@ -161,8 +166,8 @@ describe('AdminInvitationsService — cadena ROOT', () => {
 
     await expect(
       service.create({
-        username: 'tercero.root',
-        displayName: 'Tercero',
+        username: "tercero.root",
+        displayName: "Tercero",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT, // mentira (defensa por capas)
         targetRole: AdminRole.ROOT,
@@ -170,7 +175,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('rechaza ROOT-invitation si el actor está desactivado', async () => {
+  it("rechaza ROOT-invitation si el actor está desactivado", async () => {
     accountRepo.findOne!.mockResolvedValue({
       id: ROOT_ACTOR_ID,
       role: AdminRole.ROOT,
@@ -179,8 +184,8 @@ describe('AdminInvitationsService — cadena ROOT', () => {
 
     await expect(
       service.create({
-        username: 'cuarto.root',
-        displayName: 'Cuarto',
+        username: "cuarto.root",
+        displayName: "Cuarto",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT,
         targetRole: AdminRole.ROOT,
@@ -188,11 +193,11 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
-  it('rechaza ADMIN-invitation sin iglesia asignada', async () => {
+  it("rechaza ADMIN-invitation sin iglesia asignada", async () => {
     await expect(
       service.create({
-        username: 'admin1',
-        displayName: 'Admin Uno',
+        username: "admin1",
+        displayName: "Admin Uno",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT,
         targetRole: AdminRole.ADMIN,
@@ -201,12 +206,12 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rechaza si la iglesia asignada no existe', async () => {
+  it("rechaza si la iglesia asignada no existe", async () => {
     churchRepo.findOne!.mockResolvedValue(null);
     await expect(
       service.create({
-        username: 'admin2',
-        displayName: 'Admin Dos',
+        username: "admin2",
+        displayName: "Admin Dos",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT,
         targetRole: AdminRole.ADMIN,
@@ -215,15 +220,15 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('rechaza si username ya está en uso por una cuenta existente', async () => {
+  it("rechaza si username ya está en uso por una cuenta existente", async () => {
     accountRepo.findOne!.mockResolvedValue({
-      id: 'existing',
-      username: 'tomado',
+      id: "existing",
+      username: "tomado",
     } as AdminAccount);
     await expect(
       service.create({
-        username: 'tomado',
-        displayName: 'Display',
+        username: "tomado",
+        displayName: "Display",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT,
         targetRole: AdminRole.ADMIN,
@@ -232,17 +237,17 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('rechaza si hay una invitación PENDING para el mismo username', async () => {
+  it("rechaza si hay una invitación PENDING para el mismo username", async () => {
     accountRepo.findOne!.mockResolvedValue(null);
     invitationRepo.findOne!.mockResolvedValue({
-      id: 'pending',
-      username: 'duplicado',
+      id: "pending",
+      username: "duplicado",
       status: AdminInvitationStatus.PENDING,
     } as AdminInvitation);
     await expect(
       service.create({
-        username: 'duplicado',
-        displayName: 'Display',
+        username: "duplicado",
+        displayName: "Display",
         createdByAdminAccountId: ROOT_ACTOR_ID,
         createdByAdminAccountRole: AdminRole.ROOT,
         targetRole: AdminRole.ADMIN,
@@ -251,12 +256,12 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('username inválido (espacios, acentos, demasiado corto) rebota', async () => {
-    for (const bad of ['ab', 'con espacios', 'acéntos', 'a'.repeat(51)]) {
+  it("username inválido (espacios, acentos, demasiado corto) rebota", async () => {
+    for (const bad of ["ab", "con espacios", "acéntos", "a".repeat(51)]) {
       await expect(
         service.create({
           username: bad,
-          displayName: 'D',
+          displayName: "D",
           createdByAdminAccountId: ROOT_ACTOR_ID,
           createdByAdminAccountRole: AdminRole.ROOT,
           targetRole: AdminRole.ADMIN,
@@ -268,13 +273,13 @@ describe('AdminInvitationsService — cadena ROOT', () => {
 
   // ── accept() ──────────────────────────────────────────────────────
 
-  it('al aceptar una invitación ROOT, vuelve a verificar que el creador sigue siendo ROOT activo', async () => {
+  it("al aceptar una invitación ROOT, vuelve a verificar que el creador sigue siendo ROOT activo", async () => {
     // Invitación válida en BD
     invitationRepo.findOne!.mockResolvedValue({
-      id: 'inv-1',
-      tokenHash: 'whatever',
-      username: 'futuroroot',
-      displayName: 'Futuro Root',
+      id: "inv-1",
+      tokenHash: "whatever",
+      username: "futuroroot",
+      displayName: "Futuro Root",
       targetRole: AdminRole.ROOT,
       assignedChurchId: null,
       churchPermissions: [],
@@ -282,7 +287,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
       createdByAdminAccountId: ROOT_ACTOR_ID,
       status: AdminInvitationStatus.PENDING,
       expiresAt: new Date(Date.now() + 3600 * 1000),
-    } as AdminInvitation);
+    } as unknown as AdminInvitation);
 
     // El creador (`ROOT_ACTOR_ID`) fue degradado entre la creación y la
     // aceptación de la invitación.
@@ -303,7 +308,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     // service hace `findOne({ where: { tokenHash } })` y nuestro mock
     // ignora el filtro.
     await expect(
-      service.accept('token-cualquiera', 'unaContrasenaLarga'),
+      service.accept("token-cualquiera", "unaContrasenaLarga"),
     ).rejects.toBeInstanceOf(ForbiddenException);
 
     // La invitación debe quedar marcada REVOKED automáticamente.
@@ -317,12 +322,12 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     ).toBe(true);
   });
 
-  it('al aceptar una invitación ROOT con creador aún ROOT activo, crea cuenta con role=ROOT y sin AdminChurchAssignment', async () => {
+  it("al aceptar una invitación ROOT con creador aún ROOT activo, crea cuenta con role=ROOT y sin AdminChurchAssignment", async () => {
     invitationRepo.findOne!.mockResolvedValue({
-      id: 'inv-2',
-      tokenHash: 'whatever',
-      username: 'segundoroot',
-      displayName: 'Segundo Root',
+      id: "inv-2",
+      tokenHash: "whatever",
+      username: "segundoroot",
+      displayName: "Segundo Root",
       targetRole: AdminRole.ROOT,
       assignedChurchId: null,
       churchPermissions: [],
@@ -330,7 +335,7 @@ describe('AdminInvitationsService — cadena ROOT', () => {
       createdByAdminAccountId: ROOT_ACTOR_ID,
       status: AdminInvitationStatus.PENDING,
       expiresAt: new Date(Date.now() + 3600 * 1000),
-    } as AdminInvitation);
+    } as unknown as AdminInvitation);
 
     accountRepo.findOne!.mockImplementation(async ({ where }) => {
       if ((where as { id?: string }).id === ROOT_ACTOR_ID) {
@@ -344,11 +349,11 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     });
 
     accountRepo.save!.mockImplementation(async (acc: AdminAccount) => ({
-      id: 'new-root-id',
       ...acc,
+      id: "new-root-id",
     }));
 
-    const result = await service.accept('token', 'unaContrasenaLarga');
+    const result = await service.accept("token", "unaContrasenaLarga");
 
     expect(result.role).toBe(AdminRole.ROOT);
     // Para ROOT no se crea AdminChurchAssignment.
@@ -360,15 +365,15 @@ describe('AdminInvitationsService — cadena ROOT', () => {
     expect(savedAccount.globalPermissions).toEqual([]);
   });
 
-  it('al aceptar invitación ADMIN, crea cuenta con role=ADMIN + AdminChurchAssignment con permisos', async () => {
+  it("al aceptar invitación ADMIN, crea cuenta con role=ADMIN + AdminChurchAssignment con permisos", async () => {
     invitationRepo.findOne!.mockResolvedValue({
-      id: 'inv-3',
-      tokenHash: 'whatever',
-      username: 'pastor.luis',
-      displayName: 'Pastor Luis',
+      id: "inv-3",
+      tokenHash: "whatever",
+      username: "pastor.luis",
+      displayName: "Pastor Luis",
       targetRole: AdminRole.ADMIN,
       assignedChurchId: CHURCH_ID,
-      churchPermissions: ['MANAGE_CHURCH_ANNOUNCEMENTS', 'SUBMIT_REPORTS'],
+      churchPermissions: ["MANAGE_CHURCH_ANNOUNCEMENTS", "SUBMIT_REPORTS"],
       globalPermissions: [],
       createdByAdminAccountId: ROOT_ACTOR_ID,
       status: AdminInvitationStatus.PENDING,
@@ -377,47 +382,48 @@ describe('AdminInvitationsService — cadena ROOT', () => {
 
     accountRepo.findOne!.mockResolvedValue(null);
     accountRepo.save!.mockImplementation(async (acc: AdminAccount) => ({
-      id: 'new-admin-id',
       ...acc,
+      id: "new-admin-id",
     }));
 
-    const result = await service.accept('token', 'unaContrasenaLarga');
+    const result = await service.accept("token", "unaContrasenaLarga");
 
     expect(result.role).toBe(AdminRole.ADMIN);
     expect(assignmentRepo.save).toHaveBeenCalledTimes(1);
-    const assignment = assignmentRepo.save!.mock.calls[0][0] as AdminChurchAssignment;
+    const assignment = assignmentRepo.save!.mock
+      .calls[0][0] as AdminChurchAssignment;
     expect(assignment.churchId).toBe(CHURCH_ID);
     expect(assignment.permissions).toEqual([
-      'MANAGE_CHURCH_ANNOUNCEMENTS',
-      'SUBMIT_REPORTS',
+      "MANAGE_CHURCH_ANNOUNCEMENTS",
+      "SUBMIT_REPORTS",
     ]);
   });
 
-  it('rechaza aceptación si la invitación ya fue ACCEPTED, REVOKED o EXPIRED', async () => {
+  it("rechaza aceptación si la invitación ya fue ACCEPTED, REVOKED o EXPIRED", async () => {
     for (const status of [
       AdminInvitationStatus.ACCEPTED,
       AdminInvitationStatus.REVOKED,
       AdminInvitationStatus.EXPIRED,
     ]) {
       invitationRepo.findOne!.mockResolvedValueOnce({
-        id: 'inv',
-        tokenHash: 'x',
-        username: 'x',
-        displayName: 'x',
+        id: "inv",
+        tokenHash: "x",
+        username: "x",
+        displayName: "x",
         targetRole: AdminRole.ADMIN,
         status,
         expiresAt: new Date(Date.now() + 3600 * 1000),
       } as AdminInvitation);
 
       await expect(
-        service.accept('token', 'una-contrasena-larga'),
+        service.accept("token", "una-contrasena-larga"),
       ).rejects.toBeInstanceOf(BadRequestException);
     }
   });
 
-  it('rechaza aceptación con contraseña inválida (< 8)', async () => {
-    await expect(
-      service.accept('token', 'corta'),
-    ).rejects.toBeInstanceOf(BadRequestException);
+  it("rechaza aceptación con contraseña inválida (< 8)", async () => {
+    await expect(service.accept("token", "corta")).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 });

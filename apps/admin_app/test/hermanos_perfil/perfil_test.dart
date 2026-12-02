@@ -10,10 +10,10 @@ import 'package:admin_app/member/member_models.dart';
 import 'package:admin_app/member/screens/ajustes_comunes.dart';
 import 'package:admin_app/member/screens/perfil.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../soporte/arnes.dart';
 import 'datos.dart';
@@ -41,8 +41,13 @@ Future<void> entrar() async {
 void main() {
   final admin = ServidorFalso();
   final hermano = ServidorFalso();
+  // La cuenta guardada va en el almacén seguro del sistema (falso aquí).
+  final seguro = <String, String>{};
 
-  setUpAll(() => prepararApp(admin: admin, hermano: hermano));
+  setUpAll(() {
+    FlutterSecureStorage.setMockInitialValues(seguro);
+    return prepararApp(admin: admin, hermano: hermano);
+  });
   setUp(() async {
     admin.limpiar();
     hermano.limpiar();
@@ -87,7 +92,7 @@ void main() {
       expect(Sincronia.I.fase, FaseSincronia.lista);
       final pedido = hermano.de('PATCH', '/m/me').single;
       expect(pedido.data, {'displayName': 'Ana María Pérez'}, reason: 'solo lo que cambió');
-      final guardado = (await SharedPreferences.getInstance()).getString('aienc_m_yo');
+      final guardado = seguro['aienc_m_yo'];
       expect(jsonDecode(guardado!)['displayName'], 'Ana María Pérez', reason: 'la cuenta guardada también');
       await dejarTerminar(t);
     });
@@ -133,7 +138,7 @@ void main() {
       await avanzar(t, const Duration(seconds: 1));
       expect(Locator.member.yo!.displayName, 'Ana Pérez', reason: '"Anna" nunca se guardó');
       expect(find.text('Ana Pérez'), findsOneWidget);
-      final guardado = (await SharedPreferences.getInstance()).getString('aienc_m_yo');
+      final guardado = seguro['aienc_m_yo'];
       expect(jsonDecode(guardado!)['displayName'], 'Ana Pérez');
       await dejarTerminar(t);
     });

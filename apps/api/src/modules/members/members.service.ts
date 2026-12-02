@@ -110,6 +110,9 @@ type FilaPerfil = Member & Relacion & { churchName: string };
 /** Quien apagó "aparecer en el directorio" no sale en listas ajenas. */
 const EN_DIRECTORIO = `(m.id = $1 OR COALESCE(m.privacy->'directory', 'true'::jsonb) <> 'false'::jsonb)`;
 
+/** Hasta dónde se puede paginar el directorio. */
+export const MAX_OFFSET_DIRECTORIO = 10_000;
+
 /** Quita tildes para buscar "Jose" y encontrar "José". */
 const SIN_TILDES = `translate(lower(%s), 'áéíóúüñ', 'aeiouun')`;
 
@@ -274,7 +277,12 @@ export class MembersService {
       params.push(opts.churchId);
       where += ` AND m."churchId" = $${params.length}`;
     }
-    params.push(limit + 1, Math.max(opts.offset ?? 0, 0));
+    // Infinity, 1e21 o 1.5 llegaban tal cual al OFFSET y Postgres respondía 500.
+    const o = opts.offset ?? 0;
+    const offset = Number.isFinite(o)
+      ? Math.min(Math.max(Math.trunc(o), 0), MAX_OFFSET_DIRECTORIO)
+      : 0;
+    params.push(limit + 1, offset);
     const rows = await filas<FilaPerfil>(
       this.db,
       `SELECT ${PERFIL}
@@ -439,6 +447,12 @@ export class MembersService {
         `SELECT media FROM member_posts WHERE "authorId" = $1`,
         [member.id],
       );
+    // Los archivos cifrados que subió al chat (antes quedaban para siempre).
+    const archivos = await filas<{ publicId: string }>(
+      this.db,
+      `SELECT "publicId" FROM chat_media WHERE "memberId" = $1`,
+      [member.id],
+    );
     await this.members.delete(member.id);
     const ids = [
       ...(member.photoPublicId ? [member.photoPublicId] : []),
@@ -446,5 +460,9 @@ export class MembersService {
     ];
     for (const id of ids)
       await this.cloudinary.delete(id, "image").catch(() => undefined);
+    for (const a of archivos)
+      await this.cloudinary
+        .deletePrivateDocument(a.publicId)
+        .catch(() => undefined);
   }
 }

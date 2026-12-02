@@ -39,7 +39,9 @@ export class PublicAnalyticsController {
         windowSeconds: 60,
         blockSeconds: 120,
         message: "Demasiadas visitas seguidas.",
-        dimensions: [{ label: "ip", value: req.ip, maxAttempts: 120 }],
+        // 60 por minuto y por IP: los envíos se pueden perder sin daño, y
+        // una página real manda uno o dos.
+        dimensions: [{ label: "ip", value: req.ip, maxAttempts: 60 }],
       });
       const ua = req.headers["user-agent"];
       await this.service.registrar(

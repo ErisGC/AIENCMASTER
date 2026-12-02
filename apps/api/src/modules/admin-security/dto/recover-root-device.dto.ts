@@ -1,4 +1,12 @@
-import { IsNotEmpty, IsString, MaxLength, MinLength } from "class-validator";
+import {
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from "class-validator";
+
+import { ContrasenaFuerte } from "./contrasena-fuerte";
 
 export class RecoverRootDeviceDto {
   @IsString()
@@ -15,6 +23,17 @@ export class RecoverRootDeviceDto {
   @MinLength(8)
   @MaxLength(128)
   password!: string;
+
+  /**
+   * Contraseña nueva para la cuenta principal. Opcional para no romper la
+   * página de recuperación ya publicada, pero recomendada: si alguien más
+   * conocía la contraseña, recuperar el acceso sin cambiarla lo deja con la
+   * puerta abierta. Aun sin ella, la recuperación cierra la sesión de todos
+   * los demás dispositivos de la cuenta.
+   */
+  @IsOptional()
+  @ContrasenaFuerte()
+  newPassword?: string;
 
   @IsString()
   @IsNotEmpty()

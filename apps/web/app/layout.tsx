@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Fraunces, Inter } from 'next/font/google';
+import { headers } from 'next/headers';
 import { PublicShell } from './components/PublicShell';
 import { THEME_COLOR, THEME_INIT_SCRIPT } from './lib/theme-init';
 import './globals.css';
@@ -34,11 +35,15 @@ export const viewport: Viewport = {
   themeColor: THEME_COLOR.light,
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Nonce de la Content-Security-Policy de esta respuesta (lo crea proxy.ts).
+  // Sin él, el navegador bloquearía los dos scripts en línea de abajo.
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
+
   return (
     <html
       lang="es"
@@ -48,12 +53,18 @@ export default function RootLayout({
       <head>
         {/* Aplica la tonalidad guardada (claro u oscuro) antes de pintar, para
             que ninguna página parpadee con la otra al cargar. */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }}
+        />
       </head>
       <body className="antialiased">
         {/* Marca el documento como "con JS" lo antes posible. Si JS no corre,
             el CSS (html:not(.js)) revela el contenido [data-reveal] de una vez. */}
         <script
+          nonce={nonce}
+          suppressHydrationWarning
           dangerouslySetInnerHTML={{
             __html: "document.documentElement.classList.add('js')",
           }}

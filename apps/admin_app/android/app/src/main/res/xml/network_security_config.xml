@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Producción: nada de tráfico en claro y solo certificados del sistema (no los
+  que instale el usuario). Cubre lo que pasa por Java/WebView; las peticiones
+  de Dart (Dio) no leen este archivo y se protegen en el código
+  (AppConfig.urlApiPermitida y el arranque en main.dart).
+  Sin anclaje de certificados a propósito: ver el informe de seguridad.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

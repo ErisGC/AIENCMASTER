@@ -1,18 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Bloquea backup automático y transferencias device-to-device para que las
-  credenciales (cookies de sesión + datos en EncryptedSharedPreferences) no
+  credenciales (cookies de sesión, almacén seguro, chat y memoria cifrados) no
   salgan del dispositivo donde se aceptó la invitación.
+
+  "file" va aparte: la exclusión de "root" no lo quita del lado que envía en
+  la transferencia de teléfono a teléfono, y ahí viven el cookie jar
+  (aienc_cookies), el chat y la memoria local.
 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" />
+        <exclude domain="file" />
         <exclude domain="database" />
         <exclude domain="sharedpref" />
         <exclude domain="external" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" />
+        <exclude domain="file" />
         <exclude domain="database" />
         <exclude domain="sharedpref" />
         <exclude domain="external" />

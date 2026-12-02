@@ -1,13 +1,13 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The INTERNET permission is required for development. Specifically,
          the Flutter tool needs it to communicate with the running application
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- Solo en compilaciones de prueba: permite hablar por HTTP con la API
-         local (10.0.2.2). La versión de producción sigue exigiendo HTTPS. -->
-    <application
-        android:usesCleartextTraffic="true"
-        tools:replace="android:usesCleartextTraffic" />
+    <!-- El tráfico en claro hacia la API local (10.0.2.2, localhost) lo
+         permite src/debug/res/xml/network_security_config.xml, que reemplaza
+         al de producción solo en depuración. Las peticiones de Dart no leen
+         esa política: en depuración AppConfig.urlApiPermitida deja http solo
+         hacia esos mismos servidores locales, y fuera de depuración exige
+         HTTPS siempre. -->
 </manifest>

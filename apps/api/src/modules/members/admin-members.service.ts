@@ -10,7 +10,7 @@ import { DataSource, Repository } from "typeorm";
 import type { AuthenticatedAdminContext } from "../admin-security/admin-security.types";
 import { ChurchPermission } from "../admin-security/permissions/permission.enums";
 import { PermissionsService } from "../admin-security/permissions/permissions.service";
-import { MemberAuthService } from "./member-auth";
+import { DURACION_CLAVE_TEMPORAL_MS, MemberAuthService } from "./member-auth";
 import { MemberNotificationsService } from "./member-notifications.service";
 import {
   Member,
@@ -198,16 +198,43 @@ export class AdminMembersService {
     return { id, status: nuevo };
   }
 
-  /** Contraseña temporal para quien la olvidó (se muestra una vez al administrador). */
+  /**
+   * Contraseña temporal para quien la olvidó (se muestra una vez al
+   * administrador). Vence en 72 horas si no se usa, y con ella solo se puede
+   * crear la contraseña nueva (MemberAuthGuard): ni chat, ni respaldo, ni
+   * muro. La persona recibe un aviso en su bandeja.
+   */
   async resetPassword(actor: AuthenticatedAdminContext, id: string) {
-    await this.memberInScope(actor, id);
+    const m = await this.memberInScope(actor, id);
     const temporal = newTemporaryPassword();
     await this.members.update(id, {
       passwordHash: await this.auth.hashPassword(temporal),
       mustChangePassword: true,
+      tempPasswordExpiresAt: new Date(Date.now() + DURACION_CLAVE_TEMPORAL_MS),
     });
     await this.auth.revokeAll(id);
+    const iglesia = await this.nombreDeIglesia(m.churchId);
+    // El push no llega (se acaban de cerrar sus sesiones): queda en la
+    // bandeja y lo ve al entrar.
+    this.notifications.notify(
+      { memberIds: [id] },
+      {
+        category: "ACCOUNT",
+        title: "Tu contraseña se restableció",
+        body: `${iglesia ? `Un pastor de ${iglesia}` : "Un pastor de tu iglesia"} te dio una contraseña temporal. Si no la pediste, avísale de inmediato.`,
+        data: { route: "sessions" },
+      },
+    );
     return { temporaryPassword: temporal };
+  }
+
+  private async nombreDeIglesia(churchId: string) {
+    const [c] = await filas<{ name: string }>(
+      this.db,
+      `SELECT name FROM churches WHERE id = $1`,
+      [churchId],
+    );
+    return c?.name ?? null;
   }
 
   /* ───────────────────────── Códigos ───────────────────────── */
@@ -389,11 +416,17 @@ export class AdminMembersService {
     return rows;
   }
 
+  /**
+   * Lo denunciado y su autor, con la iglesia del autor (`authorChurchId`):
+   * un comentario puede ser de alguien de otra iglesia, a quien este pastor
+   * no puede suspender.
+   */
   private async describeTarget(type: ReportTarget, id: string) {
     if (type === ReportTarget.POST) {
       const [p] = await filas<Fila>(
         this.db,
-        `SELECT p.body, p."hiddenAt", m.id AS "authorId", m."displayName" AS "authorName"
+        `SELECT p.body, p."hiddenAt", m.id AS "authorId", m."displayName" AS "authorName",
+                m."churchId" AS "authorChurchId"
            FROM member_posts p JOIN members m ON m.id = p."authorId" WHERE p.id = $1`,
         [id],
       );
@@ -402,7 +435,8 @@ export class AdminMembersService {
     if (type === ReportTarget.COMMENT) {
       const [k] = await filas<Fila>(
         this.db,
-        `SELECT k.body, k."hiddenAt", m.id AS "authorId", m."displayName" AS "authorName"
+        `SELECT k.body, k."hiddenAt", m.id AS "authorId", m."displayName" AS "authorName",
+                m."churchId" AS "authorChurchId"
            FROM member_comments k JOIN members m ON m.id = k."authorId" WHERE k.id = $1`,
         [id],
       );
@@ -410,7 +444,9 @@ export class AdminMembersService {
     }
     const [m] = await filas<Fila>(
       this.db,
-      `SELECT id AS "authorId", "displayName" AS "authorName", status FROM members WHERE id = $1`,
+      `SELECT id AS "authorId", "displayName" AS "authorName", status,
+              "churchId" AS "authorChurchId"
+         FROM members WHERE id = $1`,
       [id],
     );
     return m ?? null;
@@ -426,6 +462,26 @@ export class AdminMembersService {
     if (!r) throw new NotFoundException("Esa denuncia no existe.");
     await this.assertChurch(actor, r.churchId);
 
+    // Suspender toca a una persona, no al contenido: se revisa la iglesia de
+    // esa persona antes de cambiar nada. Un comentario en una publicación de
+    // mi iglesia puede ser de alguien de otra, y antes el pastor de la
+    // primera podía dejarlo por fuera de todos sus teléfonos.
+    let autor: Member | null = null;
+    if (action === "SUSPEND") {
+      const autorId = await this.authorOf(r.targetType, r.targetId);
+      autor = autorId
+        ? await this.members.findOne({ where: { id: autorId } })
+        : null;
+      if (autor) {
+        const s = await this.scope(actor);
+        if (s !== null && !s.includes(autor.churchId)) {
+          throw new ForbiddenException(
+            "Esa persona es de otra iglesia: solo su pastor puede suspenderla. Puedes ocultar el comentario.",
+          );
+        }
+      }
+    }
+
     if (action === "HIDE") {
       if (r.targetType === ReportTarget.POST) {
         await this.posts.update(r.targetId, {
@@ -440,16 +496,15 @@ export class AdminMembersService {
         );
       }
     }
-    if (action === "SUSPEND") {
-      const autor = await this.authorOf(r.targetType, r.targetId);
-      if (autor) {
-        await this.members.update(autor, {
-          status: MemberStatus.SUSPENDED,
-          decidedByAdminAccountId: actor.account.id,
-          decidedAt: new Date(),
-        });
-        await this.auth.revokeAll(autor);
-      }
+    // Solo una cuenta activa pasa a suspendida (igual que decide()): una
+    // pendiente o rechazada no cambia de estado por una denuncia.
+    if (action === "SUSPEND" && autor?.status === MemberStatus.ACTIVE) {
+      await this.members.update(autor.id, {
+        status: MemberStatus.SUSPENDED,
+        decidedByAdminAccountId: actor.account.id,
+        decidedAt: new Date(),
+      });
+      await this.auth.revokeAll(autor.id);
     }
     await this.reports.update(id, {
       status:

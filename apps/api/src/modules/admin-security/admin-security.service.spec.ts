@@ -1,26 +1,32 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { BadRequestException, ForbiddenException } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import { DataSource, ObjectLiteral, Repository } from "typeorm";
 
-import { AdminAccount } from './admin-account.entity';
-import { AdminAccessRequest } from './admin-access-request.entity';
-import { AdminActionLog } from './admin-action-log.entity';
-import { AdminAuditService } from './admin-audit.service';
-import { AdminChurchAssignment } from './admin-church-assignment.entity';
-import { AdminSecurityService } from './admin-security.service';
-import { AdminSessionService } from './admin-session.service';
-import { AdminDevice } from './admin_device.entity';
-import { Church } from '../churches/church.entity';
-import { AdminAccessRequestStatus } from './enums/admin-access-request-status.enum';
-import { AdminDeviceScope } from './enums/admin-device-scope.enum';
-import { AdminDeviceStatus } from './enums/admin-device-status.enum';
-import { AdminRole } from './enums/admin-role.enum';
+import { AdminAccount } from "./admin-account.entity";
+import { AdminAccessRequest } from "./admin-access-request.entity";
+import { AdminActionLog } from "./admin-action-log.entity";
+import { AdminAuditService } from "./admin-audit.service";
+import { AdminChurchAssignment } from "./admin-church-assignment.entity";
+import { AdminSecurityService } from "./admin-security.service";
+import { AdminSessionService } from "./admin-session.service";
+import { AdminDevice } from "./admin_device.entity";
+import { Church } from "../churches/church.entity";
+import { AdminAccessRequestStatus } from "./enums/admin-access-request-status.enum";
+import { AdminDeviceScope } from "./enums/admin-device-scope.enum";
+import { AdminDeviceStatus } from "./enums/admin-device-status.enum";
+import { AdminRole } from "./enums/admin-role.enum";
+import type { AuthenticatedAdminContext } from "./admin-security.types";
 
-type MockRepo<T> = Partial<Record<keyof Repository<T>, jest.Mock>> & {
+type MockRepo<T extends ObjectLiteral> = Partial<
+  Record<keyof Repository<T>, jest.Mock>
+> & {
   create: jest.Mock;
   save: jest.Mock;
   findOne: jest.Mock;
+  find: jest.Mock;
+  count: jest.Mock;
+  createQueryBuilder: jest.Mock;
 };
 
 type TransactionWork = (manager: {
@@ -32,7 +38,7 @@ type TransactionRunner = (
   work: TransactionWork,
 ) => Promise<unknown>;
 
-function createRepoMock<T>() {
+function createRepoMock<T extends ObjectLiteral>() {
   return {
     create: jest.fn((value: Partial<T>) => value),
     save: jest.fn(),
@@ -43,7 +49,7 @@ function createRepoMock<T>() {
   } as unknown as MockRepo<T>;
 }
 
-describe('AdminSecurityService', () => {
+describe("AdminSecurityService", () => {
   const accountRepo = createRepoMock<AdminAccount>();
   const deviceRepo = createRepoMock<AdminDevice>();
   const accessRequestRepo = createRepoMock<AdminAccessRequest>();
@@ -53,6 +59,7 @@ describe('AdminSecurityService', () => {
 
   const sessionService = {
     accessRequestTtlSeconds: 86400,
+    appAccessRequestTtlSeconds: 300,
     isPendingRequestExpired: jest.fn(),
     hashPassword: jest.fn(),
   };
@@ -66,9 +73,9 @@ describe('AdminSecurityService', () => {
     Parameters<TransactionRunner>
   >();
 
-  const dataSource: Pick<DataSource, 'transaction'> = {
+  const dataSource = {
     transaction: transactionMock,
-  };
+  } as unknown as Pick<DataSource, "transaction">;
 
   let service: AdminSecurityService;
 
@@ -82,7 +89,7 @@ describe('AdminSecurityService', () => {
             if (entity === AdminAccessRequest) return accessRequestRepo;
             if (entity === AdminDevice) return deviceRepo;
             if (entity === AdminActionLog) return auditRepo;
-            throw new Error('Unexpected repository');
+            throw new Error("Unexpected repository");
           },
         }),
       ),
@@ -143,107 +150,107 @@ describe('AdminSecurityService', () => {
     service = moduleRef.get(AdminSecurityService);
   });
 
-  it('only approves access requests that are still pending', async () => {
+  it("only approves access requests that are still pending", async () => {
     accessRequestRepo.findOne.mockResolvedValue({
-      id: 'request-1',
-      adminAccountId: 'admin-1',
+      id: "request-1",
+      adminAccountId: "admin-1",
       adminAccount: {
-        id: 'admin-1',
+        id: "admin-1",
         role: AdminRole.ADMIN,
       },
-      deviceId: 'device-1',
-      deviceName: 'Equipo nuevo',
-      platform: 'Windows',
-      browser: 'Chrome',
-      userAgent: 'jest-agent',
-      ip: '127.0.0.1',
+      deviceId: "device-1",
+      deviceName: "Equipo nuevo",
+      platform: "Windows",
+      browser: "Chrome",
+      userAgent: "jest-agent",
+      ip: "127.0.0.1",
       status: AdminAccessRequestStatus.REJECTED,
     });
 
     await expect(
       service.approveAccessRequest(
-        'request-1',
+        "request-1",
         {},
         {
-          account: { id: 'root-account' } as AdminAccount,
-          device: { id: 'root-device' } as AdminDevice,
+          account: { id: "root-account" } as AdminAccount,
+          device: { id: "root-device" } as AdminDevice,
           session: {} as never,
         },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('only rejects access requests that are still pending', async () => {
+  it("only rejects access requests that are still pending", async () => {
     accessRequestRepo.findOne.mockResolvedValue({
-      id: 'request-2',
-      adminAccountId: 'admin-1',
+      id: "request-2",
+      adminAccountId: "admin-1",
       adminAccount: {
-        id: 'admin-1',
+        id: "admin-1",
         role: AdminRole.ADMIN,
       },
-      deviceId: 'device-2',
-      deviceName: 'Equipo rechazado',
-      platform: 'Windows',
-      browser: 'Chrome',
-      userAgent: 'jest-agent',
-      ip: '127.0.0.1',
+      deviceId: "device-2",
+      deviceName: "Equipo rechazado",
+      platform: "Windows",
+      browser: "Chrome",
+      userAgent: "jest-agent",
+      ip: "127.0.0.1",
       status: AdminAccessRequestStatus.APPROVED,
     });
 
     await expect(
       service.rejectAccessRequest(
-        'request-2',
+        "request-2",
         {},
         {
-          account: { id: 'root-account' } as AdminAccount,
-          device: { id: 'root-device' } as AdminDevice,
+          account: { id: "root-account" } as AdminAccount,
+          device: { id: "root-device" } as AdminDevice,
           session: {} as never,
         },
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('refuses to revoke the root device', async () => {
+  it("refuses to revoke the root device", async () => {
     deviceRepo.findOne.mockResolvedValue({
-      id: 'root-device-row',
-      deviceId: 'root-device',
-      adminAccountId: 'root-account',
+      id: "root-device-row",
+      deviceId: "root-device",
+      adminAccountId: "root-account",
       roleScope: AdminDeviceScope.ROOT_DEVICE,
       status: AdminDeviceStatus.APPROVED,
     });
 
     await expect(
-      service.revokeDevice('root-device-row', {
-        account: { id: 'root-account' } as AdminAccount,
-        device: { id: 'root-device-row' } as AdminDevice,
+      service.revokeDevice("root-device-row", {
+        account: { id: "root-account" } as AdminAccount,
+        device: { id: "root-device-row" } as AdminDevice,
         session: {} as never,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('revokes an approved device and clears its trusted token', async () => {
+  it("revokes an approved device and clears its trusted token", async () => {
     deviceRepo.findOne.mockResolvedValue({
-      id: 'device-row',
-      deviceId: 'device-1',
-      deviceName: 'Equipo secundario',
-      adminAccountId: 'admin-1',
+      id: "device-row",
+      deviceId: "device-1",
+      deviceName: "Equipo secundario",
+      adminAccountId: "admin-1",
       roleScope: AdminDeviceScope.APPROVED_DEVICE,
       status: AdminDeviceStatus.APPROVED,
-      trustedTokenHash: 'trusted-hash',
+      trustedTokenHash: "trusted-hash",
       createdAt: new Date(),
       updatedAt: new Date(),
       adminAccount: {
-        id: 'admin-1',
-        username: 'admin',
-        displayName: 'Admin',
+        id: "admin-1",
+        username: "admin",
+        displayName: "Admin",
         role: AdminRole.ADMIN,
       },
     });
     deviceRepo.save.mockResolvedValue({
-      id: 'device-row',
-      deviceId: 'device-1',
-      deviceName: 'Equipo secundario',
-      adminAccountId: 'admin-1',
+      id: "device-row",
+      deviceId: "device-1",
+      deviceName: "Equipo secundario",
+      adminAccountId: "admin-1",
       roleScope: AdminDeviceScope.APPROVED_DEVICE,
       status: AdminDeviceStatus.REVOKED,
       trustedTokenHash: null,
@@ -251,16 +258,16 @@ describe('AdminSecurityService', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
       adminAccount: {
-        id: 'admin-1',
-        username: 'admin',
-        displayName: 'Admin',
+        id: "admin-1",
+        username: "admin",
+        displayName: "Admin",
         role: AdminRole.ADMIN,
       },
     });
 
-    const result = await service.revokeDevice('device-row', {
-      account: { id: 'root-account' } as AdminAccount,
-      device: { id: 'root-device-row' } as AdminDevice,
+    const result = await service.revokeDevice("device-row", {
+      account: { id: "root-account" } as AdminAccount,
+      device: { id: "root-device-row" } as AdminDevice,
       session: {} as never,
     });
 
@@ -284,14 +291,14 @@ describe('AdminSecurityService', () => {
   // funcionalidad que en produccion no podia completarse en ninguno de sus dos
   // sentidos: promover chocaba contra el indice y devolvia un error de
   // servidor, y degradar exigia "mas de una principal".
-  describe('updateAccountRole', () => {
-    const ROOT_ACTOR_ID = 'root-actor';
-    const TARGET_ID = 'target';
+  describe("updateAccountRole", () => {
+    const ROOT_ACTOR_ID = "root-actor";
+    const TARGET_ID = "target";
 
     function rootActorCtx(): AuthenticatedAdminContext {
       return {
-        account: { id: ROOT_ACTOR_ID, username: 'root' },
-        device: { id: 'dev-root' },
+        account: { id: ROOT_ACTOR_ID, username: "root" },
+        device: { id: "dev-root" },
       } as unknown as AuthenticatedAdminContext;
     }
 
@@ -301,7 +308,7 @@ describe('AdminSecurityService', () => {
         if (w.id === ROOT_ACTOR_ID) {
           return {
             id: ROOT_ACTOR_ID,
-            username: 'root',
+            username: "root",
             role: AdminRole.ROOT,
             isActive: true,
             tokenVersion: 1,
@@ -310,7 +317,7 @@ describe('AdminSecurityService', () => {
         if (w.id === TARGET_ID) {
           return {
             id: TARGET_ID,
-            username: 'otro',
+            username: "otro",
             role: AdminRole.ADMIN,
             isActive: true,
             tokenVersion: 1,
@@ -320,21 +327,25 @@ describe('AdminSecurityService', () => {
       });
     });
 
-    it('explica por que no se puede, en vez de fallar contra el indice', async () => {
+    it("explica por que no se puede, en vez de fallar contra el indice", async () => {
       await expect(
         service.updateAccountRole(TARGET_ID, AdminRole.ROOT, rootActorCtx()),
       ).rejects.toThrow(/una sola cuenta de administrador principal/);
       expect(accountRepo.save).not.toHaveBeenCalled();
     });
 
-    it('sigue rechazando cambiarse el rol a uno mismo', async () => {
+    it("sigue rechazando cambiarse el rol a uno mismo", async () => {
       await expect(
-        service.updateAccountRole(ROOT_ACTOR_ID, AdminRole.ADMIN, rootActorCtx()),
+        service.updateAccountRole(
+          ROOT_ACTOR_ID,
+          AdminRole.ADMIN,
+          rootActorCtx(),
+        ),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(accountRepo.save).not.toHaveBeenCalled();
     });
 
-    it('sigue exigiendo que quien lo intenta sea la cuenta principal', async () => {
+    it("sigue exigiendo que quien lo intenta sea la cuenta principal", async () => {
       accountRepo.findOne.mockImplementation(async ({ where }) => {
         const w = where as { id?: string };
         if (w.id === ROOT_ACTOR_ID) {

@@ -19,19 +19,25 @@ export class RootDeviceGuard implements CanActivate {
     // cuenta principal o un navegador aprobado desde esa app.
     const auth = request.adminAuth;
     if (!auth || !isPrincipalDevice(auth.account, auth.device)) {
-      await this.auditService.log({
-        actorAdminAccountId: request.adminAuth?.account.id ?? null,
-        actorDeviceId: request.adminAuth?.device.id ?? null,
-        actionType: "ROOT_ACCESS_DENIED_DEVICE",
-        targetType: "ADMIN_SECURITY",
-        description:
-          "Acceso denegado al módulo root: el dispositivo no tiene poderes de principal.",
-        ip: request.ip ?? null,
-        userAgent:
-          typeof request.headers["user-agent"] === "string"
-            ? request.headers["user-agent"]
-            : "",
-      });
+      // Una fila por dispositivo cada diez minutos: una pantalla que reintenta
+      // no llena la auditoría.
+      await this.auditService.logThrottled(
+        `ROOT_ACCESS_DENIED_DEVICE:${request.adminAuth?.device.id ?? request.ip ?? "?"}`,
+        {
+          actorAdminAccountId: request.adminAuth?.account.id ?? null,
+          actorDeviceId: request.adminAuth?.device.id ?? null,
+          actionType: "ROOT_ACCESS_DENIED_DEVICE",
+          targetType: "ADMIN_SECURITY",
+          description:
+            "Acceso denegado al módulo root: el dispositivo no tiene poderes de principal.",
+          ip: request.ip ?? null,
+          userAgent:
+            typeof request.headers["user-agent"] === "string"
+              ? request.headers["user-agent"]
+              : "",
+        },
+        { grupo: "cuenta" },
+      );
       throw new ForbiddenException("Root device required");
     }
 

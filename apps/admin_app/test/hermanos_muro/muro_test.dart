@@ -786,7 +786,7 @@ void main() {
       ));
       final urls = t.widgetList<Image>(find.byType(Image)).map((i) => (i.image as NetworkImage).url).toList();
       expect(urls, contains(contains('w_200,')));
-      expect(urls, contains(contains('w_1080,')));
+      expect(urls, contains(contains('w_1600,')));
     });
 
     testWidgets('una foto recién elegida se muestra desde el teléfono', (t) async {

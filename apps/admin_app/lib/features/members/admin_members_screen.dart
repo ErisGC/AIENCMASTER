@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,6 +14,7 @@ import '../../core/widgets/fluidez.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
 import '../security/servidor_admin.dart';
+import '../../core/security/pantalla_segura.dart';
 
 /// Gestión de hermanos desde el teléfono (modo administrador): solicitudes,
 /// oración urgente, denuncias, el listado de hermanos, códigos y lo que se
@@ -937,7 +937,7 @@ class _DialogoSecretoState extends State<_DialogoSecreto> {
       actions: [
         TextButton(
           onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: widget.secreto));
+            await PantallaSegura.copiarSensible(widget.secreto);
             if (mounted) setState(() => _copiado = true);
           },
           child: Text(_copiado ? 'Copiada' : 'Copiar'),
@@ -1403,9 +1403,7 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                   trailing: IconButton(
                     tooltip: 'Copiar',
                     icon: const Icon(Icons.copy_rounded),
-                    onPressed: () => Clipboard.setData(
-                      ClipboardData(text: _nuevo!['code'] as String),
-                    ),
+                    onPressed: () => PantallaSegura.copiarSensible(_nuevo!['code'] as String),
                   ),
                 ),
               ),

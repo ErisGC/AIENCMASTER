@@ -14,9 +14,13 @@ import {
 
 import { validateDto } from "../../common/validation/validate-dto";
 import {
+  MAX_AUDIO_BYTES,
   ValidatableFile,
+  esAudioPermitido,
+  pareceAudio,
   validateStudyAudio,
 } from "../../common/validation/file-validation";
+import { leerMultipart } from "../../common/validation/multipart-reader";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import type {
@@ -31,31 +35,33 @@ import { ChurchStudiesService } from "./church-studies.service";
 import { CreateChurchStudyDto } from "./dto/create-church-study.dto";
 import { UpdateChurchStudyDto } from "./dto/update-church-study.dto";
 
-interface MultipartPart {
-  type: "file" | "field";
-  filename: string;
-  mimetype: string;
-  fieldname: string;
-  value?: unknown;
-  toBuffer(): Promise<Buffer>;
-}
-
+/**
+ * Formulario de un estudio: un solo audio de hasta 25 MB, revisado mientras
+ * llega (tipo antes de leer, firma con los primeros bytes), y sus campos.
+ */
 async function parseMultipart(req: AdminRequest) {
-  const fields: Record<string, string> = {};
-  let audio: ValidatableFile | null = null;
-  for await (const part of req.parts() as AsyncIterable<MultipartPart>) {
-    if (part.type === "file") {
-      const file: ValidatableFile = {
-        filename: part.filename,
-        mimetype: part.mimetype,
-        buffer: await part.toBuffer(),
-      };
-      if (part.fieldname === "audio") audio = file;
-    } else if (typeof part.value === "string") {
-      fields[part.fieldname] = part.value;
-    }
-  }
-  return { fields, audio };
+  const { campos, archivos } = await leerMultipart(req, {
+    maxArchivos: 1,
+    maxBytesArchivo: MAX_AUDIO_BYTES,
+    maxCampos: 8,
+    // El bosquejo admite 8000 caracteres: hasta 32 KB en UTF-8.
+    maxBytesCampo: 40 * 1024,
+    camposDeArchivo: ["audio"],
+    topePorTipo: (mime) => (esAudioPermitido(mime) ? MAX_AUDIO_BYTES : null),
+    firmaValida: (cabecera) => pareceAudio(cabecera),
+    mensajes: {
+      tipoNoPermitido: (mime) =>
+        `Solo se permiten archivos de audio para los estudios (recibido: ${mime || "desconocido"}).`,
+      firmaInvalida: (nombre) =>
+        `El archivo ${nombre} no parece un audio válido.`,
+      demasiadosArchivos: "Un estudio lleva un solo archivo de audio.",
+    },
+  });
+  const a = archivos[0];
+  const audio: ValidatableFile | null = a
+    ? { filename: a.filename, mimetype: a.mimetype, buffer: a.buffer }
+    : null;
+  return { fields: campos, audio };
 }
 
 @Controller("churches/:churchId/studies")

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/api/api_client.dart';
+import '../../core/services/local_auth_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
 import '../../core/theme/gem_palette.dart';
@@ -25,6 +26,7 @@ class _ReauthScreenState extends State<ReauthScreen> {
   String? _username;
   bool _submitting = false;
   String? _error;
+  LockMode? _modo;
 
   @override
   void initState() {
@@ -32,7 +34,17 @@ class _ReauthScreenState extends State<ReauthScreen> {
     Locator.localAuth.lastUser().then((u) {
       if (mounted) setState(() => _username = u);
     });
+    Locator.localAuth.lockMode().then((m) {
+      if (mounted) setState(() => _modo = m);
+    });
   }
+
+  /// El botón dice lo que de verdad pasa al reintentar.
+  String get _textoReintentar => switch (_modo) {
+    LockMode.bio => 'Reintentar con mi huella',
+    LockMode.pin => 'Reintentar con mi PIN',
+    _ => 'Reintentar sin contraseña',
+  };
 
   @override
   void dispose() {
@@ -76,7 +88,8 @@ class _ReauthScreenState extends State<ReauthScreen> {
   }
 
   /// Vuelve a comprobar la sesión. Si seguía válida (el fallo era de red),
-  /// el router entra solo al panel sin pedir nada.
+  /// sin bloqueo se entra al panel; con huella o PIN el router pasa a la
+  /// pantalla de bloqueo. Reintentar nunca se salta el bloqueo local.
   Future<void> _retrySession() async {
     setState(() {
       _submitting = true;
@@ -88,6 +101,7 @@ class _ReauthScreenState extends State<ReauthScreen> {
       _submitting = false;
       _error = switch (r) {
         RecheckOutcome.authenticated => null,
+        RecheckOutcome.lockRequired => null,
         RecheckOutcome.passwordRequired =>
           'La sesión ya no está activa. Confirma tu contraseña para continuar.',
         RecheckOutcome.passwordDue =>
@@ -161,10 +175,11 @@ class _ReauthScreenState extends State<ReauthScreen> {
                     const SizedBox(height: 6),
                     // Si llegamos aquí por un corte de red o porque el
                     // servidor estaba arrancando, la sesión puede seguir viva:
-                    // reintentar evita escribir la contraseña sin necesidad.
+                    // reintentar evita escribir la contraseña sin necesidad,
+                    // pero pasa por la huella o el PIN si están puestos.
                     TextButton(
                       onPressed: _submitting ? null : _retrySession,
-                      child: const Text('Reintentar sin contraseña'),
+                      child: Text(_textoReintentar),
                     ),
                     TextButton(
                       onPressed: _submitting ? null : _useAnotherAccount,

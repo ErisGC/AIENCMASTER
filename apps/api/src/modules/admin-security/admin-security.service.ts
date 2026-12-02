@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, In, Repository } from "typeorm";
 
 import { AdminAccount } from "./admin-account.entity";
 import { AdminAccessRequest } from "./admin-access-request.entity";
@@ -122,9 +122,28 @@ export class AdminSecurityService {
     };
   }
 
-  private serializeAccessRequest(request: AdminAccessRequest) {
+  /**
+   * Solicitud tal como la ve la principal. Incluye qué tipo de equipo se
+   * presenta: aprobar una "app" la convierte en la llave de esa cuenta (puede
+   * aprobar, pausar y cerrar sus sesiones) y, en la cuenta principal, le da
+   * poderes de principal. El tipo lo declara quien pide, así que la principal
+   * debe saberlo antes de aprobar.
+   */
+  private serializeAccessRequest(
+    request: AdminAccessRequest,
+    clientKind: "WEB" | "APP" = "WEB",
+  ) {
+    const esApp = clientKind === "APP";
     return {
       id: request.id,
+      clientKind,
+      grantsKey: esApp,
+      grantsPrincipal: esApp && request.adminAccount?.role === AdminRole.ROOT,
+      approvalWarning: esApp
+        ? request.adminAccount?.role === AdminRole.ROOT
+          ? "Este equipo se presenta como la app: podrá aprobar, pausar y cerrar las sesiones de esta cuenta y tendrá poderes de principal."
+          : "Este equipo se presenta como la app: podrá aprobar, pausar y cerrar las sesiones de esta cuenta."
+        : null,
       requestedUsername: request.requestedUsername,
       deviceId: request.deviceId,
       deviceName: request.deviceName,
@@ -165,6 +184,38 @@ export class AdminSecurityService {
       })
       .andWhere('"requestedAt" < :cutoff', { cutoff })
       .execute();
+
+    // Las que se aprueban desde la app con el número viven solo minutos.
+    const appCutoff = new Date(
+      Date.now() - this.sessionService.appAccessRequestTtlSeconds * 1000,
+    );
+    await this.accessRequestRepo
+      .createQueryBuilder()
+      .update(AdminAccessRequest)
+      .set({
+        status: AdminAccessRequestStatus.EXPIRED,
+        resolvedAt: new Date(),
+        notes: "Expired automatically",
+      })
+      .where("status = :status", {
+        status: AdminAccessRequestStatus.PENDING,
+      })
+      .andWhere('"approvalChannel" = :channel', { channel: "APP" })
+      .andWhere('"requestedAt" < :cutoff', { cutoff: appCutoff })
+      .execute();
+  }
+
+  /** Tipo (APP/WEB) registrado de cada dispositivo pedido. */
+  private async clientKindsFor(deviceIds: string[]) {
+    const mapa = new Map<string, "WEB" | "APP">();
+    if (deviceIds.length === 0) return mapa;
+    const devices = await this.deviceRepo.find({
+      where: { deviceId: In([...new Set(deviceIds)]) },
+    });
+    for (const d of devices ?? []) {
+      mapa.set(d.deviceId, d.clientKind === "APP" ? "APP" : "WEB");
+    }
+    return mapa;
   }
 
   private async ensurePendingRequestCanBeResolved(
@@ -220,15 +271,15 @@ export class AdminSecurityService {
   async getPendingAccessRequests() {
     await this.expirePendingAccessRequests();
 
-    return this.accessRequestRepo
-      .find({
-        where: { status: AdminAccessRequestStatus.PENDING },
-        relations: { adminAccount: true },
-        order: { requestedAt: "DESC" },
-      })
-      .then((requests) =>
-        requests.map((request) => this.serializeAccessRequest(request)),
-      );
+    const requests = await this.accessRequestRepo.find({
+      where: { status: AdminAccessRequestStatus.PENDING },
+      relations: { adminAccount: true },
+      order: { requestedAt: "DESC" },
+    });
+    const tipos = await this.clientKindsFor(requests.map((r) => r.deviceId));
+    return requests.map((request) =>
+      this.serializeAccessRequest(request, tipos.get(request.deviceId)),
+    );
   }
 
   async approveAccessRequest(
@@ -294,6 +345,8 @@ export class AdminSecurityService {
       device.approvedAt = new Date();
       device.revokedAt = null;
       device.trustedTokenHash = null;
+      // La llave nueva se entrega cuando ese equipo recoge su sesión.
+      device.deviceKeyHash = null;
       device.approvedByDeviceId = actor.device.id;
       device.approvedVia = "PANEL";
       device.signedOutAt = null;
@@ -312,13 +365,17 @@ export class AdminSecurityService {
           metadata: {
             deviceId: request.deviceId,
             adminAccountId: request.adminAccountId,
+            clientKind: device.clientKind ?? "WEB",
           },
         },
         auditRepo,
       );
 
       return {
-        request: this.serializeAccessRequest(request),
+        request: this.serializeAccessRequest(
+          request,
+          device.clientKind === "APP" ? "APP" : "WEB",
+        ),
         device: this.serializeDevice(device),
       };
     });
@@ -387,6 +444,7 @@ export class AdminSecurityService {
       device.revokedAt = null;
       device.approvedAt = null;
       device.trustedTokenHash = null;
+      device.deviceKeyHash = null;
       device.approvedByDeviceId = null;
       await deviceRepo.save(device);
 
@@ -407,7 +465,10 @@ export class AdminSecurityService {
       );
 
       return {
-        request: this.serializeAccessRequest(request),
+        request: this.serializeAccessRequest(
+          request,
+          device.clientKind === "APP" ? "APP" : "WEB",
+        ),
         device: this.serializeDevice(device),
       };
     });
@@ -443,6 +504,7 @@ export class AdminSecurityService {
     device.status = AdminDeviceStatus.REVOKED;
     device.revokedAt = new Date();
     device.trustedTokenHash = null;
+    device.deviceKeyHash = null;
     await this.deviceRepo.save(device);
 
     await this.auditService.log({
@@ -590,7 +652,10 @@ export class AdminSecurityService {
       targetId: account.id,
       description: `Cuenta admin creada: ${account.username}`,
       metadata: dto.assignedChurchId
-        ? { churchId: dto.assignedChurchId, permissions: ALL_CHURCH_PERMISSIONS }
+        ? {
+            churchId: dto.assignedChurchId,
+            permissions: ALL_CHURCH_PERMISSIONS,
+          }
         : undefined,
     });
 
@@ -695,6 +760,9 @@ export class AdminSecurityService {
 
     account.passwordHash = await this.sessionService.hashPassword(dto.password);
     account.tokenVersion += 1;
+    // Con la contraseña nueva, los frenos por solicitudes rechazadas de antes
+    // dejan de aplicar: la persona puede pedir ingreso de inmediato.
+    account.credentialsResetAt = new Date();
     await this.accountRepo.save(account);
     await this.deviceRepo
       .createQueryBuilder()
@@ -908,7 +976,11 @@ export class AdminSecurityService {
     const actorFresh = await this.accountRepo.findOne({
       where: { id: actor.account.id },
     });
-    if (!actorFresh || actorFresh.role !== AdminRole.ROOT || !actorFresh.isActive) {
+    if (
+      !actorFresh ||
+      actorFresh.role !== AdminRole.ROOT ||
+      !actorFresh.isActive
+    ) {
       throw new ForbiddenException(
         "Tu cuenta ya no es ROOT activa; no puedes cambiar roles.",
       );
@@ -921,9 +993,7 @@ export class AdminSecurityService {
     }
 
     if (account.role === newRole) {
-      throw new BadRequestException(
-        `La cuenta ya tiene el rol ${newRole}.`,
-      );
+      throw new BadRequestException(`La cuenta ya tiene el rol ${newRole}.`);
     }
 
     // El sistema admite UNA sola cuenta principal, y eso lo garantiza un
@@ -951,29 +1021,70 @@ export class AdminSecurityService {
     );
   }
 
-  /** Elimina la asignación admin↔iglesia. */
+  /**
+   * Elimina la asignación admin↔iglesia.
+   *
+   * En la misma transacción se corrige el campo antiguo `assignedChurchId`:
+   * si apuntaba a la iglesia retirada, pasa a otra iglesia que la cuenta
+   * conserve o queda vacío. Antes quedaba apuntando a la iglesia retirada y
+   * un servicio de arranque (ya eliminado) le devolvía la asignación con
+   * TODOS los permisos en el siguiente reinicio del servidor.
+   */
   async removeChurchAssignment(
     accountId: string,
     churchId: string,
     actor: AuthenticatedAdminContext,
   ) {
-    const existing = await this.assignmentRepo.findOne({
-      where: { adminAccountId: accountId, churchId },
+    const resultado = await this.dataSource.transaction(async (manager) => {
+      const assignmentRepo = manager.getRepository(AdminChurchAssignment);
+      const accountRepo = manager.getRepository(AdminAccount);
+
+      const existing = await assignmentRepo.findOne({
+        where: { adminAccountId: accountId, churchId },
+      });
+      if (!existing) {
+        throw new NotFoundException("La asignación no existe");
+      }
+      const assignmentId = existing.id;
+
+      await assignmentRepo.remove(existing);
+
+      const account = await accountRepo.findOne({ where: { id: accountId } });
+      let assignedChurchId = account?.assignedChurchId ?? null;
+      if (account && account.assignedChurchId === churchId) {
+        const siguiente = await assignmentRepo.findOne({
+          where: { adminAccountId: accountId },
+          order: { createdAt: "ASC" },
+        });
+        account.assignedChurchId = siguiente?.churchId ?? null;
+        await accountRepo.save(account);
+        assignedChurchId = account.assignedChurchId;
+      }
+
+      return {
+        assignmentId,
+        username: account?.username ?? null,
+        assignedChurchId,
+      };
     });
-    if (!existing) {
-      throw new NotFoundException("La asignación no existe");
-    }
 
-    await this.assignmentRepo.remove(existing);
-
+    // La auditoría va fuera de la transacción: si fallara dentro, dejaría la
+    // transacción abortada y el cambio se perdería en silencio.
     await this.auditService.log({
       actorAdminAccountId: actor.account.id,
       actorDeviceId: actor.device.id,
       actionType: "ADMIN_CHURCH_UNASSIGNED",
       targetType: "ADMIN_CHURCH_ASSIGNMENT",
-      targetId: existing.id,
-      description: `Asignación de iglesia retirada`,
-      metadata: { churchId },
+      targetId: resultado.assignmentId,
+      description: resultado.username
+        ? `Asignación de iglesia retirada a @${resultado.username}`
+        : `Asignación de iglesia retirada`,
+      metadata: {
+        churchId,
+        adminAccountId: accountId,
+        username: resultado.username,
+        assignedChurchIdAfter: resultado.assignedChurchId,
+      },
     });
 
     return this.getAccountWithAssignments(accountId);

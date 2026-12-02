@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Test, TestingModule } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
@@ -282,6 +286,66 @@ describe("ReportsService — documentos privados", () => {
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(documentRepo.remove).not.toHaveBeenCalled();
     expect(cloudinary.deletePrivateDocument).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Regresión: el acceso a un documento sólo miraba quién lo subió. Quien
+   * perdía la iglesia (o el informe pasaba a otra) seguía pidiendo enlaces y
+   * podía borrar para siempre los comprobantes de esa iglesia.
+   */
+  it("quien perdió la iglesia ya no abre ni borra sus documentos", async () => {
+    documentRepo.findOne.mockResolvedValue(doc);
+    permissions.getAssignedChurchIds.mockResolvedValue([]);
+    permissions.hasChurchPermission.mockResolvedValue(false);
+    await expect(
+      service.documentDownloadUrl(REPORT_ID, DOC_ID, autor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.removeDocument(REPORT_ID, DOC_ID, autor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(cloudinary.privateDownloadUrl).not.toHaveBeenCalled();
+    expect(documentRepo.remove).not.toHaveBeenCalled();
+    expect(cloudinary.deletePrivateDocument).not.toHaveBeenCalled();
+  });
+
+  it("si el informe pasó a otra iglesia, el autor ya no lo alcanza", async () => {
+    documentRepo.findOne.mockResolvedValue(doc);
+    reportRepo.findOne.mockResolvedValue({
+      ...report,
+      churchId: "99999999-9999-4999-8999-999999999999",
+    });
+    await expect(
+      service.documentDownloadUrl(REPORT_ID, DOC_ID, autor),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("con sólo lectura en la iglesia, abre su documento pero no lo borra", async () => {
+    documentRepo.findOne.mockResolvedValue(doc);
+    permissions.hasChurchPermission.mockResolvedValue(false);
+    cloudinary.privateDownloadUrl.mockReturnValue({
+      url: "https://firmado",
+      expiresAt: new Date(),
+    });
+    await expect(
+      service.documentDownloadUrl(REPORT_ID, DOC_ID, autor),
+    ).resolves.toMatchObject({ url: "https://firmado" });
+    await expect(
+      service.removeDocument(REPORT_ID, DOC_ID, autor),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(documentRepo.remove).not.toHaveBeenCalled();
+    expect(cloudinary.deletePrivateDocument).not.toHaveBeenCalled();
+  });
+
+  it("quien lo subió y sigue con permiso lo borra; el principal también", async () => {
+    documentRepo.findOne.mockResolvedValue(doc);
+    await expect(
+      service.removeDocument(REPORT_ID, DOC_ID, autor),
+    ).resolves.toMatchObject({ deleted: true });
+    permissions.getAssignedChurchIds.mockResolvedValue([]);
+    await expect(
+      service.removeDocument(REPORT_ID, DOC_ID, root),
+    ).resolves.toMatchObject({ deleted: true });
+    expect(cloudinary.deletePrivateDocument).toHaveBeenCalledTimes(2);
   });
 
   it("valida todos los archivos antes de subir el primero", async () => {

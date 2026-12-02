@@ -200,6 +200,9 @@ class Ajustes extends ChangeNotifier {
     }
   }
 
+  /// Anchos que se piden a Cloudinary con el ahorro de datos.
+  static const anchosPermitidos = [200, 400, 900, 1600];
+
   /// URL de una foto de Cloudinary más liviana cuando el ahorro de datos está
   /// encendido (ancho máximo y calidad automática). Otras URL quedan igual.
   String foto(String url, {int ancho = 900}) {
@@ -210,7 +213,11 @@ class Ajustes extends ChangeNotifier {
     final resto = url.substring(i + marca.length);
     // Si ya trae una transformación, no se toca.
     if (resto.startsWith('w_') || resto.startsWith('c_') || resto.startsWith('q_')) return url;
-    return '${url.substring(0, i + marca.length)}w_$ancho,c_limit,q_auto:eco,f_auto/$resto';
+    // Solo unos pocos anchos fijos: con las transformaciones estrictas de
+    // Cloudinary encendidas, cada variante tiene que estar permitida en la
+    // consola (w_200, w_400, w_900 y w_1600 con c_limit,q_auto:eco,f_auto).
+    final fijo = anchosPermitidos.firstWhere((a) => a >= ancho, orElse: () => anchosPermitidos.last);
+    return '${url.substring(0, i + marca.length)}w_$fijo,c_limit,q_auto:eco,f_auto/$resto';
   }
 
   /// Vuelve todo a como venía de fábrica (no toca la sesión ni los datos).

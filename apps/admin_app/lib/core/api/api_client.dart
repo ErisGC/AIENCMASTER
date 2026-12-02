@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../config/app_config.dart';
@@ -13,17 +14,20 @@ import '../sync/sincronia.dart';
 
 /// Contenedor mutable del estado de cifrado del cookie jar. Los pre-handlers
 /// del FileStorage lo leen en cada lectura/escritura, de modo que la llave se
-/// puede fijar DESPUÉS de crear el jar (al desbloquear con PIN) sin recrearlo.
-///   - `key != null`         → cookies cifradas AES-256-GCM con esa llave.
-///   - `key == null && !sealed` → cookies en claro (sin PIN configurado).
-///   - `key == null && sealed`  → store cifrado pero aún BLOQUEADO (hay PIN y
-///     todavía no se desbloquea). En este estado NO debemos interpretar los
-///     bytes cifrados como texto plano: devolvemos null (ausente) para no
-///     corromper el índice del jar. En la práctica no se leen cookies en este
-///     estado, pero el flag lo garantiza ante cualquier acceso inesperado.
+/// puede fijar DESPUÉS de crear el jar (al arrancar o al desbloquear con PIN)
+/// sin recrearlo.
+///   - `key != null`         → cookies cifradas AES-256-GCM con esa llave (la
+///     del teléfono en modos huella y sin protección, la del PIN en modo PIN).
+///   - `key == null && !sealed` → cookies en claro (versiones anteriores o
+///     teléfono sin almacén seguro).
+///   - `key == null && sealed`  → todavía no se sabe con qué llave abrirlas
+///     (recién creado, o hay PIN y aún no se desbloquea). En este estado NO
+///     se interpretan los bytes cifrados como texto plano: se devuelve null
+///     (ausente) para no corromper el índice del jar. AuthState fija la llave
+///     al arrancar, antes de la primera petición.
 class _CookieKeyHolder {
   List<int>? key;
-  bool sealed = false;
+  bool sealed = true;
 }
 
 /// Wrapper sobre Dio con:
@@ -102,6 +106,30 @@ class ApiClient {
       ),
     );
 
+    // Antes que las cookies: una petición que no vaya por HTTPS (fuera de la
+    // API local en depuración) no sale, ni con contraseñas ni con la sesión.
+    // Dio y dart:io no hacen caso de usesCleartextTraffic de Android, así que
+    // esta es la única barrera real en tiempo de ejecución.
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (!AppConfig.urlApiPermitida(
+            options.uri.toString(),
+            depuracion: kDebugMode,
+          )) {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.cancel,
+                error: ApiException(0, conexionInseguraBloqueada),
+              ),
+            );
+            return;
+          }
+          handler.next(options);
+        },
+      ),
+    );
     dio.interceptors.add(CookieManager(jar));
     // Las cabeceras base declaran `Content-Type: application/json` para todas
     // las peticiones, y dio no la retira cuando no hay cuerpo. Fastify, al ver
@@ -140,29 +168,52 @@ class ApiClient {
     _keyHolder.sealed = true;
   }
 
-  /// Fija la llave de descifrado del cookie jar (al desbloquear con PIN).
-  /// Debe llamarse ANTES de la primera petición que use cookies.
-  void setCookieKey(List<int> key) {
+  /// Fija la llave de descifrado del cookie jar: la del teléfono al arrancar
+  /// sin PIN, la del PIN al desbloquear. Null = cookies en claro (formato
+  /// anterior). Debe llamarse ANTES de la primera petición que use cookies.
+  void setCookieKey(List<int>? key) {
     _keyHolder.key = key;
     _keyHolder.sealed = false;
   }
 
+  /// Llave con la que se están leyendo y escribiendo las cookies (pruebas).
+  @visibleForTesting
+  List<int>? get llaveCookies => _keyHolder.key;
+
+  /// Si las cookies están selladas (sin llave conocida todavía).
+  @visibleForTesting
+  bool get cookiesSelladas => _keyHolder.sealed;
+
+  /// Carpeta del cookie jar (pruebas).
+  @visibleForTesting
+  String get carpetaCookies => _cookiesDir;
+
+  /// El cookie jar (pruebas).
+  @visibleForTesting
+  PersistCookieJar get jarParaPruebas => _jar;
+
   /// Re-cifra en disco todas las cookies existentes de la llave actual a
-  /// [newKey] y adopta [newKey]. Se usa al configurar el PIN por primera vez
-  /// (de texto plano a cifrado) sin perder la sesión activa.
+  /// [newKey] y adopta [newKey], sin perder la sesión activa. Se usa al
+  /// cambiar la protección de la app (PIN, huella o nada) y al pasar las
+  /// cookies de versiones anteriores al formato actual.
   ///
-  /// Si [newKey] es null se hace el camino inverso: se descifran y se dejan en
-  /// texto plano. Eso ocurre al cambiar de PIN a huella (o a sin protección),
-  /// donde ya no existe una llave derivada del PIN — sin esto, las cookies
-  /// quedarían cifradas con una llave que nadie puede volver a derivar y la
-  /// sesión se perdería.
+  /// Si [newKey] es null se dejan en texto plano: solo ocurre cuando el
+  /// teléfono no tiene almacén seguro y no hay PIN.
   Future<void> rekeyCookies(List<int>? newKey) async {
     final oldKey = _keyHolder.key; // null = texto plano actual
+    // Selladas (PIN sin escribir, por ejemplo al cerrar sesión desde el
+    // bloqueo): no se pueden leer, así que no se tratan como texto plano; se
+    // borran.
+    final ilegibles = oldKey == null && _keyHolder.sealed;
     final dir = Directory(_cookiesDir);
     if (dir.existsSync()) {
       for (final entity in dir.listSync(recursive: true)) {
         if (entity is! File) continue;
         try {
+          if (ilegibles) {
+            await entity.delete();
+            continue;
+          }
           final bytes = await entity.readAsBytes();
           if (bytes.isEmpty) continue;
           final String? plain = oldKey == null
@@ -184,11 +235,101 @@ class ApiClient {
     // "sellado" del arranque. Sin esto, al pasar a texto plano las lecturas
     // seguirían devolviendo null y se perdería la sesión.
     _keyHolder.sealed = false;
+    await _releer();
   }
 
-  /// Borra todas las cookies persistentes (logout local).
+  /// Fija la llave y vuelve a leer el índice del jar con ella. Si algo tocó
+  /// el jar antes (sellado o con otra llave), sin esto las cookies guardadas
+  /// no se volverían a cargar y la sesión parecería perdida.
+  Future<void> usarLlaveCookies(List<int>? key) async {
+    setCookieKey(key);
+    await _releer();
+  }
+
+  Future<void> _releer() async {
+    // Sin archivos no hay nada que releer (y así no se toca el disco).
+    if (!_hayArchivosDeCookies) return;
+    try {
+      await _jar.forceInit();
+    } catch (_) {
+      // Índice ilegible: el jar lo descarta y sigue vacío (pedirá entrar).
+    }
+  }
+
+  bool get _hayArchivosDeCookies {
+    try {
+      final dir = Directory(_cookiesDir);
+      return dir.existsSync() &&
+          dir.listSync(recursive: true).any((e) => e is File);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Prefijo de la cookie con la llave de este dispositivo que da la API.
+  /// Debe sobrevivir al cierre de sesión: con ella, volver a entrar en este
+  /// teléfono pide solo la contraseña y no una aprobación nueva.
+  static const prefijoLlaveDispositivo = 'aienc_admin_dk_';
+
+  /// Borra las cookies persistentes (cierre de sesión local, sesión vencida),
+  /// MENOS la llave del dispositivo ([prefijoLlaveDispositivo]), que se
+  /// vuelve a guardar cifrada con la llave vigente. Si no se puede leer (por
+  /// ejemplo, con el PIN aún sin escribir), se borra con todo lo demás: el
+  /// próximo ingreso pedirá una aprobación nueva, el camino normal.
   Future<void> clearCookies() async {
+    final conservar = await _llavesDeDispositivo();
     await _jar.deleteAll();
+    for (final c in conservar) {
+      try {
+        await _jar.saveFromResponse(c.uri, [c.cookie]);
+      } catch (_) {
+        // Si no se pudo volver a guardar, el próximo ingreso pide aprobación.
+      }
+    }
+  }
+
+  /// Las cookies con la llave del dispositivo que hay guardadas (legibles con
+  /// la llave vigente), listas para volver a guardarse.
+  Future<List<({Uri uri, Cookie cookie})>> _llavesDeDispositivo() async {
+    final encontradas = <({Uri uri, Cookie cookie})>[];
+    if (!_hayArchivosDeCookies) return encontradas;
+    try {
+      final api = Uri.parse(AppConfig.apiBaseUrl);
+      final esquema = api.scheme.isEmpty ? 'https' : api.scheme;
+      // Carga las del servidor de la API (las demás no llevan llave).
+      await _jar.loadForRequest(api);
+      for (final mapa in [_jar.hostCookies, _jar.domainCookies]) {
+        mapa.forEach((dominio, rutas) {
+          rutas.forEach((ruta, cookies) {
+            cookies.forEach((nombre, guardada) {
+              if (!nombre.startsWith(prefijoLlaveDispositivo)) return;
+              if (guardada.isExpired()) return;
+              final c = guardada.cookie;
+              // Max-Age cuenta desde que se guardó: se pasa a fecha fija para
+              // que volver a guardarla no la alargue.
+              final maxAge = c.maxAge;
+              if (maxAge != null) {
+                c.expires = DateTime.fromMillisecondsSinceEpoch(
+                  (guardada.createTimeStamp + maxAge) * 1000,
+                );
+                c.maxAge = null;
+              }
+              encontradas.add((
+                uri: Uri(
+                  scheme: esquema,
+                  host: dominio,
+                  path: ruta.isEmpty ? '/' : ruta,
+                ),
+                cookie: c,
+              ));
+            });
+          });
+        });
+      }
+    } catch (_) {
+      // Ilegibles: no hay nada que conservar.
+    }
+    return encontradas;
   }
 
   static Future<String> _cookieDir() async {
@@ -395,6 +536,11 @@ String userMessageFor(Object e) {
   return 'No se pudo completar la operación. Intenta de nuevo.';
 }
 
+/// Mensaje cuando una petición no va por HTTPS y se bloquea.
+const conexionInseguraBloqueada =
+    'Esta versión de la app no usa una conexión segura. Instala la versión '
+    'oficial de AIENC.';
+
 /// Se llama cuando una ruta del panel responde 401: la sesión venció
 /// mientras se usaba la app. Locator lo conecta con AuthState, que pide la
 /// contraseña (o lleva al inicio) en vez de dejar cada pantalla con el aviso
@@ -409,6 +555,12 @@ class _ErrorMappingInterceptor extends Interceptor {
         path.contains('/admin/') &&
         !path.contains('/admin/auth/')) {
       onAdminSessionExpired?.call();
+    }
+    // Ya trae su explicación (por ejemplo, la conexión sin HTTPS bloqueada):
+    // no se cambia por "sin conexión".
+    if (err.response == null && err.error is ApiException) {
+      handler.reject(err);
+      return;
     }
     if (err.response != null) {
       handler.reject(

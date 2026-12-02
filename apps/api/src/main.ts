@@ -8,6 +8,13 @@ import {
 import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import multipart from "@fastify/multipart";
+import {
+  fueraDelLimiteGlobal,
+  limiteGlobalDesdeEntorno,
+  registrarLimiteGlobal,
+} from "./common/http/global-rate-limit";
+import { registrarIpDelProxy } from "./common/http/proxy-client-ip";
+import { limitarCuerpoDeRutas } from "./common/http/route-body-limit";
 import { ampliarLimiteDelRespaldo } from "./modules/members/chat-backup-limit";
 
 async function bootstrap() {
@@ -18,8 +25,33 @@ async function bootstrap() {
     // trustProxy: 1 => confiamos en exactamente 1 proxy reverso (Railway).
     // Así req.ip es la IP real del cliente y NO el header X-Forwarded-For
     // crudo (que un cliente podría falsear para eludir el rate limiting).
-    new FastifyAdapter({ trustProxy: 1 }),
+    //
+    // requestTimeout: tiempo máximo para RECIBIR la petición completa. Fastify
+    // lo deja en 0 (sin límite) y apaga el de Node, así que quien mandaba un
+    // archivo gota a gota retenía memoria y una conexión indefinidamente. Cinco
+    // minutos alcanzan para el video más grande (50 MB) en una conexión lenta.
+    // No afecta a las respuestas largas (el canal en vivo del chat).
+    new FastifyAdapter({ trustProxy: 1, requestTimeout: 5 * 60 * 1000 }),
   );
+
+  const fastify = app.getHttpAdapter().getInstance();
+
+  // Va PRIMERO: antes de que nada lea request.ip. Ver proxy-client-ip.ts.
+  registrarIpDelProxy(fastify, process.env.PROXY_IP_SECRET, (m) =>
+    logger.warn(m),
+  );
+
+  // Freno global por IP (ya resuelta por el gancho anterior). Generoso: sólo
+  // corta abusos. API_RATE_LIMIT_PER_MINUTE lo ajusta; 0 lo apaga.
+  registrarLimiteGlobal(fastify, {
+    maxPorMinuto: limiteGlobalDesdeEntorno(
+      process.env.API_RATE_LIMIT_PER_MINUTE,
+    ),
+    excluir: fueraDelLimiteGlobal,
+  });
+
+  // El contador de visitas recibe unos pocos bytes; no necesita 1 MiB.
+  limitarCuerpoDeRutas(fastify, { "/analytics/hit": 4 * 1024 });
 
   // Security headers (CSP deshabilitado porque la API solo devuelve JSON).
   await app.register(helmet, {
@@ -31,20 +63,17 @@ async function bootstrap() {
   // app móvil al orar, bloquear, etc.) se trata como petición sin cuerpo en
   // vez de un error 400 "Body cannot be empty". El parser JSON de Nest no
   // cambia: solo se quita el encabezado cuando de verdad no hay cuerpo.
-  app
-    .getHttpAdapter()
-    .getInstance()
-    .addHook("onRequest", (req, _reply, done) => {
-      const tipo = req.headers["content-type"] ?? "";
-      const largo = req.headers["content-length"];
-      const sinCuerpo =
-        largo === "0" ||
-        (largo === undefined && req.headers["transfer-encoding"] === undefined);
-      if (sinCuerpo && tipo.startsWith("application/json")) {
-        delete req.headers["content-type"];
-      }
-      done();
-    });
+  fastify.addHook("onRequest", (req, _reply, done) => {
+    const tipo = req.headers["content-type"] ?? "";
+    const largo = req.headers["content-length"];
+    const sinCuerpo =
+      largo === "0" ||
+      (largo === undefined && req.headers["transfer-encoding"] === undefined);
+    if (sinCuerpo && tipo.startsWith("application/json")) {
+      delete req.headers["content-type"];
+    }
+    done();
+  });
 
   // El respaldo cifrado del chat pasa del tope de 1 MiB de Fastify: se amplía
   // solo para esa ruta (y solo con sesión). Va antes de listen(), que es
@@ -53,20 +82,24 @@ async function bootstrap() {
 
   await app.register(cookie);
   await app.register(multipart, {
+    // Límites POR DEFECTO, para las rutas que no pasan los suyos. Cada ruta
+    // con archivos de este código los fija más estrictos con el lector de
+    // multipart (common/validation/multipart-reader.ts); los anuncios, que
+    // admiten 20 adjuntos y videos de 50 MB, los amplían sólo para ellos.
+    //
+    // Antes eran 25 archivos de 50 MB y campos de 1 MB: una sola petición,
+    // también anónima, podía retener más de un gigabyte en memoria.
     limits: {
-      fileSize: 50 * 1024 * 1024, // 50 MB
-      // Tope duro de piezas por petición. Sin él, una sola petición podía
-      // traer archivos sin límite: cada controlador los va acumulando en
-      // memoria y sólo cuenta cuántos hay AL TERMINAR, así que el proceso se
-      // quedaba sin memoria antes de llegar a la validación.
-      //
-      // Se deja por encima del máximo de la aplicación (20 adjuntos por
-      // anuncio) para que quien se pase por poco siga recibiendo el mensaje
-      // claro del validador en vez de un corte en seco; esto sólo ataja el
-      // abuso de verdad.
-      files: 25,
-      fields: 50,
-      fieldSize: 1 * 1024 * 1024, // 1 MB por campo de texto
+      // 25 MB: el mayor que necesita una ruta sin límites propios (los
+      // archivos cifrados del chat de hermanos). Las fotos se cortan en 10 MB
+      // en sus propias rutas.
+      fileSize: 25 * 1024 * 1024 + 1,
+      files: 5,
+      fields: 30,
+      // El texto más largo es la descripción de un anuncio: 10 000 caracteres,
+      // como mucho 40 KB en UTF-8.
+      fieldSize: 64 * 1024,
+      parts: 40,
     },
     attachFieldsToBody: false,
   });

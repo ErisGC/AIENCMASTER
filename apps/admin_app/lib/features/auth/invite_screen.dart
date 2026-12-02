@@ -23,16 +23,39 @@ class _InviteScreenState extends State<InviteScreen> {
   final _confirmCtrl = TextEditingController();
 
   InvitationPreview? _preview;
+  String? _invitadoPor;
   bool _loading = false;
   bool _submitting = false;
   String? _error;
+
+  /// Token que llegó por un enlace (no lo escribió la persona). Cualquier app
+  /// puede abrir `aiencadmin://invite?token=...`, así que ese token no se da
+  /// por bueno: se muestran los datos y quién invita, y la persona confirma
+  /// antes de que aparezca el formulario de contraseña. Nunca se acepta solo.
+  String? _tokenDeEnlace;
+
+  /// La persona confirmó que la invitación del enlace es la suya.
+  bool _confirmada = false;
+
+  /// Token de la invitación que se está mostrando (el que se verificó). Es el
+  /// que se acepta: si alguien cambia el texto del campo, hay que verificar
+  /// otra vez.
+  String? _tokenVerificado;
+
+  /// Hace falta confirmar: la invitación a la vista es la que trajo el enlace.
+  bool get _faltaConfirmar =>
+      !_confirmada &&
+      _tokenDeEnlace != null &&
+      _tokenVerificado == _tokenDeEnlace;
 
   @override
   void initState() {
     super.initState();
     if (widget.initialToken != null && widget.initialToken!.isNotEmpty) {
       _tokenCtrl.text = widget.initialToken!;
-      // dispara preview automático.
+      _tokenDeEnlace = _extractToken(widget.initialToken!);
+      // Solo se consultan los datos (lectura); aceptar exige confirmar y
+      // escribir la contraseña.
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadPreview());
     }
   }
@@ -80,10 +103,17 @@ class _InviteScreenState extends State<InviteScreen> {
       _loading = true;
       _error = null;
       _preview = null;
+      _invitadoPor = null;
+      _tokenVerificado = null;
     });
     try {
-      final p = await Locator.auth.previewInvitation(t);
-      setState(() => _preview = p);
+      final r = await Locator.auth.revisarInvitacion(t);
+      if (!mounted) return;
+      setState(() {
+        _preview = r.vista;
+        _invitadoPor = r.invitadoPor;
+        _tokenVerificado = t;
+      });
     } on ApiException catch (e) {
       setState(() => _error = e.statusCode == 404
           // El backend responde 404 cuando el token no corresponde a ninguna
@@ -102,6 +132,9 @@ class _InviteScreenState extends State<InviteScreen> {
   Future<void> _accept() async {
     if (_submitting) return;
     if (_preview == null || !_preview!.valid) return;
+    if (_faltaConfirmar) return;
+    final token = _tokenVerificado;
+    if (token == null) return;
     final pwd = _passwordCtrl.text;
     // Misma regla que el servidor para contraseñas nuevas.
     if (pwd.length < 10 || pwd.length > 128) {
@@ -122,7 +155,7 @@ class _InviteScreenState extends State<InviteScreen> {
       _error = null;
     });
     try {
-      await Locator.auth.acceptInvitation(_extractToken(_tokenCtrl.text), pwd);
+      await Locator.auth.acceptInvitation(token, pwd);
       // El login queda con el usuario de la invitación ya escrito: la persona
       // solo repite la contraseña que acaba de crear.
       final usuario = _preview?.username;
@@ -246,6 +279,8 @@ class _InviteScreenState extends State<InviteScreen> {
                           ),
                         ),
                       const SizedBox(height: 12),
+                      if (_invitadoPor != null)
+                        _InfoRow(label: 'Te invita', value: _invitadoPor!),
                       _InfoRow(label: 'Usuario', value: preview.username ?? '—'),
                       _InfoRow(
                           label: 'Nombre', value: preview.displayName ?? '—'),
@@ -265,6 +300,13 @@ class _InviteScreenState extends State<InviteScreen> {
                               .format(preview.expiresAt!.toLocal()),
                         ),
                       const SizedBox(height: 16),
+                      if (_faltaConfirmar) ...[
+                        _ConfirmarEnlace(
+                          sabeQuienInvita: _invitadoPor != null,
+                          onSi: () => setState(() => _confirmada = true),
+                          onNo: () => context.go('/welcome'),
+                        ),
+                      ] else ...[
                       Text(
                         'Define tu contraseña',
                         style: Theme.of(context).textTheme.titleMedium,
@@ -306,6 +348,7 @@ class _InviteScreenState extends State<InviteScreen> {
                         loading: _submitting,
                         onPressed: _accept,
                       ),
+                      ],
                     ],
                   ),
                 ),
@@ -334,6 +377,56 @@ class _InviteScreenState extends State<InviteScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Invitación que llegó por un enlace: antes de crear la contraseña, la
+/// persona revisa los datos y confirma que es la suya.
+class _ConfirmarEnlace extends StatelessWidget {
+  const _ConfirmarEnlace({
+    required this.sabeQuienInvita,
+    required this.onSi,
+    required this.onNo,
+  });
+
+  final bool sabeQuienInvita;
+  final VoidCallback onSi;
+  final VoidCallback onNo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: GemPalette.topaz.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: GemPalette.topaz.withValues(alpha: 0.45)),
+          ),
+          child: Text(
+            'Abriste esta invitación desde un enlace. Antes de crear tu '
+            'contraseña, revisa que el usuario, la iglesia'
+            '${sabeQuienInvita ? ' y quién te invita' : ''} sean los que te '
+            'dijeron. Si no esperabas esta invitación, no sigas y avisa a la '
+            'Asociación.',
+            style: TextStyle(
+              color: GemPalette.textPrimary,
+              fontSize: 13,
+              height: 1.45,
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        GemPrimaryButton(label: 'Sí, es mi invitación', onPressed: onSi),
+        const SizedBox(height: 6),
+        TextButton(
+          onPressed: onNo,
+          child: const Text('No es mía, salir'),
+        ),
+      ],
     );
   }
 }

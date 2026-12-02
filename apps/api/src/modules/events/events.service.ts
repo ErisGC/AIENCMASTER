@@ -350,8 +350,16 @@ export class EventsService {
     return cruces;
   }
 
-  /** Comprobación sin guardar, para los formularios. */
-  async comprobar(dto: CheckEventDto): Promise<ConflictsForDate[]> {
+  /**
+   * Comprobación sin guardar, para los formularios. Sólo para quien podría
+   * crear ese evento: antes cualquier administrador consultaba los eventos
+   * de cualquier iglesia (también de las inactivas, que no son públicas).
+   */
+  async comprobar(
+    actor: Actor,
+    dto: CheckEventDto,
+  ): Promise<ConflictsForDate[]> {
+    await this.assertPuedeGestionar(actor, dto.scope, dto.churchId ?? null);
     const { inicio, fin } = this.parsearRango(dto.startsAt, dto.endsAt);
     const churchId = dto.churchId ?? null;
     const duracion = fin.getTime() - inicio.getTime();
@@ -736,8 +744,17 @@ export class EventsService {
           : (e.customTypeName ?? null);
     }
 
+    // Una fecha que sale del ámbito de su serie (otra iglesia, o de local a
+    // global y al revés) se separa de ella: así ninguna serie une dos ámbitos
+    // y borrar "toda la serie" nunca alcanza lo que no se puede gestionar.
+    const saleDeLaSerie = !EventsService.mismoAmbito(
+      { scope, churchId },
+      { scope: e.scope, churchId: e.churchId },
+    );
+
     Object.assign(e, {
       customTypeName,
+      ...(saleDeLaSerie && { seriesId: null, seriesRule: null }),
       ...(dto.title !== undefined && { title: dto.title.trim() }),
       ...(dto.description !== undefined && {
         description: dto.description?.trim() || null,
@@ -847,15 +864,32 @@ export class EventsService {
     return { ok: true, name: t.name };
   }
 
+  /**
+   * Dos fechas son del mismo ámbito si comparten alcance y, si son locales,
+   * iglesia. En los globales la iglesia es sólo la organizadora y no cuenta
+   * para los permisos.
+   */
+  static mismoAmbito(
+    a: Pick<Event, "scope" | "churchId">,
+    b: Pick<Event, "scope" | "churchId">,
+  ): boolean {
+    if (a.scope !== b.scope) return false;
+    return a.scope === EventScope.GLOBAL || a.churchId === b.churchId;
+  }
+
   /** Elimina un evento, o toda su serie semanal si `series` es verdadero. */
   async eliminar(actor: Actor, id: string, series: boolean) {
     const e = await this.cargar(id);
     await this.assertPuedeGestionar(actor, e.scope, e.churchId);
 
     if (series && e.seriesId) {
-      const hermanos = await this.repo.find({
-        where: { seriesId: e.seriesId },
-      });
+      // Sólo las fechas del mismo ámbito que el evento que se autorizó. Antes
+      // se borraban todas las de la serie: si una fecha se había movido a
+      // otra iglesia o a la Asociación, quien gestionaba una sola iglesia
+      // borraba también lo que no podía gestionar.
+      const hermanos = (
+        await this.repo.find({ where: { seriesId: e.seriesId } })
+      ).filter((h) => EventsService.mismoAmbito(h, e));
       await this.repo.remove(hermanos);
       return {
         deleted: true,

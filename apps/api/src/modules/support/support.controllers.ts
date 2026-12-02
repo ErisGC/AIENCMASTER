@@ -4,6 +4,8 @@ import {
   Controller,
   Get,
   Headers,
+  HttpException,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -14,10 +16,16 @@ import {
 } from "@nestjs/common";
 
 import {
-  MAX_AUDIO_BYTES,
   MAX_IMAGE_BYTES,
   ValidatableFile,
+  esAudioPermitido,
+  formatoDeImagen,
+  pareceAudio,
 } from "../../common/validation/file-validation";
+import {
+  leerMultipart,
+  type ReglasLectura,
+} from "../../common/validation/multipart-reader";
 import { AdminRateLimitService } from "../admin-security/admin-rate-limit.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import type {
@@ -29,95 +37,137 @@ import { AdminOriginGuard } from "../admin-security/guards/admin-origin.guard";
 import { SupportConversationStatus } from "./support-conversation.entity";
 import { SupportService } from "./support.service";
 
-interface MultipartPart {
-  type: "file" | "field";
-  filename: string;
-  mimetype: string;
-  fieldname: string;
-  value?: unknown;
-  toBuffer(): Promise<Buffer>;
-}
+const MB = 1024 * 1024;
 
-const ALLOWED_IMAGE = new Set([
+/* ── Reglas de los adjuntos ──────────────────────────────────────────────── */
+
+/**
+ * Administradores autenticados: capturas y notas de voz, hasta 5 por mensaje.
+ * Una nota de voz de 10 MB son más de veinte minutos en el formato que graba
+ * el navegador.
+ */
+export const MAX_SUPPORT_FILES = 5;
+export const MAX_SUPPORT_AUDIO_BYTES = 10 * MB;
+
+/**
+ * Visitantes anónimos: sólo fotos pequeñas (JPG, PNG o WebP), pocas por
+ * mensaje. Antes podían subir cinco archivos de hasta 25 MB de cualquier
+ * contenido declarado como imagen o audio, y Cloudinary los publicaba tal
+ * cual en la cuenta de la organización: alojamiento gratuito para cualquiera
+ * y una forma de agotar la cuota de toda la plataforma.
+ */
+export const MAX_GUEST_FILES = 3;
+export const MAX_GUEST_IMAGE_BYTES = 5 * MB;
+const GUEST_IMAGE_MIMES = new Set([
   "image/jpeg",
   "image/jpg",
   "image/png",
   "image/webp",
-  "image/gif",
 ]);
-const ALLOWED_AUDIO = new Set([
-  "audio/mpeg",
-  "audio/mp3",
-  "audio/mp4",
-  "audio/aac",
-  "audio/m4a",
-  "audio/x-m4a",
-  "audio/ogg",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/webm",
-]);
+const GUEST_IMAGE_FORMATOS = new Set(["jpeg", "png", "webp"]);
+const ADMIN_IMAGE_MIMES = new Set([...GUEST_IMAGE_MIMES, "image/gif"]);
 
-/** Sólo capturas y notas de voz; con tope de tamaño por tipo. */
-function validateSupportFile(f: ValidatableFile) {
-  if (ALLOWED_IMAGE.has(f.mimetype)) {
-    if (f.buffer.byteLength > MAX_IMAGE_BYTES) {
-      throw new BadRequestException(
-        `La imagen ${f.filename} supera el máximo de 10 MB.`,
-      );
-    }
-    return;
-  }
-  if (ALLOWED_AUDIO.has(f.mimetype)) {
-    if (f.buffer.byteLength > MAX_AUDIO_BYTES) {
-      throw new BadRequestException(
-        `El audio ${f.filename} supera el máximo de 25 MB.`,
-      );
-    }
-    return;
-  }
-  throw new BadRequestException(
-    `Sólo se permiten imágenes y audios (recibido: ${f.mimetype}).`,
-  );
+function formatoPermitidoAdmin(mime: string): boolean {
+  return esAudioPermitido(mime) || ADMIN_IMAGE_MIMES.has(mime);
 }
 
 /**
- * Tope de adjuntos por mensaje. Debe coincidir con el que aplica el servicio;
- * aquí se comprueba DURANTE la lectura para no llegar a acumular en memoria
- * más de lo permitido. El endpoint de visitantes no exige autenticación, así
- * que validar sólo al final dejaba una vía para tumbar el proceso enviando
- * muchos archivos en una única petición.
+ * Campos de texto del formulario: name, subject, body y token. El mensaje
+ * admite 4000 caracteres (12 KB en UTF-8 como mucho).
  */
-const MAX_SUPPORT_FILES = 5;
+const CAMPOS_SOPORTE = { maxCampos: 6, maxBytesCampo: 16 * 1024 };
 
-async function parseMultipart(req: AdminRequest) {
-  const fields: Record<string, string> = {};
-  const files: ValidatableFile[] = [];
-  for await (const part of req.parts() as AsyncIterable<MultipartPart>) {
-    if (part.type === "file") {
-      if (files.length >= MAX_SUPPORT_FILES) {
-        throw new BadRequestException(
-          `Máximo ${MAX_SUPPORT_FILES} archivos por mensaje.`,
-        );
-      }
-      const file: ValidatableFile = {
-        filename: part.filename,
-        mimetype: part.mimetype,
-        buffer: await part.toBuffer(),
-      };
-      validateSupportFile(file);
-      files.push(file);
-    } else if (typeof part.value === "string") {
-      fields[part.fieldname] = part.value;
-    }
-  }
-  return { fields, files };
+/** El contenido de cada archivo debe ser de la familia que declara. */
+function firmaSoporte(cabecera: Buffer, mimetype: string): boolean {
+  if (esAudioPermitido(mimetype)) return pareceAudio(cabecera);
+  return formatoDeImagen(cabecera) !== null;
 }
+
+function reglasAdmin(): ReglasLectura {
+  return {
+    maxArchivos: MAX_SUPPORT_FILES,
+    maxBytesArchivo: Math.max(MAX_IMAGE_BYTES, MAX_SUPPORT_AUDIO_BYTES),
+    ...CAMPOS_SOPORTE,
+    camposDeArchivo: ["files"],
+    topePorTipo: (mime) =>
+      formatoPermitidoAdmin(mime)
+        ? esAudioPermitido(mime)
+          ? MAX_SUPPORT_AUDIO_BYTES
+          : MAX_IMAGE_BYTES
+        : null,
+    firmaValida: firmaSoporte,
+    mensajes: {
+      demasiadosArchivos: `Máximo ${MAX_SUPPORT_FILES} archivos por mensaje.`,
+      tipoNoPermitido: (mime) =>
+        `Sólo se permiten imágenes y audios (recibido: ${mime || "desconocido"}).`,
+      firmaInvalida: (nombre) =>
+        `El archivo ${nombre} no corresponde al tipo declarado.`,
+      campoLargo: "El mensaje es demasiado largo.",
+    },
+  };
+}
+
+function reglasVisitante(antesDeArchivo: () => void): ReglasLectura {
+  return {
+    maxArchivos: MAX_GUEST_FILES,
+    maxBytesArchivo: MAX_GUEST_IMAGE_BYTES,
+    ...CAMPOS_SOPORTE,
+    camposDeArchivo: ["files"],
+    archivoDesconocido: "rechazar",
+    topePorTipo: (mime) =>
+      GUEST_IMAGE_MIMES.has(mime) ? MAX_GUEST_IMAGE_BYTES : null,
+    firmaValida: (cabecera) => {
+      const formato = formatoDeImagen(cabecera);
+      return formato !== null && GUEST_IMAGE_FORMATOS.has(formato);
+    },
+    antesDeArchivo,
+    mensajes: {
+      demasiadosArchivos: `Puedes adjuntar hasta ${MAX_GUEST_FILES} fotos por mensaje.`,
+      tipoNoPermitido: () =>
+        "Solo puedes adjuntar fotos (JPG, PNG o WebP). Las notas de voz no están disponibles en el portal.",
+      archivoGrande: (nombre) =>
+        nombre
+          ? `La foto ${nombre} supera el máximo de 5 MB.`
+          : "Una de las fotos supera el máximo de 5 MB.",
+      firmaInvalida: (nombre) => `El archivo ${nombre} no es una foto válida.`,
+      campoLargo: "El mensaje es demasiado largo.",
+    },
+  };
+}
+
+/** Archivo ya leído y comprobado, con el nombre del campo descartado. */
+function comoValidables(
+  archivos: Array<ValidatableFile & { fieldname: string }>,
+): ValidatableFile[] {
+  return archivos.map(({ filename, mimetype, buffer }) => ({
+    filename,
+    mimetype,
+    buffer,
+  }));
+}
+
+async function parseMultipart(req: AdminRequest, reglas: ReglasLectura) {
+  const { campos, archivos } = await leerMultipart(req, reglas);
+  return { fields: campos, files: comoValidables(archivos) };
+}
+
+/* ── Cupos del canal anónimo ─────────────────────────────────────────────── */
+
+/** Subidas anónimas en curso en todo el proceso. */
+export const MAX_GUEST_UPLOADS_IN_FLIGHT = 4;
+/** Subidas anónimas en curso por IP. */
+export const MAX_GUEST_UPLOADS_PER_IP = 1;
+/** Plazo para recibir un envío anónimo completo. */
+export const GUEST_UPLOAD_DEADLINE_MS = 2 * 60 * 1000;
 
 /* ── Público: visitantes del portal ─────────────────────────────────────── */
 
 @Controller("support")
 export class PublicSupportController {
+  /** Subidas anónimas en curso: en total y por IP. */
+  private enVuelo = 0;
+  private readonly enVueloPorIp = new Map<string, number>();
+
   constructor(
     private readonly service: SupportService,
     private readonly rateLimit: AdminRateLimitService,
@@ -146,23 +196,97 @@ export class PublicSupportController {
         {
           label: "ip",
           value: req.ip,
-          maxAttempts: 30,
+          maxAttempts: 20,
         },
       ],
     });
+  }
+
+  /** Cupo de fotos por IP: se descuenta antes de leer cada una. */
+  private cupoDeFotos(req: AdminRequest) {
+    return () =>
+      this.rateLimit.consume({
+        scope: "support-guest-files",
+        windowSeconds: 60 * 60,
+        blockSeconds: 60 * 60,
+        message:
+          "Has enviado demasiadas fotos seguidas. Intenta de nuevo más tarde.",
+        dimensions: [{ label: "ip", value: req.ip, maxAttempts: 10 }],
+      });
+  }
+
+  /**
+   * Reserva un lugar para una subida anónima ANTES de leer un solo byte del
+   * cuerpo. Sin esto, treinta envíos simultáneos desde una IP (o desde los
+   * navegadores de quienes visitaran una página maliciosa) mantenían cientos
+   * de megas en memoria a la vez.
+   */
+  private async conCupo<T>(req: AdminRequest, trabajo: () => Promise<T>) {
+    const ip = req.ip ?? "?";
+    const deEstaIp = this.enVueloPorIp.get(ip) ?? 0;
+    if (
+      this.enVuelo >= MAX_GUEST_UPLOADS_IN_FLIGHT ||
+      deEstaIp >= MAX_GUEST_UPLOADS_PER_IP
+    ) {
+      throw new HttpException(
+        "El soporte está recibiendo muchos mensajes. Intenta de nuevo en un momento.",
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    this.enVuelo++;
+    this.enVueloPorIp.set(ip, deEstaIp + 1);
+    try {
+      return await trabajo();
+    } finally {
+      this.enVuelo--;
+      const quedan = (this.enVueloPorIp.get(ip) ?? 1) - 1;
+      if (quedan <= 0) this.enVueloPorIp.delete(ip);
+      else this.enVueloPorIp.set(ip, quedan);
+    }
+  }
+
+  /**
+   * Lee el formulario con plazo: un envío que no termina de llegar en dos
+   * minutos se corta y libera su lugar (quien manda gota a gota no retiene
+   * memoria ni un cupo indefinidamente).
+   */
+  private async leerEnvioDeVisitante(req: AdminRequest) {
+    let vencido = false;
+    const plazo = setTimeout(() => {
+      vencido = true;
+      req.raw?.destroy();
+    }, GUEST_UPLOAD_DEADLINE_MS);
+    plazo.unref?.();
+    try {
+      const datos = await parseMultipart(
+        req,
+        reglasVisitante(this.cupoDeFotos(req)),
+      );
+      if (vencido) {
+        throw new HttpException(
+          "El envío tardó demasiado.",
+          HttpStatus.REQUEST_TIMEOUT,
+        );
+      }
+      return datos;
+    } finally {
+      clearTimeout(plazo);
+    }
   }
 
   /** Abre un hilo. Devuelve el token que el navegador debe guardar. */
   @Post("guest/start")
   async start(@Req() req: AdminRequest) {
     this.enforceIpLimit(req);
-    const { fields, files } = await parseMultipart(req);
-    return this.service.guestStart({
-      name: fields.name ?? "",
-      subject: fields.subject ?? "",
-      body: fields.body ?? "",
-      files,
-      existingToken: fields.token ?? null,
+    return this.conCupo(req, async () => {
+      const { fields, files } = await this.leerEnvioDeVisitante(req);
+      return this.service.guestStart({
+        name: fields.name ?? "",
+        subject: fields.subject ?? "",
+        body: fields.body ?? "",
+        files,
+        existingToken: fields.token ?? null,
+      });
     });
   }
 
@@ -211,11 +335,18 @@ export class PublicSupportController {
   async reply(
     @Param("id", new ParseUUIDPipe({ version: "4" })) id: string,
     @Req() req: AdminRequest,
+    @Headers("x-aienc-support-token") tokenCabecera?: string,
   ) {
     this.enforceIpLimit(req);
-    const { fields, files } = await parseMultipart(req);
-    return this.service.replyAsAuthor(id, fields.body ?? "", files, {
-      guestToken: fields.token ?? null,
+    // Antes de leer el cuerpo: que el hilo exista, sea de un visitante y no
+    // esté bloqueado (y, si el token viene en la cabecera, que sea suyo). Un
+    // identificador inventado ya no obliga a recibir archivos.
+    await this.service.assertGuestCanReply(id, tokenCabecera?.trim() || null);
+    return this.conCupo(req, async () => {
+      const { fields, files } = await this.leerEnvioDeVisitante(req);
+      return this.service.replyAsAuthor(id, fields.body ?? "", files, {
+        guestToken: fields.token ?? tokenCabecera?.trim() ?? null,
+      });
     });
   }
 }
@@ -238,7 +369,7 @@ export class AdminSupportController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
-    const { fields, files } = await parseMultipart(req);
+    const { fields, files } = await parseMultipart(req, reglasAdmin());
     return this.service.adminStart(actor.account, {
       subject: fields.subject ?? "",
       body: fields.body ?? "",
@@ -260,7 +391,7 @@ export class AdminSupportController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
-    const { fields, files } = await parseMultipart(req);
+    const { fields, files } = await parseMultipart(req, reglasAdmin());
     return this.service.replyAsAuthor(id, fields.body ?? "", files, {
       account: actor.account,
     });
@@ -293,7 +424,7 @@ export class AdminSupportController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
-    const { fields, files } = await parseMultipart(req);
+    const { fields, files } = await parseMultipart(req, reglasAdmin());
     return this.service.replyAsRoot(
       actor.account,
       id,

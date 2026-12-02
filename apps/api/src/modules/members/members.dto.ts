@@ -110,6 +110,7 @@ export class CheckCodeDto {
 
 export class ChangePasswordDto {
   @IsString()
+  @MinLength(1)
   @MaxLength(128)
   currentPassword!: string;
 
@@ -117,8 +118,10 @@ export class ChangePasswordDto {
   newPassword!: string;
 }
 
+/** La contraseña de la cuenta (borrar la cuenta, respaldo del chat). */
 export class PasswordDto {
   @IsString()
+  @MinLength(1, { message: "Escribe tu contraseña." })
   @MaxLength(128)
   password!: string;
 }

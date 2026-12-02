@@ -11,7 +11,13 @@ import {
 } from "@nestjs/common";
 
 import { validateDto } from "../../common/validation/validate-dto";
-import type { ValidatableFile } from "../../common/validation/file-validation";
+import {
+  MAX_IMAGE_BYTES,
+  esImagenPermitida,
+  verifyMagicBytes,
+  type ValidatableFile,
+} from "../../common/validation/file-validation";
+import { leerMultipart } from "../../common/validation/multipart-reader";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import { AdminAuthGuard } from "../admin-security/guards/admin-auth.guard";
@@ -24,31 +30,30 @@ import { CreateDirectorDto } from "./dto/create-director.dto";
 import { UpdateDirectorDto } from "./dto/update-director.dto";
 import { DirectorsService } from "./directors.service";
 
-interface MultipartPart {
-  type: "file" | "field";
-  filename: string;
-  mimetype: string;
-  fieldname: string;
-  value?: unknown;
-  toBuffer(): Promise<Buffer>;
-}
-
+/**
+ * Formulario de un representante: una foto de hasta 10 MB, revisada mientras
+ * llega, y sus campos de texto.
+ */
 async function parseMultipart(req: AdminRequest) {
-  const fields: Record<string, string> = {};
-  let photo: ValidatableFile | null = null;
-  for await (const part of req.parts() as AsyncIterable<MultipartPart>) {
-    if (part.type === "file") {
-      const file: ValidatableFile = {
-        filename: part.filename,
-        mimetype: part.mimetype,
-        buffer: await part.toBuffer(),
-      };
-      if (part.fieldname === "photo") photo = file;
-    } else if (typeof part.value === "string") {
-      fields[part.fieldname] = part.value;
-    }
-  }
-  return { fields, photo };
+  const { campos, archivos } = await leerMultipart(req, {
+    maxArchivos: 1,
+    maxBytesArchivo: MAX_IMAGE_BYTES,
+    maxCampos: 10,
+    maxBytesCampo: 2 * 1024,
+    camposDeArchivo: ["photo"],
+    topePorTipo: (mime) => (esImagenPermitida(mime) ? MAX_IMAGE_BYTES : null),
+    firmaValida: (cabecera, mime) => verifyMagicBytes(cabecera, mime),
+    mensajes: {
+      tipoNoPermitido: (mime) =>
+        `Solo se permiten imágenes (recibido: ${mime || "desconocido"}).`,
+      demasiadosArchivos: "Solo se admite una foto.",
+    },
+  });
+  const foto = archivos[0];
+  const photo: ValidatableFile | null = foto
+    ? { filename: foto.filename, mimetype: foto.mimetype, buffer: foto.buffer }
+    : null;
+  return { fields: campos, photo };
 }
 
 @Controller("admin/churches/:churchId/directors")
@@ -73,6 +78,9 @@ export class AdminDirectorsController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
+    // Permiso antes de recibir la foto (antes se leía el formulario entero
+    // y el permiso se revisaba después, ya en el servicio).
+    await this.service.assertPuedeGestionarIglesia(churchId, actor.account);
     const { fields, photo } = await parseMultipart(req);
     const dto = await validateDto(CreateDirectorDto, fields);
     const created = await this.service.create(
@@ -115,6 +123,7 @@ export class AdminDirectorByIdController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
+    await this.service.assertPuedeGestionarDirector(id, actor.account);
     const { fields, photo } = await parseMultipart(req);
     const dto = await validateDto(UpdateDirectorDto, fields);
     const updated = await this.service.update(id, dto, photo, actor.account);

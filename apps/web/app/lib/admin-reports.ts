@@ -321,23 +321,25 @@ async function mensajeDeError(
 /**
  * Sube documentos a un informe.
  *
- * Pide primero, con la sesión normal, un permiso temporal para ese informe, y
- * con él envía los archivos directo al servidor, sin pasar por el proxy de la
- * web: así se pueden subir documentos de hasta 10 MB.
+ * Por cada envío pide, con la sesión normal, un permiso temporal para ese
+ * informe, y con él manda los archivos directo al servidor, sin pasar por el
+ * proxy de la web: así se pueden subir documentos de hasta 10 MB. Los
+ * permisos tienen usos contados (la API rechaza uno ya gastado), así que no se
+ * reutiliza el de un envío anterior.
  */
 export async function adminUploadReportDocuments(
   reportId: string,
   files: File[],
 ): Promise<ReportDocument[]> {
   if (files.length === 0) return [];
-  const permiso = await reportsRequest<{ ticket: string; uploadPath: string }>(
-    `/admin/reports/${reportId}/documents/upload-ticket`,
-    { method: 'POST', body: JSON.stringify({}) },
-  );
 
   const subidos: ReportDocument[] = [];
   // De a cinco, que es lo que admite cada envío.
   for (let i = 0; i < files.length; i += MAX_DOCUMENTS_PER_UPLOAD) {
+    const permiso = await reportsRequest<{ ticket: string; uploadPath: string }>(
+      `/admin/reports/${reportId}/documents/upload-ticket`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
     const form = new FormData();
     for (const f of files.slice(i, i + MAX_DOCUMENTS_PER_UPLOAD)) {
       form.append('files', f, f.name);
@@ -348,6 +350,8 @@ export async function adminUploadReportDocuments(
         method: 'POST',
         headers: { 'X-Aienc-Upload-Ticket': permiso.ticket },
         body: form,
+        credentials: 'omit',
+        cache: 'no-store',
       });
     } catch {
       throw new Error(

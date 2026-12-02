@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -12,15 +13,17 @@ import {
   Put,
   Query,
   Req,
+  Res,
+  UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import type { FastifyReply } from "fastify";
 import { Repository } from "typeorm";
 
 import { validateDto } from "../../common/validation/validate-dto";
 import { validateMemberImage } from "../../common/validation/file-validation";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
-import { AdminRateLimitService } from "../admin-security/admin-rate-limit.service";
 import type {
   AdminRequest,
   AuthenticatedAdminContext,
@@ -32,6 +35,7 @@ import { Church } from "../churches/church.entity";
 import { AdminMembersService } from "./admin-members.service";
 import { FeedService, MAX_POST_IMAGES, type FeedFilter } from "./feed.service";
 import {
+  AllowMustChangePassword,
   AllowPendingMember,
   CurrentMember,
   MemberAuthGuard,
@@ -40,6 +44,9 @@ import {
   type MemberRequest,
 } from "./member-auth";
 import { MemberNotificationsService } from "./member-notifications.service";
+import { lanzarRechazo, MemberRateLimitService } from "./member-rate-limit";
+import { LIMITES } from "./members.limits";
+import { normalizeEmail } from "./members.rules";
 import {
   AdminDecideDto,
   AdminListMembersQuery,
@@ -78,7 +85,7 @@ export class MemberAuthController {
   constructor(
     private readonly auth: MemberAuthService,
     private readonly members: MembersService,
-    private readonly rateLimit: AdminRateLimitService,
+    private readonly limites: MemberRateLimitService,
     @InjectRepository(Church) private readonly churches: Repository<Church>,
   ) {}
 
@@ -96,14 +103,14 @@ export class MemberAuthController {
   /** Revisa un código antes de llenar el registro (dice de qué iglesia es). */
   @Post("check-code")
   @HttpCode(200)
-  async checkCode(@Body() dto: CheckCodeDto, @Req() req: MemberRequest) {
-    this.rateLimit.consume({
-      scope: "member-code",
-      windowSeconds: 60 * 60,
-      blockSeconds: 60 * 60,
-      message: "Demasiados intentos con códigos. Intenta de nuevo en una hora.",
-      dimensions: [{ label: "ip", value: req.ip, maxAttempts: 20 }],
-    });
+  async checkCode(
+    @Body() dto: CheckCodeDto,
+    @Req() req: MemberRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    // Los códigos tienen unos 59 bits: adivinarlos sigue siendo imposible con
+    // este tope, y un grupo grande en el mismo wifi ya no se queda por fuera.
+    await this.limites.consumir(LIMITES.codigo(req.ip), reply);
     const code = await this.auth.validCode(dto.code);
     return {
       churchId: code.churchId,
@@ -111,24 +118,48 @@ export class MemberAuthController {
     };
   }
 
+  /**
+   * Registro. Si el correo ya tiene cuenta y la contraseña es la suya, entra
+   * a esa cuenta; si no coincide, 409 con un mensaje que no confirma nada.
+   * Esos choques tienen su propio tope por conexión y cuentan como intentos
+   * fallidos de ingreso: el registro no sirve para adivinar correos ni
+   * contraseñas.
+   */
   @Post("register")
-  async register(@Body() dto: RegisterMemberDto, @Req() req: MemberRequest) {
-    this.rateLimit.consume({
-      scope: "member-register",
-      windowSeconds: 60 * 60,
-      blockSeconds: 60 * 60,
-      message: "Demasiados registros desde esta conexión. Intenta más tarde.",
-      dimensions: [{ label: "ip", value: req.ip, maxAttempts: 10 }],
-    });
-    const r = await this.auth.register({
-      displayName: dto.displayName,
-      email: dto.email,
-      password: dto.password,
-      phone: dto.phone,
-      churchId: dto.churchId,
-      code: dto.code,
-      device: { deviceName: dto.deviceName, platform: dto.platform },
-    });
+  async register(
+    @Body() dto: RegisterMemberDto,
+    @Req() req: MemberRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    await this.limites.consumir(LIMITES.registro(req.ip), reply);
+    const tomado = LIMITES.registroConCorreoTomado(req.ip);
+    const choques = await this.limites.consultar(tomado);
+    if (choques) lanzarRechazo(choques, reply);
+    const ingreso = LIMITES.ingreso(normalizeEmail(dto.email), req.ip);
+    const espera = await this.limites.esperaPendiente(ingreso);
+    if (espera) lanzarRechazo(espera, reply);
+
+    let r: Awaited<ReturnType<MemberAuthService["register"]>>;
+    try {
+      r = await this.auth.register({
+        displayName: dto.displayName,
+        email: dto.email,
+        password: dto.password,
+        phone: dto.phone,
+        churchId: dto.churchId,
+        code: dto.code,
+        device: { deviceName: dto.deviceName, platform: dto.platform },
+      });
+    } catch (e) {
+      if (e instanceof ConflictException) {
+        await this.limites.revisar(tomado);
+        await this.limites.anotarFallo(ingreso);
+      }
+      throw e;
+    }
+    if (r.reingreso) {
+      await this.limites.limpiar(ingreso.ambito, [ingreso.dimensiones[0]]);
+    }
     return {
       token: r.token,
       joinedWithCode: r.joinedWithCode,
@@ -136,30 +167,41 @@ export class MemberAuthController {
     };
   }
 
+  /**
+   * Ingreso. Solo cuentan los fallos, y la espera crece con cada uno (ver
+   * LIMITES.ingreso). Ya no hay bloqueo duro por correo: alguien desde otra
+   * conexión no puede dejar a la dueña de la cuenta por fuera.
+   */
   @Post("login")
   @HttpCode(200)
-  async login(@Body() dto: LoginMemberDto, @Req() req: MemberRequest) {
-    this.rateLimit.consume({
-      scope: "member-login",
-      windowSeconds: 15 * 60,
-      blockSeconds: 15 * 60,
-      message: "Demasiados intentos. Espera unos minutos y vuelve a intentar.",
-      dimensions: [
-        { label: "ip", value: req.ip, maxAttempts: 30 },
-        { label: "email", value: dto.email.toLowerCase(), maxAttempts: 8 },
-      ],
-    });
-    const r = await this.auth.login(dto.email, dto.password, {
-      deviceName: dto.deviceName,
-      platform: dto.platform,
-    });
-    return { token: r.token, member: await this.members.me(r.member) };
+  async login(
+    @Body() dto: LoginMemberDto,
+    @Req() req: MemberRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    const politica = LIMITES.ingreso(normalizeEmail(dto.email), req.ip);
+    const espera = await this.limites.esperaPendiente(politica);
+    if (espera) lanzarRechazo(espera, reply);
+    try {
+      const r = await this.auth.login(dto.email, dto.password, {
+        deviceName: dto.deviceName,
+        platform: dto.platform,
+      });
+      // Entró bien: se borran los fallos de este correo desde esta conexión.
+      await this.limites.limpiar(politica.ambito, [politica.dimensiones[0]]);
+      return { token: r.token, member: await this.members.me(r.member) };
+    } catch (e) {
+      if (e instanceof UnauthorizedException)
+        await this.limites.anotarFallo(politica);
+      throw e;
+    }
   }
 
   @Post("logout")
   @HttpCode(204)
   @UseGuards(MemberAuthGuard)
   @AllowPendingMember()
+  @AllowMustChangePassword()
   async logout(@CurrentMember() ctx: MemberContext) {
     // Cierra la sesión, borra sus tokens de push y corta su canal del chat.
     await this.auth.logout(ctx.session.id);
@@ -175,10 +217,30 @@ export class MemberMeController {
     private readonly auth: MemberAuthService,
     private readonly members: MembersService,
     private readonly notifications: MemberNotificationsService,
+    private readonly limites: MemberRateLimitService,
   ) {}
+
+  /**
+   * Cada revisión de la contraseña (cambiarla, borrar la cuenta) pasa por
+   * aquí ANTES de bcrypt: 5 por persona y 20 por conexión cada 15 minutos,
+   * con un solo conteo para las dos rutas. Antes no tenían límite: con una
+   * cuenta recién creada se podía saturar la API a punta de bcrypt, y con
+   * una sesión robada adivinar la contraseña sin fin.
+   */
+  private limitarClave(
+    ctx: MemberContext,
+    req: MemberRequest,
+    reply: FastifyReply,
+  ) {
+    return this.limites.consumir(
+      LIMITES.claveDeCuenta(ctx.member.id, req.ip),
+      reply,
+    );
+  }
 
   @Get()
   @AllowPendingMember()
+  @AllowMustChangePassword()
   me(@CurrentMember() ctx: MemberContext) {
     return this.members.me(ctx.member);
   }
@@ -227,10 +289,14 @@ export class MemberMeController {
 
   @Post("password")
   @HttpCode(204)
+  @AllowMustChangePassword()
   async password(
     @CurrentMember() ctx: MemberContext,
     @Body() dto: ChangePasswordDto,
+    @Req() req: MemberRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
   ) {
+    await this.limitarClave(ctx, req, reply);
     await this.auth.changePassword(
       ctx.member,
       dto.currentPassword,
@@ -271,7 +337,13 @@ export class MemberMeController {
   @Delete()
   @HttpCode(204)
   @AllowPendingMember()
-  async remove(@CurrentMember() ctx: MemberContext, @Body() dto: PasswordDto) {
+  async remove(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: PasswordDto,
+    @Req() req: MemberRequest,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    await this.limitarClave(ctx, req, reply);
     await this.auth.verifyPassword(ctx.member, dto.password);
     await this.members.deleteAccount(ctx.member);
   }
@@ -328,6 +400,7 @@ export class MemberCommunityController {
   constructor(
     private readonly members: MembersService,
     private readonly feed: FeedService,
+    private readonly limites: MemberRateLimitService,
   ) {}
 
   @Get("directory")
@@ -425,6 +498,8 @@ export class MemberCommunityController {
 
   @Post("posts")
   async create(@CurrentMember() ctx: MemberContext, @Req() req: MemberRequest) {
+    // Antes de leer el formulario (fotos incluidas).
+    await this.limites.consumir(LIMITES.publicar(ctx.member.id));
     const campos: Record<string, unknown> = {};
     const fotos: Array<{ buffer: Buffer; mimetype: string; filename: string }> =
       [];
@@ -488,40 +563,58 @@ export class MemberCommunityController {
 
   /** "Actualización de: (motivo)". */
   @Post("posts/:id/updates")
-  addUpdate(
+  async addUpdate(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
     @Body() dto: NewUpdateDto,
   ) {
+    await this.limites.consumir(LIMITES.publicar(ctx.member.id));
     return this.feed.addUpdate(ctx.member, id, dto.body, dto.id);
   }
 
   @Put("posts/:id/pray")
-  pray(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+  async pray(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.limites.consumir(LIMITES.reaccionar(ctx.member.id));
     return this.feed.pray(ctx.member, id, true);
   }
 
   @Delete("posts/:id/pray")
-  unpray(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+  async unpray(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.limites.consumir(LIMITES.reaccionar(ctx.member.id));
     return this.feed.pray(ctx.member, id, false);
   }
 
   @Put("posts/:id/amen")
-  amen(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+  async amen(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.limites.consumir(LIMITES.reaccionar(ctx.member.id));
     return this.feed.amen(ctx.member, id, true);
   }
 
   @Delete("posts/:id/amen")
-  unamen(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
+  async unamen(
+    @CurrentMember() ctx: MemberContext,
+    @Param("id", uuid) id: string,
+  ) {
+    await this.limites.consumir(LIMITES.reaccionar(ctx.member.id));
     return this.feed.amen(ctx.member, id, false);
   }
 
   @Post("posts/:id/comments")
-  comment(
+  async comment(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
     @Body() dto: CommentDto,
   ) {
+    await this.limites.consumir(LIMITES.comentar(ctx.member.id));
     return this.feed.comment(ctx.member, id, dto.body, dto.id);
   }
 
@@ -537,6 +630,7 @@ export class MemberCommunityController {
   @Post("reports")
   @HttpCode(204)
   async report(@CurrentMember() ctx: MemberContext, @Body() dto: ReportDto) {
+    await this.limites.consumir(LIMITES.denunciar(ctx.member.id));
     await this.feed.report(ctx.member, dto);
   }
 }
@@ -656,8 +750,16 @@ export class AdminMembersController {
   async revokeCode(
     @AdminAuth() actor: AuthenticatedAdminContext,
     @Param("id", uuid) id: string,
+    @Req() req: AdminRequest,
   ) {
     await this.service.revokeCode(actor, id);
+    await this.log(
+      req,
+      actor,
+      "MEMBER_CODE_REVOKED",
+      id,
+      "Código para unirse revocado",
+    );
   }
 
   @Get("urgent")
@@ -695,8 +797,16 @@ export class AdminMembersController {
     @AdminAuth() actor: AuthenticatedAdminContext,
     @Param("id", uuid) id: string,
     @Body() dto: HidePostDto,
+    @Req() req: AdminRequest,
   ) {
     await this.service.setPostHidden(actor, id, dto.hidden, dto.reason);
+    await this.log(
+      req,
+      actor,
+      dto.hidden ? "MEMBER_POST_HIDDEN" : "MEMBER_POST_UNHIDDEN",
+      id,
+      dto.hidden ? "Publicación ocultada" : "Publicación visible de nuevo",
+    );
   }
 
   @Get("reports")

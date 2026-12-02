@@ -103,13 +103,13 @@ export class SupportService {
   private async lastMessages(ids: string[]) {
     const out = new Map<string, SupportMessage>();
     if (ids.length === 0) return out;
-    const rows = (await this.msgRepo.query(
+    const rows = await this.msgRepo.query<SupportMessage[]>(
       `SELECT DISTINCT ON ("conversationId") *
          FROM support_messages
         WHERE "conversationId" = ANY($1)
         ORDER BY "conversationId", "createdAt" DESC`,
       [ids],
-    )) as SupportMessage[];
+    );
     for (const r of rows) out.set(r.conversationId, r);
     return out;
   }
@@ -157,18 +157,39 @@ export class SupportService {
       );
     }
     const out: SupportAttachment[] = [];
-    for (const f of files) {
-      const up = await this.cloudinary.uploadToFolder(f.buffer, FOLDER);
-      out.push({
-        url: up.secure_url,
-        publicId: up.public_id,
-        kind: f.mimetype.startsWith("audio/") ? "audio" : "image",
-        resourceType: up.resource_type ?? "image",
-        name: f.filename,
-        bytes: typeof up.bytes === "number" ? up.bytes : f.buffer.byteLength,
-      });
+    try {
+      for (const f of files) {
+        const esAudio = f.mimetype.startsWith("audio/");
+        // Tipo explícito: Cloudinary rechaza lo que no sea imagen o audio en
+        // vez de clasificarlo por su contenido (antes "auto"). Las fotos se
+        // suben sin metadatos (ubicación GPS incluida).
+        const up = await this.cloudinary.uploadToFolder(f.buffer, FOLDER, {
+          tipo: esAudio ? "audio" : "imagen",
+        });
+        out.push({
+          url: up.secure_url,
+          publicId: up.public_id,
+          kind: esAudio ? "audio" : "image",
+          resourceType: up.resource_type ?? (esAudio ? "video" : "image"),
+          name: f.filename,
+          bytes: typeof up.bytes === "number" ? up.bytes : f.buffer.byteLength,
+        });
+      }
+    } catch (err) {
+      // Si falla una, las que ya subieron no quedan huérfanas.
+      await this.borrarAdjuntos(out);
+      throw err;
     }
     return out;
+  }
+
+  private async borrarAdjuntos(adjuntos: SupportAttachment[]) {
+    for (const a of adjuntos) {
+      await this.cloudinary.delete(
+        a.publicId,
+        CloudinaryService.resourceTypeFor(a.resourceType),
+      );
+    }
   }
 
   private assertBody(body: string, files: ValidatableFile[]) {
@@ -210,7 +231,13 @@ export class SupportService {
         order: { lastMessageAt: "DESC" },
       });
       if (conv) {
-        await this.append(conv, SupportSenderKind.AUTHOR, body, input.files, null);
+        await this.append(
+          conv,
+          SupportSenderKind.AUTHOR,
+          body,
+          input.files,
+          null,
+        );
         return { token: previo, conversation: this.toConversation(conv) };
       }
     }
@@ -345,6 +372,23 @@ export class SupportService {
       conversation: this.toConversation(conv),
       messages: msgs.map((m) => this.toMessage(m)),
     };
+  }
+
+  /**
+   * Comprobación barata ANTES de leer el cuerpo de una respuesta anónima: el
+   * hilo existe, es de un visitante y no está bloqueado. Si el token llega en
+   * la cabecera, también que sea suyo. Mismo mensaje que la comprobación
+   * completa, que se repite después con el token del formulario.
+   */
+  async assertGuestCanReply(id: string, guestToken: string | null) {
+    const conv = await this.loadConversation(id);
+    if (conv.authorKind !== SupportAuthorKind.GUEST) {
+      throw new ForbiddenException("Esta conversación no es tuya.");
+    }
+    if (guestToken) this.assertAuthor(conv, { guestToken });
+    if (conv.status === SupportConversationStatus.BLOCKED) {
+      throw new ForbiddenException("Esta conversación fue bloqueada.");
+    }
   }
 
   /** Responde el autor del hilo. */
@@ -522,6 +566,31 @@ export class SupportService {
     const conv = await this.loadConversation(id);
     conv.status = status;
     await this.convRepo.save(conv);
+    if (
+      status === SupportConversationStatus.BLOCKED &&
+      conv.authorKind === SupportAuthorKind.GUEST
+    ) {
+      await this.borrarArchivosDelVisitante(conv.id);
+    }
     return this.toConversation(conv);
+  }
+
+  /**
+   * Al bloquear a un visitante se borran de Cloudinary los archivos que él
+   * envió. Antes nada los borraba: un abuso bloqueado seguía publicado para
+   * siempre en la cuenta de la organización. El texto se conserva para que el
+   * principal tenga el contexto; las respuestas del principal no se tocan.
+   */
+  private async borrarArchivosDelVisitante(conversationId: string) {
+    const mensajes = await this.msgRepo.find({
+      where: { conversationId, senderKind: SupportSenderKind.AUTHOR },
+    });
+    for (const m of mensajes) {
+      const adjuntos = m.attachments ?? [];
+      if (adjuntos.length === 0) continue;
+      await this.borrarAdjuntos(adjuntos);
+      m.attachments = [];
+      await this.msgRepo.save(m);
+    }
   }
 }

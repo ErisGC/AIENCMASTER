@@ -4,11 +4,13 @@ import {
   Controller,
   Delete,
   Get,
+  GoneException,
   HttpCode,
   MessageEvent,
   Param,
   ParseUUIDPipe,
   Patch,
+  PayloadTooLargeException,
   Post,
   Put,
   Query,
@@ -34,13 +36,17 @@ import {
 } from "class-validator";
 import { map, Observable } from "rxjs";
 
+import { MAX_ARCHIVO_CHAT } from "./chat-media";
 import { ChatService } from "./chat.service";
 import {
   CurrentMember,
   MemberAuthGuard,
+  MemberAuthService,
   type MemberContext,
   type MemberRequest,
 } from "./member-auth";
+import { lanzarRechazo, MemberRateLimitService } from "./member-rate-limit";
+import { LIMITES } from "./members.limits";
 import { MUTE_DURATIONS, type MuteDuration } from "./members.rules";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
@@ -174,10 +180,45 @@ export class StatusDto {
 /** Tope del respaldo cifrado (ver chat-backup-limit.ts para el cuerpo HTTP). */
 export const MAX_BACKUP_CHARS = 20 * 1024 * 1024;
 
+/**
+ * Subir el respaldo: el contenido (cifrado en el teléfono, el servidor no lo
+ * abre) y la contraseña de la cuenta, para que una sesión robada no pueda
+ * pisarlo.
+ */
 export class BackupDto {
   @IsString()
   @MaxLength(MAX_BACKUP_CHARS)
   blob!: string;
+
+  @IsString()
+  @MinLength(1, { message: "Escribe tu contraseña." })
+  @MaxLength(128)
+  password!: string;
+}
+
+/** Descargar el respaldo pide la contraseña de la cuenta. */
+export class DownloadBackupDto {
+  @IsString()
+  @MinLength(1, { message: "Escribe tu contraseña." })
+  @MaxLength(128)
+  password!: string;
+}
+
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Los errores del lector de formularios, en español y con su código. */
+function errorDeSubida(e: unknown): unknown {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (code === "FST_REQ_FILE_TOO_LARGE")
+    return new PayloadTooLargeException("El archivo puede pesar hasta 25 MB.");
+  if (
+    code === "FST_FILES_LIMIT" ||
+    code === "FST_PARTS_LIMIT" ||
+    code === "FST_FIELDS_LIMIT"
+  )
+    return new BadRequestException("Envía un solo archivo por vez.");
+  return e;
 }
 
 export class MuteDto {
@@ -190,18 +231,44 @@ export class MuteDto {
 @Controller("m/chat")
 @UseGuards(MemberAuthGuard)
 export class ChatController {
-  constructor(private readonly chat: ChatService) {}
+  constructor(
+    private readonly chat: ChatService,
+    private readonly auth: MemberAuthService,
+    private readonly limites: MemberRateLimitService,
+  ) {}
 
   private device(ctx: MemberContext) {
     return this.chat.deviceOfSession(ctx.session.id);
   }
 
+  /**
+   * La contraseña de la cuenta para el respaldo (subir o descargar): con su
+   * propio límite, 5 intentos por hora, contado antes de gastar bcrypt.
+   */
+  private async claveDelRespaldo(
+    ctx: MemberContext,
+    password: string,
+    req: MemberRequest,
+  ) {
+    const r = await this.limites.revisar(
+      LIMITES.claveDeRespaldo(ctx.member.id, req.ip),
+    );
+    if (r) lanzarRechazo(r);
+    await this.auth.verifyPassword(ctx.member, password);
+  }
+
   @Put("device")
-  registerDevice(
+  async registerDevice(
     @CurrentMember() ctx: MemberContext,
     @Body() dto: RegisterDeviceDto,
   ) {
-    return this.chat.registerDevice(ctx.member, ctx.session.id, dto);
+    await this.limites.consumir(LIMITES.registrarTelefono(ctx.member.id));
+    return this.chat.registerDevice(
+      ctx.member,
+      ctx.session.id,
+      dto,
+      ctx.session.deviceName,
+    );
   }
 
   @Post("device/prekeys")
@@ -209,6 +276,7 @@ export class ChatController {
     @CurrentMember() ctx: MemberContext,
     @Body() dto: PreKeysDto,
   ) {
+    await this.limites.consumir(LIMITES.preclaves(ctx.member.id));
     const d = await this.device(ctx);
     await this.chat.addPreKeys(d, dto.oneTimePreKeys);
     return { oneTimePreKeys: await this.chat.preKeyCount(d) };
@@ -221,12 +289,16 @@ export class ChatController {
     };
   }
 
-  /** Claves públicas de los teléfonos de un hermano (para cifrarle). */
+  /**
+   * Claves públicas de los teléfonos de un hermano (para cifrarle), con la
+   * fecha en que se registró cada uno. Solo de quien comparte un chat conmigo.
+   */
   @Get("members/:id/devices")
   async bundles(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
   ) {
+    await this.limites.consumir(LIMITES.clavesAjenas(ctx.member.id));
     return this.chat.bundles(ctx.member, id, await this.device(ctx));
   }
 
@@ -244,10 +316,11 @@ export class ChatController {
   }
 
   @Post("groups")
-  createGroup(
+  async createGroup(
     @CurrentMember() ctx: MemberContext,
     @Body() dto: CreateGroupDto,
   ) {
+    await this.limites.consumir(LIMITES.crearGrupo(ctx.member.id));
     return this.chat.createGroup(ctx.member, dto);
   }
 
@@ -293,31 +366,83 @@ export class ChatController {
       .pipe(map((e) => ({ type: e.type, data: e.data })));
   }
 
-  /** Foto, audio o documento YA CIFRADO en el teléfono. */
+  /**
+   * Foto, audio o documento YA CIFRADO en el teléfono. Un archivo por
+   * petición (campo `file`) y, opcional, el chat al que va (campo `chatId`):
+   * si viene, se revisa que la persona esté en ese chat.
+   */
   @Post("media")
-  async media(@Req() req: MemberRequest) {
+  async media(@CurrentMember() ctx: MemberContext, @Req() req: MemberRequest) {
+    // Todo esto antes de recibir el archivo.
+    await this.limites.consumir(LIMITES.archivo(ctx.member.id));
+    await this.device(ctx); // solo quien ya tiene el chat activado en este teléfono
+    await this.chat.revisarCuota(ctx.member.id);
+
     let datos: Buffer | null = null;
-    for await (const part of req.parts()) {
-      if (part.type === "file" && part.fieldname === "file")
-        datos = await part.toBuffer();
-      else if (part.type === "file") await part.toBuffer();
+    let chatId: string | undefined;
+    try {
+      for await (const part of req.parts({
+        limits: { fileSize: MAX_ARCHIVO_CHAT, files: 1, fields: 2, parts: 3 },
+      })) {
+        if (part.type === "file") {
+          const b = await part.toBuffer();
+          if (part.fieldname === "file") datos = b;
+        } else if (
+          part.fieldname === "chatId" &&
+          typeof part.value === "string"
+        ) {
+          chatId = part.value.trim();
+        }
+      }
+    } catch (e) {
+      throw errorDeSubida(e);
     }
     if (!datos || datos.length === 0)
       throw new BadRequestException("Falta el archivo.");
-    if (datos.length > 25 * 1024 * 1024)
-      throw new BadRequestException("El archivo puede pesar hasta 25 MB.");
-    return this.chat.uploadEncrypted(datos);
+    if (chatId !== undefined && !UUID_V4.test(chatId))
+      throw new BadRequestException("Ese chat no es válido.");
+    return this.chat.uploadEncrypted(
+      ctx.member.id,
+      datos,
+      chatId?.toLowerCase(),
+    );
   }
 
+  /** Guarda el respaldo cifrado. Pide la contraseña de la cuenta. */
   @Put("backup")
   @HttpCode(204)
-  async putBackup(@CurrentMember() ctx: MemberContext, @Body() dto: BackupDto) {
+  async putBackup(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: BackupDto,
+    @Req() req: MemberRequest,
+  ) {
+    await this.claveDelRespaldo(ctx, dto.password, req);
     await this.chat.putBackup(ctx.member.id, dto.blob);
   }
 
+  /** Trae el respaldo cifrado. Pide la contraseña de la cuenta. */
+  @Post("backup/descargar")
+  @HttpCode(200)
+  async downloadBackup(
+    @CurrentMember() ctx: MemberContext,
+    @Body() dto: DownloadBackupDto,
+    @Req() req: MemberRequest,
+  ) {
+    await this.claveDelRespaldo(ctx, dto.password, req);
+    return this.chat.downloadBackup(ctx.member, ctx.session.deviceName);
+  }
+
+  /**
+   * La ruta vieja ya no entrega el respaldo: lo descargaba cualquier sesión
+   * sin pedir la contraseña. Las versiones viejas de la app ven el aviso.
+   */
   @Get("backup")
-  getBackup(@CurrentMember() ctx: MemberContext) {
-    return this.chat.getBackup(ctx.member.id);
+  oldBackup(): never {
+    throw new GoneException({
+      statusCode: 410,
+      code: "APP_UPDATE_REQUIRED",
+      message: "Actualiza la app para recuperar tu copia del chat.",
+    });
   }
 
   @Get(":chatId")
@@ -338,11 +463,12 @@ export class ChatController {
   }
 
   @Post(":chatId/members")
-  addMembers(
+  async addMembers(
     @CurrentMember() ctx: MemberContext,
     @Param("chatId", uuid) chatId: string,
     @Body() dto: MemberIdsDto,
   ) {
+    await this.limites.consumir(LIMITES.agregarAGrupo(ctx.member.id));
     return this.chat.addMembers(ctx.member, chatId, dto.memberIds);
   }
 
@@ -423,6 +549,7 @@ export class ChatController {
     @Param("chatId", uuid) chatId: string,
     @Body() dto: SendMessageDto,
   ) {
+    await this.limites.consumir(LIMITES.enviarMensaje(ctx.member.id));
     return this.chat.send(
       ctx.member,
       await this.device(ctx),

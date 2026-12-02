@@ -81,8 +81,11 @@ export class AdminEventsController {
   }
 
   @Post("check")
-  check(@Body() dto: CheckEventDto) {
-    return this.service.comprobar(dto);
+  check(
+    @Body() dto: CheckEventDto,
+    @AdminAuth() actor: AuthenticatedAdminContext,
+  ) {
+    return this.service.comprobar(actor.account, dto);
   }
 
   /** Tipos propios disponibles para una iglesia (y los de la Asociación). */

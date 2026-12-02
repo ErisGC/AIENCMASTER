@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat/almacen_seguro.dart';
 import 'member_api.dart';
 import 'member_models.dart';
 import 'recordatorios.dart';
@@ -144,8 +145,12 @@ class MemberSession extends ChangeNotifier {
     }
   }
 
+  /// La sesión ya no sirve. Una cuenta pendiente o que debe cambiar la
+  /// contraseña temporal recibe 403 en casi todo, pero su sesión sigue
+  /// siendo válida: cerrarla la dejaría sin poder cambiarla.
   static bool _sesionRechazada(MemberApiException e) =>
-      e.status == 401 || e.status == 403 && e.code != 'MEMBER_PENDING';
+      e.status == 401 ||
+      e.status == 403 && e.code != 'MEMBER_PENDING' && e.code != 'MEMBER_MUST_CHANGE_PASSWORD';
 
   /// Trae la cuenta del servidor.
   ///
@@ -307,10 +312,7 @@ class MemberSession extends ChangeNotifier {
     fotoLocal = null;
     entroConClave = false;
     unread = 0;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_kYo);
-    } catch (_) {}
+    await _borrarYoGuardado();
     _poner(MemberPhase.signedOut);
   }
 
@@ -426,6 +428,10 @@ class MemberSession extends ChangeNotifier {
   /// de la anterior ya no toca la cuenta.
   void _nuevaSesion() {
     _sesion++;
+    // Lo que quedó escribiéndose de la sesión anterior ya no detiene a la
+    // nueva (y su resultado se borra si se cerró sesión).
+    if (_filaYo != null) _filaAnterior = _filaYo;
+    _filaYo = null;
     _enCamino.clear();
     _confirmado.clear();
     _confirmadoEn.clear();
@@ -510,18 +516,85 @@ class MemberSession extends ChangeNotifier {
 
   /* ───────────── Caché de la cuenta ───────────── */
 
-  Future<void> _guardarYo(Map<String, dynamic> j) async {
+  // La cuenta guardada (correo, celular, cumpleaños) va en el almacén seguro
+  // del sistema, no en las preferencias. Si el teléfono no lo permite, no se
+  // guarda: al abrir se espera al servidor.
+
+  /// Escrituras de la cuenta en fila: la última que se pidió es la que queda,
+  /// y una que se pidió antes de cerrar sesión ya no escribe después. Null
+  /// cuando no hay nada escribiéndose.
+  Future<void>? _filaYo;
+
+  /// La fila de la sesión anterior, si quedó algo escribiéndose al cambiar.
+  Future<void>? _filaAnterior;
+
+  Future<void> _enFilaYo(Future<void> Function() f) {
+    late final Future<void> esta;
+    esta = (_filaYo ?? Future<void>.value()).then((_) => f()).catchError((Object _) {}).whenComplete(() {
+      if (identical(_filaYo, esta)) _filaYo = null;
+    });
+    _filaYo = esta;
+    return esta;
+  }
+
+  Future<void> _guardarYo(Map<String, dynamic> j) {
+    final sesion = _sesion;
+    final texto = jsonEncode(j);
+    return _enFilaYo(() async {
+      if (sesion != _sesion) return;
+      await AlmacenSeguro.I.write(key: _kYo, value: texto);
+    });
+  }
+
+  Future<void> _borrarYoGuardado() async {
+    Future<void> borrar() async {
+      try {
+        await AlmacenSeguro.I.delete(key: _kYo);
+      } catch (_) {}
+      await _quitarYoDePreferencias();
+    }
+
+    await _enFilaYo(borrar);
+    // Si al cerrar sesión una escritura ya había salido, se borra otra vez
+    // cuando termine: no debe quedar guardada la cuenta que se cerró.
+    final anterior = _filaAnterior;
+    _filaAnterior = null;
+    if (anterior != null) unawaited(anterior.then((_) => borrar()).catchError((Object _) {}));
+  }
+
+  static Future<void> _quitarYoDePreferencias() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kYo, jsonEncode(j));
+      await prefs.remove(_kYo);
     } catch (_) {}
   }
 
   Future<Map<String, dynamic>?> _leerYoGuardado() async {
+    String? s;
+    var leido = false;
+    try {
+      s = await AlmacenSeguro.I.read(key: _kYo);
+      leido = true;
+    } catch (_) {}
+    // Una versión anterior la dejaba en las preferencias: se pasa una vez al
+    // almacén seguro (si se puede) y se borra de ahí.
     try {
       final prefs = await SharedPreferences.getInstance();
-      final s = prefs.getString(_kYo);
-      if (s == null) return null;
+      final vieja = prefs.getString(_kYo);
+      if (vieja != null) {
+        if (s == null) {
+          s = vieja;
+          if (leido) {
+            try {
+              await AlmacenSeguro.I.write(key: _kYo, value: vieja);
+            } catch (_) {}
+          }
+        }
+        await prefs.remove(_kYo);
+      }
+    } catch (_) {}
+    if (s == null) return null;
+    try {
       final j = (jsonDecode(s) as Map).cast<String, dynamic>();
       Yo.fromJson(j);
       return j;

@@ -14,6 +14,7 @@ import { AnnouncementAttachment } from "./attachment.entity";
 import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
 
+import { tipoSubidaPara } from "../../common/validation/file-validation";
 import { CloudinaryService } from "../cloudinary/cloudinary.service";
 
 type IncomingFile = {
@@ -143,7 +144,11 @@ export class AnnouncementsService {
       // 1) Subir archivos a Cloudinary primero (operación externa)
       if (files?.length) {
         for (const file of files) {
-          const uploadResult = await this.cloudinary.upload(file.buffer);
+          // Tipo explícito según lo ya validado: Cloudinary rechaza lo que
+          // no corresponda (antes "auto" guardaba cualquier contenido).
+          const uploadResult = await this.cloudinary.upload(file.buffer, {
+            tipo: tipoSubidaPara(file.mimetype) ?? "crudo",
+          });
           uploadedResults.push({ uploadResult, file });
         }
       }

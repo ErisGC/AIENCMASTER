@@ -56,8 +56,73 @@ function readBooleanString(
   return raw === "true";
 }
 
+/** Valor opcional: ausente o vacío no es error; si viene, se valida. */
+function readOptional(config: EnvironmentInput, name: string): string | null {
+  const value = config[name];
+  if (value === undefined || value === null) return null;
+  const text = String(value as string | number | boolean).trim();
+  return text.length === 0 ? null : text;
+}
+
+function checkOptionalPositiveInteger(
+  config: EnvironmentInput,
+  name: string,
+  errors: string[],
+) {
+  const raw = readOptional(config, name);
+  if (raw === null) return;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    errors.push(`${name} must be a positive integer`);
+  }
+}
+
+const NODE_ENVS = new Set(["production", "development", "test"]);
+
 export function validateEnvironment(config: EnvironmentInput) {
   const errors: string[] = [];
+
+  // NODE_ENV explícito: varias protecciones "fallan cerrado" con un valor
+  // ausente o mal escrito (cookies seguras, TLS de la base, atajos de
+  // desarrollo). Mejor no arrancar que arrancar con una mezcla de reglas.
+  const nodeEnv = readOptional(config, "NODE_ENV");
+  if (nodeEnv === null || !NODE_ENVS.has(nodeEnv)) {
+    errors.push(
+      'NODE_ENV must be one of "production", "development" or "test"',
+    );
+  }
+
+  // Opcionales nuevas: si se definen, deben tener un valor válido (antes un
+  // error de escritura caía en silencio al valor por defecto).
+  checkOptionalPositiveInteger(config, "ADMIN_SESSION_MAX_AGE_SECONDS", errors);
+  checkOptionalPositiveInteger(config, "ADMIN_SESSION_IDLE_SECONDS", errors);
+  checkOptionalPositiveInteger(
+    config,
+    "ADMIN_APP_ACCESS_REQUEST_TTL_SECONDS",
+    errors,
+  );
+  const deviceKeyStrict = readOptional(config, "ADMIN_DEVICE_KEY_STRICT");
+  if (
+    deviceKeyStrict !== null &&
+    deviceKeyStrict !== "true" &&
+    deviceKeyStrict !== "false"
+  ) {
+    errors.push('ADMIN_DEVICE_KEY_STRICT must be either "true" or "false"');
+  }
+  // Secreto compartido con el proxy de la web para firmar la IP del cliente
+  // (ver common/http/proxy-client-ip.ts). Corto se podría adivinar.
+  const proxyIpSecret = readOptional(config, "PROXY_IP_SECRET");
+  if (proxyIpSecret !== null && proxyIpSecret.length < 32) {
+    errors.push("PROXY_IP_SECRET must be at least 32 characters long");
+  }
+  // Freno global por IP (peticiones por minuto; 0 lo apaga).
+  const rateLimit = readOptional(config, "API_RATE_LIMIT_PER_MINUTE");
+  if (rateLimit !== null) {
+    const parsed = Number(rateLimit);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      errors.push("API_RATE_LIMIT_PER_MINUTE must be a non-negative integer");
+    }
+  }
 
   // En producción aceptamos DATABASE_URL (Neon/Railway/Supabase) en lugar
   // de las DB_* sueltas. Si está presente, los campos individuales son opcionales.

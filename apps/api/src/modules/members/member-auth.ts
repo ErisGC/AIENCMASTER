@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   CanActivate,
   ConflictException,
   createParamDecorator,
@@ -11,13 +12,13 @@ import {
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
-import * as bcrypt from "bcryptjs";
 import type { FastifyRequest } from "fastify";
 import { DataSource, IsNull, MoreThan, Repository } from "typeorm";
 
 import { Church } from "../churches/church.entity";
 import { ChatHub } from "./chat.service";
-import { filas } from "./members.db";
+import { cifrarClave, compararClave } from "./member-passwords";
+import { esDuplicado, filas, filasEn } from "./members.db";
 import {
   Member,
   MemberJoinCode,
@@ -49,6 +50,7 @@ export const CurrentMember = createParamDecorator(
 );
 
 const ALLOW_PENDING = "member:allowPending";
+const ALLOW_MUST_CHANGE = "member:allowMustChangePassword";
 
 /**
  * Rutas que también puede usar quien todavía espera la aprobación de su
@@ -56,18 +58,55 @@ const ALLOW_PENDING = "member:allowPending";
  */
 export const AllowPendingMember = () => SetMetadata(ALLOW_PENDING, true);
 
+/**
+ * Rutas que se pueden usar con la contraseña temporal que dio un pastor,
+ * antes de crear la propia: ver mi cuenta, cambiar la contraseña y salir.
+ * Todo lo demás (chat, respaldo, muro…) espera al cambio.
+ */
+export const AllowMustChangePassword = () =>
+  SetMetadata(ALLOW_MUST_CHANGE, true);
+
 /* ───────────────────────── Sesiones ───────────────────────── */
 
 const DURACION_SESION_MS = 120 * 24 * 60 * 60 * 1000;
+/**
+ * Vida máxima de una sesión aunque se use todos los días. Sin esto, un token
+ * copiado una vez servía para siempre (cada uso lo renovaba 120 días más).
+ */
+export const VIDA_MAXIMA_SESION_MS = 365 * 24 * 60 * 60 * 1000;
 /** No se escribe en cada petición: basta con renovar una vez cada tanto. */
 const RENOVAR_CADA_MS = 6 * 60 * 60 * 1000;
-const COSTO_BCRYPT = 12;
+/** Teléfonos abiertos a la vez por persona; al pasarse se cierra el más viejo. */
+export const MAX_SESIONES_ABIERTAS = 20;
+/** Lo que dura la contraseña temporal que entrega un pastor sin usarse. */
+export const DURACION_CLAVE_TEMPORAL_MS = 72 * 60 * 60 * 1000;
+
+const NO_SE_PUDO_REGISTRAR =
+  "No pudimos crear la cuenta con esos datos. Si ya tienes una cuenta, entra con tu contraseña o pide a tu pastor que la restablezca.";
+const CLAVE_TEMPORAL_VENCIDA =
+  "Esa contraseña temporal venció. Pide una nueva a tu pastor.";
 
 let relleno: Promise<string> | null = null;
 /** Hash cualquiera con el mismo costo, para comparar cuando la cuenta no existe. */
 function hashDeRelleno() {
-  relleno ??= bcrypt.hash(newSessionToken(), COSTO_BCRYPT);
+  relleno ??= cifrarClave(newSessionToken()).catch((e: unknown) => {
+    relleno = null;
+    throw e;
+  });
   return relleno;
+}
+
+/** ¿La contraseña temporal de esta cuenta ya venció? */
+export function claveTemporalVencida(
+  m: Pick<Member, "mustChangePassword" | "tempPasswordExpiresAt">,
+  ahora = Date.now(),
+): boolean {
+  return (
+    m.mustChangePassword &&
+    m.tempPasswordExpiresAt !== null &&
+    m.tempPasswordExpiresAt !== undefined &&
+    new Date(m.tempPasswordExpiresAt).getTime() <= ahora
+  );
 }
 
 export interface DeviceInfo {
@@ -94,9 +133,18 @@ export class MemberAuthService {
   ) {}
 
   hashPassword(password: string) {
-    return bcrypt.hash(password, COSTO_BCRYPT);
+    return cifrarClave(password);
   }
 
+  /**
+   * Registro. No dice si un correo ya tiene cuenta:
+   * - La iglesia o el código se revisan primero; sin eso no se mira el correo
+   *   (antes cualquiera preguntaba gratis si un correo existía).
+   * - Si el correo ya existe y la contraseña es la de esa cuenta, es su
+   *   dueño: entra a su cuenta, como en el ingreso, sin crear otra.
+   * - Si no coincide, responde 409 con un mensaje que no confirma nada.
+   *   Cada camino hace un solo bcrypt, así el tiempo tampoco lo delata.
+   */
   async register(input: {
     displayName: string;
     email: string;
@@ -105,13 +153,8 @@ export class MemberAuthService {
     churchId?: string | null;
     code?: string | null;
     device: DeviceInfo;
-  }): Promise<IssuedSession & { joinedWithCode: boolean }> {
+  }): Promise<IssuedSession & { joinedWithCode: boolean; reingreso: boolean }> {
     const email = normalizeEmail(input.email);
-    if (await this.members.exist({ where: { email } })) {
-      throw new ConflictException(
-        "Ya hay una cuenta con ese correo. Si es tuya, entra con tu contraseña.",
-      );
-    }
 
     let churchId: string | null = null;
     let code: MemberJoinCode | null = null;
@@ -132,11 +175,26 @@ export class MemberAuthService {
       );
     }
 
+    const existente = await this.members.findOne({ where: { email } });
+    if (existente) {
+      if (!(await compararClave(input.password, existente.passwordHash))) {
+        throw new ConflictException(NO_SE_PUDO_REGISTRAR);
+      }
+      this.asegurarQuePuedeEntrar(existente);
+      const token = await this.openSession(existente, input.device);
+      return {
+        token,
+        member: existente,
+        joinedWithCode: false,
+        reingreso: true,
+      };
+    }
+
     const member = this.members.create({
       displayName: input.displayName,
       email,
       phone: input.phone?.trim() || null,
-      passwordHash: await this.hashPassword(input.password),
+      passwordHash: await cifrarClave(input.password),
       churchId,
       status: code ? MemberStatus.ACTIVE : MemberStatus.PENDING,
       adultConfirmedAt: new Date(),
@@ -146,25 +204,39 @@ export class MemberAuthService {
       notificationPrefs: {},
     });
 
-    if (code) {
-      // El cupo se descuenta en la misma operación para que dos registros
-      // simultáneos no se pasen del límite.
-      const res = await this.codes
-        .createQueryBuilder()
-        .update()
-        .set({ uses: () => `"uses" + 1` })
-        .where(`id = :id AND "uses" < "maxUses"`, { id: code.id })
-        .execute();
-      if (!res.affected) {
-        throw new ForbiddenException(
-          "Ese código ya se usó todas las veces permitidas.",
-        );
-      }
+    let saved: Member;
+    try {
+      // El cupo del código y la cuenta van juntos: si la cuenta no se puede
+      // guardar (dos registros con el mismo correo a la vez), el uso del
+      // código no se pierde.
+      saved = await this.db.transaction(async (t) => {
+        if (code) {
+          const usado = await filasEn<{ id: string }>(
+            t,
+            `UPDATE member_join_codes SET uses = uses + 1
+              WHERE id = $1 AND uses < "maxUses" RETURNING id`,
+            [code.id],
+          );
+          if (usado.length === 0) {
+            throw new ForbiddenException(
+              "Ese código ya se usó todas las veces permitidas.",
+            );
+          }
+        }
+        return t.save(Member, member);
+      });
+    } catch (e) {
+      // Otro registro con el mismo correo ganó la carrera.
+      if (esDuplicado(e)) throw new ConflictException(NO_SE_PUDO_REGISTRAR);
+      throw e;
     }
-
-    const saved = await this.members.save(member);
     const token = await this.openSession(saved, input.device);
-    return { token, member: saved, joinedWithCode: Boolean(code) };
+    return {
+      token,
+      member: saved,
+      joinedWithCode: Boolean(code),
+      reingreso: false,
+    };
   }
 
   /** Código vigente o error claro. */
@@ -209,10 +281,17 @@ export class MemberAuthService {
     // Se compara igual aunque no exista la cuenta, para no delatar qué
     // correos están registrados por el tiempo de respuesta.
     const hash = member?.passwordHash ?? (await hashDeRelleno());
-    const ok = await bcrypt.compare(password, hash);
+    const ok = await compararClave(password, hash);
     if (!member || !ok) {
       throw new UnauthorizedException("Correo o contraseña incorrectos.");
     }
+    this.asegurarQuePuedeEntrar(member);
+    const token = await this.openSession(member, device);
+    return { token, member };
+  }
+
+  /** Con la contraseña ya revisada: ¿esta cuenta puede abrir una sesión? */
+  private asegurarQuePuedeEntrar(member: Member) {
     if (member.status === MemberStatus.REJECTED) {
       throw new ForbiddenException(
         "Tu iglesia no aprobó la solicitud. Si crees que es un error, habla con tu pastor.",
@@ -223,8 +302,12 @@ export class MemberAuthService {
         "Tu cuenta está suspendida. Habla con el pastor de tu iglesia.",
       );
     }
-    const token = await this.openSession(member, device);
-    return { token, member };
+    if (claveTemporalVencida(member)) {
+      throw new ForbiddenException({
+        code: "MEMBER_TEMP_PASSWORD_EXPIRED",
+        message: CLAVE_TEMPORAL_VENCIDA,
+      });
+    }
   }
 
   private async openSession(
@@ -244,6 +327,19 @@ export class MemberAuthService {
         revokedAt: null,
       }),
     );
+    // Tope de teléfonos abiertos: cada sesión puede tener su dispositivo del
+    // chat, su canal en tiempo real y sus preclaves. Se cierran las más viejas.
+    const sobrantes = await filas<{ id: string }>(
+      this.db,
+      `UPDATE member_sessions SET "revokedAt" = now()
+        WHERE id IN (
+          SELECT id FROM member_sessions
+           WHERE "memberId" = $1 AND "revokedAt" IS NULL AND "expiresAt" > now()
+           ORDER BY "createdAt" DESC OFFSET $2)
+        RETURNING id`,
+      [member.id, MAX_SESIONES_ABIERTAS],
+    );
+    await this.cerrarSesiones(sobrantes.map((s) => s.id));
     return token;
   }
 
@@ -258,15 +354,29 @@ export class MemberAuthService {
       },
     });
     if (!session) return null;
+
+    const ahora = Date.now();
+    const nacida = new Date(session.createdAt).getTime();
+    const tope = nacida + VIDA_MAXIMA_SESION_MS;
+    if (ahora >= tope) {
+      // Pasó su vida máxima: hay que volver a entrar con la contraseña.
+      await this.db.query(
+        `UPDATE member_sessions SET "revokedAt" = now() WHERE id = $1 AND "revokedAt" IS NULL`,
+        [session.id],
+      );
+      await this.cerrarSesiones([session.id]);
+      return null;
+    }
+
     const member = await this.members.findOne({
       where: { id: session.memberId },
     });
     if (!member) return null;
 
-    const ahora = Date.now();
     if (ahora - session.lastUsedAt.getTime() > RENOVAR_CADA_MS) {
       session.lastUsedAt = new Date(ahora);
-      session.expiresAt = new Date(ahora + DURACION_SESION_MS);
+      // Nunca más allá de la vida máxima: otras consultas confían en expiresAt.
+      session.expiresAt = new Date(Math.min(ahora + DURACION_SESION_MS, tope));
       await this.sessions.update(session.id, {
         lastUsedAt: session.lastUsedAt,
         expiresAt: session.expiresAt,
@@ -378,19 +488,32 @@ export class MemberAuthService {
     next: string,
     sessionId: string,
   ) {
-    if (!(await bcrypt.compare(current, member.passwordHash))) {
+    if (!(await compararClave(current, member.passwordHash))) {
       throw new ForbiddenException("La contraseña actual no es correcta.");
     }
+    if (claveTemporalVencida(member)) {
+      throw new ForbiddenException({
+        code: "MEMBER_TEMP_PASSWORD_EXPIRED",
+        message: CLAVE_TEMPORAL_VENCIDA,
+      });
+    }
+    // Repetir la temporal como "nueva" dejaba viva la clave que conoce el pastor.
+    if (current === next) {
+      throw new BadRequestException(
+        "La nueva contraseña debe ser distinta de la actual.",
+      );
+    }
     await this.members.update(member.id, {
-      passwordHash: await this.hashPassword(next),
+      passwordHash: await cifrarClave(next),
       mustChangePassword: false,
+      tempPasswordExpiresAt: null,
     });
     // Las demás sesiones se cierran: si alguien más la sabía, queda afuera.
     await this.revokeAll(member.id, sessionId);
   }
 
   async verifyPassword(member: Member, password: string) {
-    if (!(await bcrypt.compare(password, member.passwordHash))) {
+    if (!(await compararClave(password, member.passwordHash))) {
       throw new ForbiddenException("La contraseña no es correcta.");
     }
   }
@@ -417,10 +540,11 @@ export class MemberAuthGuard implements CanActivate {
       });
     }
 
-    const allowPending = this.reflector.getAllAndOverride<boolean>(
-      ALLOW_PENDING,
-      [context.getHandler(), context.getClass()],
-    );
+    const permitido = (clave: string) =>
+      this.reflector.getAllAndOverride<boolean>(clave, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
     const { status } = ctx.member;
     if (status === MemberStatus.SUSPENDED || status === MemberStatus.REJECTED) {
       throw new ForbiddenException({
@@ -431,11 +555,26 @@ export class MemberAuthGuard implements CanActivate {
             : "Tu iglesia no aprobó la solicitud.",
       });
     }
-    if (status === MemberStatus.PENDING && !allowPending) {
+    if (status === MemberStatus.PENDING && !permitido(ALLOW_PENDING)) {
       throw new ForbiddenException({
         code: "MEMBER_PENDING",
         message: "Tu iglesia todavía no aprueba tu solicitud.",
       });
+    }
+    if (ctx.member.mustChangePassword) {
+      // La contraseña temporal venció sin cambiarse: hay que pedir otra.
+      if (claveTemporalVencida(ctx.member)) {
+        throw new UnauthorizedException({
+          code: "MEMBER_SESSION_INVALID",
+          message: CLAVE_TEMPORAL_VENCIDA,
+        });
+      }
+      if (!permitido(ALLOW_MUST_CHANGE)) {
+        throw new ForbiddenException({
+          code: "MEMBER_MUST_CHANGE_PASSWORD",
+          message: "Crea tu nueva contraseña para seguir.",
+        });
+      }
     }
     req.memberAuth = ctx;
     return true;

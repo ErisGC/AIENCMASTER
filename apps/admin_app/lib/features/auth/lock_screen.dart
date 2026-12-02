@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../core/services/local_auth_service.dart';
 import '../../core/state/auth_state.dart';
@@ -19,13 +18,13 @@ const _largoPin = 6;
 ///   solo, sin buscar un botón. Si falla, los puntos tiemblan y se borran.
 /// - Con huella: se pide al entrar y queda un botón para volver a intentarlo.
 ///
-/// [inPlace] indica que la app se bloqueó por inactividad con todo abierto:
-/// la pantalla se puso encima de lo que estaba haciendo la persona y, al
-/// desbloquear, simplemente se quita y deja todo como estaba.
+/// No es una ruta: va en la capa de main.dart (CapaDeBloqueo), por encima del
+/// navegador de la app, así que nada de lo que se abra mientras tanto
+/// (diálogos, hojas, avisos) puede quedar encima. Al desbloquear, la capa se
+/// quita sola y todo sigue como estaba; con la sesión cerrada, el router lleva
+/// a la entrada. Por eso aquí no se navega.
 class LockScreen extends StatefulWidget {
-  const LockScreen({super.key, this.inPlace = false});
-
-  final bool inPlace;
+  const LockScreen({super.key});
 
   @override
   State<LockScreen> createState() => _LockScreenState();
@@ -71,11 +70,14 @@ class _LockScreenState extends State<LockScreen>
   }
 
   /// La huella solo puede sustituir al PIN cuando la sesión YA está en memoria
-  /// (modo "solo huella" o re-bloqueo por inactividad). En un arranque en frío
-  /// con PIN las cookies están cifradas con la llave del PIN, así que ahí la
-  /// huella no basta y se exige el PIN.
+  /// (re-bloqueo por inactividad). En un arranque en frío con PIN las cookies
+  /// están cifradas con la llave del PIN, así que ahí la huella no basta y se
+  /// exige el PIN. En modo huella se pide siempre, también al arrancar sin
+  /// conexión (la sesión se confirma después con el servidor).
   bool get _canUseBio =>
-      _bioAvailable && _bioEnabled && Locator.authState.account != null;
+      _bioAvailable &&
+      _bioEnabled &&
+      (Locator.authState.account != null || _mode == LockMode.bio);
 
   bool get _usaTeclado => _mode == LockMode.pin;
 
@@ -121,30 +123,24 @@ class _LockScreenState extends State<LockScreen>
     );
     if (!mounted) return;
     setState(() => _showingBio = false);
-    if (ok) {
-      HapticFeedback.lightImpact();
-      if (_enSitio) {
-        await _quitarYDesbloquear();
-      } else {
-        await Locator.authState.unlock();
-        _salir();
+    if (!ok) return;
+    HapticFeedback.lightImpact();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final outcome = await Locator.authState.unlock();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      // Arranque sin conexión: la huella se pasó pero la sesión no se pudo
+      // confirmar. Sigue bloqueada; al reintentar se vuelve a pedir la huella.
+      if (outcome == UnlockOutcome.networkError) {
+        _error =
+            'No se pudo conectar con el servidor. Cuando vuelva la conexión, '
+            'toca la huella otra vez.';
       }
-    }
-  }
-
-  /// Bloqueo por inactividad con la sesión en memoria.
-  bool get _enSitio =>
-      widget.inPlace && Locator.authState.account != null && context.canPop();
-
-  /// Primero se quita esta pantalla y LUEGO se desbloquea. El desbloqueo
-  /// refresca el router; si eso ocurre antes de que el router registre que la
-  /// pantalla ya se cerró (lo hace al terminar el cuadro), vuelve a ponerla
-  /// encima con la ruta vieja. Por eso se espera a que pase ese cuadro.
-  Future<void> _quitarYDesbloquear() async {
-    context.pop();
-    await WidgetsBinding.instance.endOfFrame;
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    await Locator.authState.unlock();
+    });
   }
 
   void _tecla(String d) {
@@ -183,17 +179,12 @@ class _LockScreenState extends State<LockScreen>
       await _fallo('PIN incorrecto. Inténtalo de nuevo.');
       return;
     }
-    if (_enSitio) {
-      HapticFeedback.lightImpact();
-      await _quitarYDesbloquear();
-      return;
-    }
     final outcome = await Locator.authState.unlock(pin: pin);
     if (!mounted) return;
     switch (outcome) {
       case UnlockOutcome.authenticated:
+        // La capa se quita sola al cambiar la fase.
         HapticFeedback.lightImpact();
-        _salir();
         break;
       case UnlockOutcome.sessionEnded:
         // La fase cambia sola (contraseña o bienvenida) y el router lleva allá.
@@ -220,11 +211,6 @@ class _LockScreenState extends State<LockScreen>
     });
   }
 
-  void _salir() {
-    if (!mounted) return;
-    context.go('/');
-  }
-
   Future<void> _cerrarSesion() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -248,8 +234,8 @@ class _LockScreenState extends State<LockScreen>
       ),
     );
     if (ok != true) return;
+    // El router lleva a la bienvenida al quedar la sesión cerrada.
     await Locator.authState.signOut();
-    if (mounted) context.go('/welcome');
   }
 
   @override
@@ -262,93 +248,93 @@ class _LockScreenState extends State<LockScreen>
         ? 'Escribe tu PIN para volver al panel.'
         : 'Usa tu huella para volver al panel.';
 
-    return PopScope(
-      // Atrás no salta el bloqueo.
-      canPop: false,
-      child: Scaffold(
-        body: Container(
-          decoration: BoxDecoration(gradient: GemPalette.welcomeGradient),
-          child: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
-                    child: Column(
-                      children: [
-                        const Align(
-                          alignment: Alignment.centerRight,
-                          child: ThemeToggleButton(),
+    // Material y no Scaffold: los avisos globales de la app (ScaffoldMessenger)
+    // se pintan en cada Scaffold, y con su botón "Revisar" abrían formularios
+    // desde el bloqueo. "Atrás" lo detiene la GuardiaAtras de main.dart.
+    return Material(
+      color: GemPalette.background,
+      child: Container(
+        decoration: BoxDecoration(gradient: GemPalette.welcomeGradient),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+                  child: Column(
+                    children: [
+                      const Align(
+                        alignment: Alignment.centerRight,
+                        child: ThemeToggleButton(),
+                      ),
+                      const SizedBox(height: 12),
+                      _Emblema(busy: _busy || _showingBio),
+                      const SizedBox(height: 18),
+                      Text(
+                        saludo,
+                        style: theme.textTheme.headlineSmall,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        indicacion,
+                        style: TextStyle(color: GemPalette.textMuted),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 26),
+                      if (_usaTeclado) ...[
+                        _Puntos(
+                          llenos: _pin.length,
+                          shake: _shake,
+                          busy: _busy,
                         ),
-                        const SizedBox(height: 12),
-                        _Emblema(busy: _busy || _showingBio),
+                        const SizedBox(height: 14),
+                        _Estado(
+                          busy: _busy,
+                          error: _error,
+                          espera: _espera,
+                          onReintentar: _pinSinRed == null
+                              ? null
+                              : () => _verificar(_pinSinRed!),
+                        ),
                         const SizedBox(height: 18),
-                        Text(
-                          saludo,
-                          style: theme.textTheme.headlineSmall,
-                          textAlign: TextAlign.center,
+                        _Teclado(
+                          habilitado: !_busy && _espera == 0 && _ready,
+                          onDigito: _tecla,
+                          onBorrar: _borrar,
+                          onHuella: _canUseBio ? _tryBiometric : null,
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          indicacion,
-                          style: TextStyle(color: GemPalette.textMuted),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 26),
-                        if (_usaTeclado) ...[
-                          _Puntos(
-                            llenos: _pin.length,
-                            shake: _shake,
-                            busy: _busy,
+                      ] else ...[
+                        const SizedBox(height: 8),
+                        if (_canUseBio)
+                          _BotonHuella(
+                            ocupado: _showingBio,
+                            onTap: _tryBiometric,
+                          )
+                        else if (_ready)
+                          _SinHuella(
+                            onPassword: () =>
+                                Locator.authState.usePasswordInstead(),
                           ),
+                        if (_error != null) ...[
                           const SizedBox(height: 14),
-                          _Estado(
-                            busy: _busy,
-                            error: _error,
-                            espera: _espera,
-                            onReintentar: _pinSinRed == null
-                                ? null
-                                : () => _verificar(_pinSinRed!),
+                          Text(
+                            _error!,
+                            style: TextStyle(color: GemPalette.danger),
+                            textAlign: TextAlign.center,
                           ),
-                          const SizedBox(height: 18),
-                          _Teclado(
-                            habilitado: !_busy && _espera == 0 && _ready,
-                            onDigito: _tecla,
-                            onBorrar: _borrar,
-                            onHuella: _canUseBio ? _tryBiometric : null,
-                          ),
-                        ] else ...[
-                          const SizedBox(height: 8),
-                          if (_canUseBio)
-                            _BotonHuella(
-                              ocupado: _showingBio,
-                              onTap: _tryBiometric,
-                            )
-                          else if (_ready)
-                            _SinHuella(
-                              onPassword: () =>
-                                  Locator.authState.usePasswordInstead(),
-                            ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 14),
-                            Text(
-                              _error!,
-                              style: TextStyle(color: GemPalette.danger),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
                         ],
-                        const SizedBox(height: 22),
-                        TextButton(
-                          onPressed: _busy ? null : _cerrarSesion,
-                          style: TextButton.styleFrom(
-                            foregroundColor: GemPalette.textMuted,
-                          ),
-                          child: const Text('Cerrar sesión'),
-                        ),
                       ],
-                    ),
+                      const SizedBox(height: 22),
+                      TextButton(
+                        onPressed: _busy ? null : _cerrarSesion,
+                        style: TextButton.styleFrom(
+                          foregroundColor: GemPalette.textMuted,
+                        ),
+                        child: const Text('Cerrar sesión'),
+                      ),
+                    ],
                   ),
                 ),
               ),

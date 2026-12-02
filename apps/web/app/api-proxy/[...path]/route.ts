@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import {
+  checkProxyRequest,
+  firstPartyCookieOptions,
+  shouldCopyResponseHeader,
+  shouldForwardRequestHeader,
+  type ProxiedCookieOptions,
+} from "@/app/lib/api-proxy-policy";
+import { CLIENT_IP_HEADER, signedClientIpHeader } from "@/app/lib/client-ip";
+
 /**
  * Proxy interno hacia el backend.
  *
@@ -8,6 +17,9 @@ import { NextRequest, NextResponse } from "next/server";
  * garantizar que múltiples cookies se serialicen correctamente (cada
  * una en su propio header HTTP, sin concatenación con coma que rompe
  * el parser del browser cuando hay `Expires=...` con coma).
+ *
+ * Solo deja pasar las rutas que la web usa (ver api-proxy-policy.ts) y le
+ * pasa a la API la IP real del visitante, firmada (ver client-ip.ts).
  */
 
 export const dynamic = "force-dynamic";
@@ -25,25 +37,6 @@ function getBackendUrl(): string {
   return url.replace(/\/$/, "");
 }
 
-const HOP_BY_HOP_HEADERS = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailers",
-  "transfer-encoding",
-  "upgrade",
-  "host",
-  "content-length",
-  "accept-encoding",
-  // Cabeceras de IP controlables por el cliente: no las reenviamos para que
-  // no envenenen el req.ip del backend (la plataforma añade la cadena real).
-  "x-forwarded-for",
-  "x-real-ip",
-  "forwarded",
-]);
-
 // Métodos que no modifican estado: no requieren chequeo anti-CSRF.
 const CSRF_SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -54,7 +47,9 @@ const CSRF_SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * (AdminOriginGuard) acepte la petición. Eso convierte al proxy en un
  * "confused deputy": si no validamos el origen REAL del navegador aquí,
  * una página maliciosa podría disparar mutaciones con las cookies
- * first-party de la víctima (las cookies van SameSite=None en producción).
+ * first-party de la víctima. Las cookies ya se guardan SameSite=Lax, pero
+ * esta comprobación sigue cubriendo los envíos desde otros subdominios del
+ * mismo sitio y los formularios.
  *
  * Por eso, para métodos que modifican estado exigimos que el Origin (o, en
  * su defecto, el Referer) del request entrante coincida con el propio
@@ -86,14 +81,7 @@ function isSameOriginMutation(req: NextRequest, selfOrigin: string): boolean {
 interface ParsedCookie {
   name: string;
   value: string;
-  options: {
-    path?: string;
-    maxAge?: number;
-    expires?: Date;
-    httpOnly?: boolean;
-    secure?: boolean;
-    sameSite?: "lax" | "strict" | "none";
-  };
+  options: ProxiedCookieOptions;
 }
 
 /**
@@ -143,6 +131,20 @@ async function proxy(
   ctx: { params: Promise<{ path: string[] }> },
 ): Promise<Response> {
   const { path } = await ctx.params;
+
+  // Solo las rutas y métodos que la web usa. Lo demás (/m/*, /analytics...)
+  // se corta aquí, sin llegar a la API.
+  const decision = checkProxyRequest(path, req.method);
+  if (!decision.ok) {
+    if (decision.status === 405) {
+      return NextResponse.json(
+        { message: "Método no permitido." },
+        { status: 405, headers: { Allow: decision.allow } },
+      );
+    }
+    return NextResponse.json({ message: "No encontrado." }, { status: 404 });
+  }
+
   const incomingUrl = new URL(req.url);
   const selfOrigin = `${incomingUrl.protocol}//${incomingUrl.host}`;
 
@@ -159,9 +161,15 @@ async function proxy(
 
   const outgoingHeaders = new Headers();
   req.headers.forEach((value, key) => {
-    if (HOP_BY_HOP_HEADERS.has(key.toLowerCase())) return;
+    if (!shouldForwardRequestHeader(key)) return;
     outgoingHeaders.set(key, value);
   });
+
+  // IP real del visitante, firmada, solo si PROXY_IP_SECRET está configurado
+  // y la plataforma la garantiza (Vercel). La que mande el cliente ya se
+  // descartó arriba.
+  const clientIp = signedClientIpHeader(req.headers);
+  if (clientIp) outgoingHeaders.set(CLIENT_IP_HEADER, clientIp);
 
   // Forzar Origin/Referer al WEB_ORIGIN para que el AdminOriginGuard
   // del backend acepte la petición.
@@ -208,12 +216,10 @@ async function proxy(
     statusText: upstream.statusText,
   });
 
-  // Copiar headers normales (sin set-cookie ni encoding ni length).
+  // Copiar headers normales (sin set-cookie, encoding, length ni las de
+  // seguridad que la web ya pone en next.config.ts).
   upstream.headers.forEach((value, key) => {
-    const k = key.toLowerCase();
-    if (k === "set-cookie") return;
-    if (k === "transfer-encoding" || k === "content-encoding") return;
-    if (k === "content-length") return;
+    if (!shouldCopyResponseHeader(key)) return;
     response.headers.set(key, value);
   });
 
@@ -226,37 +232,39 @@ async function proxy(
       ? upstreamHeaders.getSetCookie()
       : [];
 
+  const requestIsHttps = incomingUrl.protocol === "https:";
   for (const raw of rawSetCookies) {
     const parsed = parseSetCookie(raw);
     if (!parsed) continue;
     response.cookies.set({
       name: parsed.name,
       value: parsed.value,
-      ...parsed.options,
+      ...firstPartyCookieOptions(parsed.options, requestIsHttps),
     });
   }
 
   return response;
 }
 
-export async function GET(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+type Ctx = { params: Promise<{ path: string[] }> };
+
+export async function GET(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function POST(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function POST(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function PUT(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function PUT(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function PATCH(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function PATCH(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function DELETE(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function DELETE(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function OPTIONS(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function HEAD(req: NextRequest, ctx: Ctx) {
   return proxy(req, ctx);
 }
-export async function HEAD(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
-  return proxy(req, ctx);
-}
+// OPTIONS ya no se reenvía: la web llama al proxy desde su mismo origen, así
+// que el navegador nunca manda preflight. Next responde OPTIONS por su cuenta.

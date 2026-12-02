@@ -28,7 +28,7 @@ import { CreateInvitationDto } from "./dto/create-invitation.dto";
 
 function userAgentOf(req: AdminRequest): string {
   return typeof req.headers["user-agent"] === "string"
-    ? (req.headers["user-agent"] as string)
+    ? req.headers["user-agent"]
     : "";
 }
 

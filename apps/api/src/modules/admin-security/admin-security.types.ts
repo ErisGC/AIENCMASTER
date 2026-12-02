@@ -22,6 +22,12 @@ export type AdminSessionPayload = {
   tokenVersion: number;
   state: AdminSessionState;
   requestId?: string;
+  /**
+   * Momento (segundos epoch) en que se escribió la contraseña o se aprobó el
+   * dispositivo. La renovación deslizante lo conserva, así que una sesión no
+   * puede vivir más de ADMIN_SESSION_MAX_AGE_SECONDS desde ahí.
+   */
+  authAt?: number;
 };
 
 export type AuthenticatedAdminContext = {

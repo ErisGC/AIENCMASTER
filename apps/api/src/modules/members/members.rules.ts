@@ -432,11 +432,42 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-/** Texto de usuario: sin espacios sobrantes ni más de dos saltos seguidos. */
+/**
+ * Tope de lo que se limpia de una vez. Los DTO ya cortan en 5000 caracteres;
+ * esto es solo una red por si algún día llega algo más largo por otro lado.
+ */
+export const MAX_TEXTO_LIMPIO = 20_000;
+
+/** Quita los espacios y tabuladores del final de una línea (recorrido simple). */
+function sinEspaciosAlFinal(linea: string): string {
+  let fin = linea.length;
+  while (fin > 0) {
+    const c = linea.charCodeAt(fin - 1);
+    if (c !== 32 && c !== 9) break; // espacio o tabulador
+    fin--;
+  }
+  return fin === linea.length ? linea : linea.slice(0, fin);
+}
+
+/**
+ * Texto de usuario: sin espacios sobrantes ni más de dos saltos seguidos.
+ *
+ * Antes se usaba `/[ \t]+\n/g`, que con una tira larga de espacios sin salto
+ * al final reintentaba desde cada posición: tiempo cuadrático. Un texto de
+ * 5000 espacios tardaba decenas de milisegundos por llamada, y el muro lo
+ * resume en cada actualización, así que una sola petición bastaba para
+ * frenar toda la API. Ahora cada línea se recorre una sola vez.
+ */
 export function cleanText(text: string): string {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
+  const acotado =
+    text.length > MAX_TEXTO_LIMPIO ? text.slice(0, MAX_TEXTO_LIMPIO) : text;
+  const lineas = acotado.replace(/\r\n?/g, "\n").split("\n");
+  // La última línea no tiene salto después: de su final se encarga trim().
+  for (let i = 0; i < lineas.length - 1; i++) {
+    lineas[i] = sinEspaciosAlFinal(lineas[i]);
+  }
+  return lineas
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -445,4 +476,15 @@ export function cleanText(text: string): string {
 export function summaryOf(text: string, max = 90): string {
   const linea = cleanText(text).split("\n")[0] ?? "";
   return linea.length > max ? `${linea.slice(0, max - 1).trimEnd()}…` : linea;
+}
+
+/**
+ * Fecha de un cursor de paginación (`before`). Un valor que no es fecha
+ * devuelve null para responder 400; antes llegaba a Postgres como "Invalid
+ * Date" y salía un 500.
+ */
+export function fechaDeCursor(valor: string): Date | null {
+  if (valor.length > 64) return null;
+  const d = new Date(valor);
+  return Number.isNaN(d.getTime()) ? null : d;
 }

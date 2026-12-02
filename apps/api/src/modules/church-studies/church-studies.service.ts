@@ -81,9 +81,12 @@ export class ChurchStudiesService {
     const church = await this.churchRepo.findOne({ where: { id: churchId } });
     if (!church) throw new NotFoundException("Iglesia no encontrada");
 
+    // Como audio (Cloudinary lo guarda como `video`): ya no "auto", que
+    // publicaba cualquier contenido declarado como audio.
     const uploaded = await this.cloudinary.uploadToFolder(
       audio.buffer,
       STUDIES_FOLDER,
+      { tipo: "audio" },
     );
 
     const study = this.repo.create({

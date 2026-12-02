@@ -9,8 +9,8 @@ import 'package:admin_app/member/member_session.dart';
 import 'package:admin_app/member/recordatorios.dart';
 import 'package:admin_app/member/screens/perfil.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../soporte/arnes.dart';
 import 'datos.dart';
@@ -32,8 +32,11 @@ void main() {
   final admin = ServidorFalso();
   final hermano = ServidorFalso();
   final motor = _MotorFalso();
+  // La cuenta y el token van en el almacén seguro del sistema (falso aquí).
+  final seguro = <String, String>{};
 
   setUpAll(() async {
+    FlutterSecureStorage.setMockInitialValues(seguro);
     await prepararApp(admin: admin, hermano: hermano);
     Recordatorios.usarMotor(motor);
   });
@@ -44,8 +47,7 @@ void main() {
   });
 
   Future<void> guardarCuenta(Map<String, dynamic> j) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('aienc_m_yo', jsonEncode(j));
+    seguro['aienc_m_yo'] = jsonEncode(j);
     await Locator.memberApi.setToken('token-de-prueba');
   }
 
@@ -76,7 +78,7 @@ void main() {
     await avanzar(t, const Duration(milliseconds: 500));
     expect(Locator.member.phase, MemberPhase.signedOut);
     expect(Locator.memberApi.hasToken, isFalse);
-    expect((await SharedPreferences.getInstance()).getString('aienc_m_yo'), isNull);
+    expect(seguro['aienc_m_yo'], isNull);
   });
 
   testWidgets('sin red al abrir se sigue con lo guardado', (t) async {
@@ -129,7 +131,7 @@ void main() {
       await avanzar(t, const Duration(seconds: 2));
       expect(Locator.member.phase, MemberPhase.signedOut, reason: 'la respuesta era de la sesión cerrada');
       expect(Locator.member.yo, isNull);
-      expect((await SharedPreferences.getInstance()).getString('aienc_m_yo'), isNull,
+      expect(seguro['aienc_m_yo'], isNull,
           reason: 'no vuelve a quedar guardada en el teléfono');
     });
 
@@ -157,7 +159,7 @@ void main() {
       expect(Locator.member.yo!.id, 'h2');
       expect(Locator.member.yo!.displayName, 'Cuenta B');
       expect(Locator.memberApi.tokenActual, 'token-b');
-      final guardada = jsonDecode((await SharedPreferences.getInstance()).getString('aienc_m_yo')!) as Map;
+      final guardada = jsonDecode(seguro['aienc_m_yo']!) as Map;
       expect(guardada['id'], 'h2', reason: 'en el teléfono queda la cuenta nueva');
       Locator.member.pararSondeo();
       await avanzar(t, const Duration(milliseconds: 100));

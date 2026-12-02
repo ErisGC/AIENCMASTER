@@ -21,7 +21,7 @@ type IncomingFile = {
  * cliente) y los `*PublicId` internos de Cloudinary. Esta es la única fuente
  * de verdad de lo que sale al público, así ningún endpoint filtra de más.
  */
-function toPublicChurch(church: Church) {
+export function toPublicChurch(church: Church) {
   if (church.limitedProfile) {
     return {
       id: church.id,
@@ -145,6 +145,7 @@ export class ChurchesService {
         const upload = await this.cloudinary.uploadToFolder(
           files.mainImage.buffer,
           "churches",
+          { tipo: "imagen" },
         );
 
         uploadedPublicIds.push(upload.public_id);
@@ -156,6 +157,7 @@ export class ChurchesService {
         const upload = await this.cloudinary.uploadToFolder(
           files.coverImage.buffer,
           "churches",
+          { tipo: "imagen" },
         );
 
         uploadedPublicIds.push(upload.public_id);
@@ -164,7 +166,9 @@ export class ChurchesService {
       }
 
       const entity = this.repo.create({ ...dto, ...imagenes });
-      return this.repo.save(entity);
+      // `return await`: sin el await, un fallo al guardar no caía en el catch
+      // y las imágenes recién subidas quedaban huérfanas en Cloudinary.
+      return await this.repo.save(entity);
     } catch (err) {
       for (const publicId of uploadedPublicIds) {
         try {
@@ -192,43 +196,53 @@ export class ChurchesService {
     // puede dejar la fila apuntando a un archivo que no es el suyo.
     Object.assign(entity, dto);
 
-    if (files?.mainImage) {
-      if (entity.mainImagePublicId) {
-        try {
-          await this.cloudinary.delete(entity.mainImagePublicId);
-        } catch {
-          // Keep the current tolerant behavior for external cleanup.
-        }
+    // Se sube primero, se guarda y sólo entonces se borra la imagen anterior
+    // (como ya hacen los representantes y la foto de perfil). Antes se
+    // borraba la anterior ANTES de subir la nueva: si la subida fallaba, la
+    // iglesia quedaba apuntando a una imagen que ya no existía.
+    const anteriores: string[] = [];
+    const subidas: string[] = [];
+    let guardada: Church;
+    try {
+      if (files?.mainImage) {
+        const upload = await this.cloudinary.uploadToFolder(
+          files.mainImage.buffer,
+          "churches",
+          { tipo: "imagen" },
+        );
+        subidas.push(upload.public_id);
+        if (entity.mainImagePublicId) anteriores.push(entity.mainImagePublicId);
+        entity.mainImageUrl = upload.secure_url;
+        entity.mainImagePublicId = upload.public_id;
       }
 
-      const upload = await this.cloudinary.uploadToFolder(
-        files.mainImage.buffer,
-        "churches",
-      );
-
-      entity.mainImageUrl = upload.secure_url;
-      entity.mainImagePublicId = upload.public_id;
-    }
-
-    if (files?.coverImage) {
-      if (entity.coverImagePublicId) {
-        try {
-          await this.cloudinary.delete(entity.coverImagePublicId);
-        } catch {
-          // Keep the current tolerant behavior for external cleanup.
+      if (files?.coverImage) {
+        const upload = await this.cloudinary.uploadToFolder(
+          files.coverImage.buffer,
+          "churches",
+          { tipo: "imagen" },
+        );
+        subidas.push(upload.public_id);
+        if (entity.coverImagePublicId) {
+          anteriores.push(entity.coverImagePublicId);
         }
+        entity.coverImageUrl = upload.secure_url;
+        entity.coverImagePublicId = upload.public_id;
       }
 
-      const upload = await this.cloudinary.uploadToFolder(
-        files.coverImage.buffer,
-        "churches",
-      );
-
-      entity.coverImageUrl = upload.secure_url;
-      entity.coverImagePublicId = upload.public_id;
+      guardada = await this.repo.save(entity);
+    } catch (err) {
+      // Lo nuevo no quedó guardado: se borra para no dejarlo huérfano, y la
+      // iglesia conserva sus imágenes de antes.
+      for (const publicId of subidas) {
+        await this.cloudinary.delete(publicId);
+      }
+      throw err;
     }
-
-    return this.repo.save(entity);
+    for (const publicId of anteriores) {
+      await this.cloudinary.delete(publicId);
+    }
+    return guardada;
   }
 
   async remove(id: string) {

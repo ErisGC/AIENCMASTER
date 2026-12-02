@@ -37,8 +37,12 @@ enum AuthPhase {
 
 /// Resultado de [AuthState.recheckSession].
 enum RecheckOutcome {
-  /// La sesión seguía viva: se entra al panel.
+  /// La sesión seguía viva y la app no tiene bloqueo: se entra al panel.
   authenticated,
+
+  /// La sesión seguía viva, pero falta la huella o el PIN: se pasa a la
+  /// pantalla de bloqueo. Reintentar nunca se salta el bloqueo local.
+  lockRequired,
 
   /// La sesión ya no vale: hace falta la contraseña.
   passwordRequired,
@@ -99,8 +103,11 @@ class AuthState extends ChangeNotifier {
   ///   - [LockMode.pin]: el jar está cifrado con la llave del PIN, así que no
   ///     podemos leer la sesión todavía → pantalla de bloqueo; la validación
   ///     ocurre en [unlock].
-  ///   - [LockMode.bio]: el jar está en claro → validamos la sesión y pedimos
-  ///     la huella antes de mostrar el panel.
+  ///   - [LockMode.bio]: el jar está cifrado con la llave del teléfono →
+  ///     validamos la sesión y pedimos la huella antes de mostrar el panel.
+  ///     Sin conexión la app SE QUEDA bloqueada (pide la huella y confirma la
+  ///     sesión cuando vuelva la red); antes caía a la pantalla de contraseña
+  ///     y desde ahí "Reintentar" entraba sin huella.
   ///   - [LockMode.none]: validamos y entramos directo.
   ///
   /// Si la sesión del servidor ya no vale pero SÍ hay bloqueo configurado y un
@@ -112,6 +119,9 @@ class AuthState extends ChangeNotifier {
     notifyListeners();
 
     final mode = await _localAuth.lockMode();
+    // Se anota ya con qué están cifradas las cookies (instalaciones viejas):
+    // verificar un PIN muy antiguo cambia la sal y la deducción saldría mal.
+    final formato = await _localAuth.formatoCookies();
 
     if (mode == LockMode.pin) {
       // Marcar el store como sellado evita que una lectura interprete bytes
@@ -122,6 +132,13 @@ class AuthState extends ChangeNotifier {
       _phase = AuthPhase.locked;
       notifyListeners();
       return;
+    }
+
+    try {
+      await _abrirCookiesSinPin(formato);
+    } catch (_) {
+      // Si no se pudieron preparar, quedan selladas: la sesión no se lee y se
+      // pide la contraseña (nunca se abre nada sin ella).
     }
 
     try {
@@ -143,11 +160,97 @@ class AuthState extends ChangeNotifier {
         await _askPasswordOrSignOut(mode);
       }
     } catch (_) {
-      // Sin conexión tampoco echamos al usuario: si tiene bloqueo configurado
-      // le pedimos su contraseña (podrá reintentar cuando haya red).
-      await _askPasswordOrSignOut(mode);
+      if (mode == LockMode.bio && await _localAuth.lastUser() != null) {
+        // Sin conexión con huella: se queda bloqueada. La pantalla de bloqueo
+        // pide la huella y confirma la sesión cuando haya red; ningún camino
+        // llega al panel sin pasar por la huella.
+        _account = null;
+        _isRootDevice = false;
+        _phase = AuthPhase.locked;
+      } else {
+        await _askPasswordOrSignOut(mode);
+      }
     }
     notifyListeners();
+  }
+
+  /// Se vuelve al modo administración desde el del hermano. Lo que había en
+  /// memoria de una entrada anterior (fase "autenticado") no debe mostrar el
+  /// panel ni un instante: hasta que [bootstrap] decida, pantalla de carga.
+  void prepararEntrada() {
+    _phase = AuthPhase.loading;
+    _lockedInPlace = false;
+    notifyListeners();
+  }
+
+  /// Fija la llave de las cookies en los modos sin PIN (huella o nada) y, si
+  /// venían de una versión anterior en claro, las cifra con la llave del
+  /// teléfono sin cerrar la sesión.
+  Future<void> _abrirCookiesSinPin(FormatoCookies formato) async {
+    final api = ApiClient.I;
+    final kd = await _localAuth.llaveDispositivo();
+    switch (formato) {
+      case FormatoCookies.dispositivo:
+        if (kd != null) {
+          await api.usarLlaveCookies(kd);
+          return;
+        }
+        // La llave del teléfono ya no está (almacén borrado): esas cookies
+        // no se pueden leer. Se descartan y se vuelve a entrar con contraseña.
+        await _reiniciarCookies(null);
+      case FormatoCookies.plano:
+        await api.usarLlaveCookies(null);
+        if (kd != null) {
+          await api.rekeyCookies(kd);
+          await _localAuth.fijarFormatoCookies(FormatoCookies.dispositivo);
+        }
+      case FormatoCookies.pin:
+        // Cifradas con un PIN que ya no se usa (un cambio que quedó a
+        // medias): sin ese PIN no se pueden leer.
+        await _reiniciarCookies(kd);
+    }
+  }
+
+  /// Borra las cookies (no se pueden leer) y deja lista la llave con la que
+  /// se guardarán las próximas.
+  Future<void> _reiniciarCookies(List<int>? llave) async {
+    final api = ApiClient.I;
+    try {
+      await api.clearCookies();
+    } catch (_) {
+      // Si no se pudieron borrar, igual quedan ilegibles con la llave nueva.
+    }
+    await api.usarLlaveCookies(llave);
+    await _localAuth.fijarFormatoCookies(
+      llave == null ? FormatoCookies.plano : FormatoCookies.dispositivo,
+    );
+  }
+
+  /// Cambia cómo se protege la app (desde "Proteger la app") y vuelve a
+  /// cifrar las cookies de la sesión con la llave que corresponde, sin
+  /// cerrarla: con PIN, la del PIN (Argon2id + llave del teléfono); con
+  /// huella o sin protección, la del teléfono.
+  ///
+  /// Quien llama ya confirmó el factor actual (ver SetupLockScreen).
+  Future<void> cambiarProteccion(LockMode modo, {String? pin}) async {
+    final api = ApiClient.I;
+    if (modo == LockMode.pin) {
+      if (pin == null) throw ArgumentError('Falta el PIN');
+      await _localAuth.setPin(pin);
+      final llave = await _localAuth.deriveCookieKey(pin);
+      await api.rekeyCookies(llave);
+      await _localAuth.fijarFormatoCookies(
+        llave == null ? FormatoCookies.plano : FormatoCookies.pin,
+      );
+    } else {
+      final kd = await _localAuth.llaveDispositivo();
+      await api.rekeyCookies(kd);
+      await _localAuth.fijarFormatoCookies(
+        kd == null ? FormatoCookies.plano : FormatoCookies.dispositivo,
+      );
+      await _localAuth.clearPin();
+    }
+    await _localAuth.setLockMode(modo);
   }
 
   /// Consulta la sesión tolerando fallos transitorios.
@@ -221,6 +324,10 @@ class AuthState extends ChangeNotifier {
   ///         sesión; seguimos bloqueados para reintentar. `getSession` lanza en
   ///         error de red o 5xx, y devuelve UNAUTHENTICATED sólo en 401/403;
   ///         así "lanza" equivale a "no se pudo determinar" (reintentar).
+  ///
+  /// Quien llama ya comprobó la huella o el PIN (LockScreen): este método no
+  /// los pide. En modo huella sin conexión al arrancar ([_account] == null y
+  /// sin [pin]) confirma la sesión ahora; si sigue sin red, sigue bloqueada.
   Future<UnlockOutcome> unlock({String? pin}) async {
     if (_account != null) {
       _phase = AuthPhase.authenticated;
@@ -230,14 +337,27 @@ class AuthState extends ChangeNotifier {
     }
 
     if (pin == null) {
+      final mode = await _localAuth.lockMode();
+      if (mode == LockMode.bio) return _confirmarSesionTrasHuella(mode);
       await _requireFreshLogin();
       return UnlockOutcome.sessionEnded;
     }
 
-    final key = await _localAuth.deriveCookieKey(pin);
-    // key == null → PIN heredado sin sal: el jar sigue en claro (sin llave).
-    if (key != null) {
-      ApiClient.I.setCookieKey(key);
+    // Con qué están cifradas las cookies: con PIN (formato anterior o
+    // actual, según el verificador), en claro (PIN muy antiguo) o con la
+    // llave del teléfono (un cambio de protección que quedó a medias).
+    final formato = await _localAuth.formatoCookies();
+    final List<int>? key;
+    switch (formato) {
+      case FormatoCookies.pin:
+        key = await _localAuth.deriveCookieKey(pin);
+      case FormatoCookies.dispositivo:
+        key = await _localAuth.llaveDispositivo();
+      case FormatoCookies.plano:
+        key = null;
+    }
+    if (key != null || formato == FormatoCookies.plano) {
+      await ApiClient.I.usarLlaveCookies(key);
     }
 
     try {
@@ -250,9 +370,9 @@ class AuthState extends ChangeNotifier {
         // una versión anterior (y el PIN se quedó pegado), migramos ahora para
         // que a partir del próximo arranque entre con huella como pidió.
         if (await _localAuth.pendingBioMigration()) {
-          await ApiClient.I.rekeyCookies(null);
-          await _localAuth.clearPin();
-          await _localAuth.setLockMode(LockMode.bio);
+          await cambiarProteccion(LockMode.bio);
+        } else {
+          await _actualizarPin(pin, formato);
         }
         // El PIN fue correcto, pero puede tocar el control periódico.
         _phase = await _localAuth.passwordDue()
@@ -268,6 +388,52 @@ class AuthState extends ChangeNotifier {
     } catch (_) {
       // Sin conexión: no destruimos la sesión, seguimos bloqueados. La fase no
       // cambia; el llamador muestra un aviso para reintentar.
+      return UnlockOutcome.networkError;
+    }
+  }
+
+  /// Pasa el PIN y las cookies al formato actual (Argon2id + llave del
+  /// teléfono) la primera vez que se desbloquea tras actualizar la app. La
+  /// sesión sigue abierta: se descifran con la llave vieja y se vuelven a
+  /// cifrar con la nueva. Sin almacén seguro se queda como estaba.
+  Future<void> _actualizarPin(String pin, FormatoCookies formato) async {
+    if (formato == FormatoCookies.pin && await _localAuth.pinActualizado()) {
+      return;
+    }
+    if (await _localAuth.llaveDispositivo() == null) return;
+    try {
+      await _localAuth.setPin(pin);
+      final nueva = await _localAuth.deriveCookieKey(pin);
+      if (nueva == null) return;
+      await ApiClient.I.rekeyCookies(nueva);
+      await _localAuth.fijarFormatoCookies(FormatoCookies.pin);
+    } catch (_) {
+      // Si algo falla a mitad, el próximo arranque lo detecta: en el peor caso
+      // se pide la contraseña una vez (nunca se abre sin el PIN).
+    }
+  }
+
+  /// Huella pasada en un arranque sin conexión: falta confirmar la sesión
+  /// con el servidor. Sin red sigue bloqueada (la huella se vuelve a pedir
+  /// al reintentar); con la sesión vencida se pide la contraseña.
+  Future<UnlockOutcome> _confirmarSesionTrasHuella(LockMode mode) async {
+    try {
+      final session = await _getSessionWithRetry();
+      if (session.status == 'ACTIVE' && session.account != null) {
+        _account = session.account;
+        _isRootDevice = session.isRootDevice;
+        _selectDefaultChurch();
+        _phase = await _localAuth.passwordDue()
+            ? AuthPhase.needsPassword
+            : AuthPhase.authenticated;
+        _lockedInPlace = false;
+        notifyListeners();
+        return UnlockOutcome.authenticated;
+      }
+      await _askPasswordOrSignOut(mode);
+      notifyListeners();
+      return UnlockOutcome.sessionEnded;
+    } catch (_) {
       return UnlockOutcome.networkError;
     }
   }
@@ -299,6 +465,10 @@ class AuthState extends ChangeNotifier {
   /// Vuelve a consultar la sesión desde la pantalla de contraseña, sin pasar
   /// por la pantalla de carga (antes "Reintentar sin contraseña" cerraba esa
   /// pantalla y el aviso del resultado nunca se veía).
+  ///
+  /// Si la sesión sigue viva NO se entra directo: con huella o PIN
+  /// configurados se pasa a la pantalla de bloqueo. Antes este botón abría el
+  /// panel sin huella ni contraseña (bastaba arrancar sin red y reintentar).
   Future<RecheckOutcome> recheckSession() async {
     try {
       final session = await _getSessionWithRetry();
@@ -307,9 +477,15 @@ class AuthState extends ChangeNotifier {
         _account = session.account;
         _isRootDevice = session.isRootDevice;
         _selectDefaultChurch();
-        _phase = AuthPhase.authenticated;
+        _lockedInPlace = false;
+        if (await _localAuth.lockMode() == LockMode.none) {
+          _phase = AuthPhase.authenticated;
+          notifyListeners();
+          return RecheckOutcome.authenticated;
+        }
+        _phase = AuthPhase.locked;
         notifyListeners();
-        return RecheckOutcome.authenticated;
+        return RecheckOutcome.lockRequired;
       }
       return RecheckOutcome.passwordRequired;
     } catch (_) {
@@ -354,6 +530,14 @@ class AuthState extends ChangeNotifier {
     try {
       await _auth.logout();
       await _localAuth.clearAll();
+      // Quien entre después en este teléfono empieza sin PIN: sus cookies se
+      // guardan con la llave del teléfono, no con la del PIN del anterior. Lo
+      // que quedó (la llave del dispositivo que da la API) pasa a esa llave.
+      final kd = await _localAuth.llaveDispositivo();
+      await ApiClient.I.rekeyCookies(kd);
+      await _localAuth.fijarFormatoCookies(
+        kd == null ? FormatoCookies.plano : FormatoCookies.dispositivo,
+      );
     } finally {
       // Lo que el teléfono recordaba de las listas del panel se borra aunque
       // limpiar las cookies o la configuración haya fallado.

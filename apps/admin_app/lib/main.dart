@@ -8,7 +8,11 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'core/ajustes/ajustes_app.dart';
+import 'core/config/app_config.dart';
 import 'core/router.dart';
+import 'core/security/capa_bloqueo.dart';
+import 'core/security/enlaces.dart';
+import 'core/security/pantalla_segura.dart';
 import 'core/state/auth_state.dart';
 import 'core/state/locator.dart';
 import 'core/sync/indicador_sincronia.dart';
@@ -16,10 +20,23 @@ import 'core/sync/sincronia.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/gem_palette.dart';
 import 'core/theme/theme_controller.dart';
+import 'features/auth/lock_screen.dart';
+import 'member/bloqueo_hermanos.dart';
 import 'member/member_session.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Fuera de depuración, la API va por HTTPS o la app no arranca. Se revisa
+  // antes de crear los clientes y de leer cookies o tokens guardados: así una
+  // compilación con una dirección http nunca manda contraseñas ni la sesión
+  // sin cifrar (Dio no respeta la política de tráfico en claro de Android).
+  if (!AppConfig.apiUrlSegura) {
+    runApp(const ConexionInsegura());
+    return;
+  }
+  // Se registra antes que la app para que el sistema le pregunte primero:
+  // con un bloqueo puesto, "atrás" no cierra el bloqueo ni cambia lo de abajo.
+  WidgetsBinding.instance.addObserver(GuardiaAtras(_hayBloqueo));
   await initializeDateFormatting('es');
   // Locator.init carga primero la tonalidad guardada y ajusta las barras del
   // sistema (ver ThemeController), así la app no arranca con la otra.
@@ -36,6 +53,52 @@ Future<void> main() async {
       break;
   }
   runApp(const AdminApp());
+}
+
+/// Qué bloqueo va encima de todo ahora mismo.
+BloqueoVisible _bloqueoVisible() {
+  switch (Locator.modo.mode) {
+    case AppMode.admin:
+      return Locator.authState.phase == AuthPhase.locked
+          ? BloqueoVisible.administracion
+          : BloqueoVisible.ninguno;
+    case AppMode.member:
+      return BloqueoHermanos.I.bloqueado.value
+          ? BloqueoVisible.hermano
+          : BloqueoVisible.ninguno;
+    case null:
+      return BloqueoVisible.ninguno;
+  }
+}
+
+bool _hayBloqueo() => _bloqueoVisible() != BloqueoVisible.ninguno;
+
+/// La app se compiló con una dirección de la API sin HTTPS: no arranca.
+class ConexionInsegura extends StatelessWidget {
+  const ConexionInsegura({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.all(28),
+              child: Text(
+                'Esta versión de la app no usa una conexión segura (HTTPS) '
+                'con el servidor, así que no se abre para proteger tus datos. '
+                'Instala la versión oficial de AIENC.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 16, height: 1.5),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class AdminApp extends StatefulWidget {
@@ -65,11 +128,27 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     Locator.theme.addListener(_onThemeChanged);
     Ajustes.I.addListener(_onAjustesChanged);
-    Locator.authState.addListener(_onAuthChanged);
+    _modoAnterior = Locator.modo.mode;
+    Locator.modo.addListener(_onModoChanged);
+    // El bloqueo del hermano se pinta en la capa de arriba (ver build).
+    BloqueoHermanos.I.pantallaEnCapa = true;
     _router = buildRouter();
     _appLinks = AppLinks();
 
-    // Deep link inicial (app abierta vía aiencadmin://invite?token=...).
+    // Capturas y vista previa de Recientes: ver PantallaSegura.
+    PantallaSegura.politica = _pantallaPrivada;
+    for (final l in _cambiosDePantalla) {
+      l.addListener(PantallaSegura.aplicar);
+    }
+    PantallaSegura.aplicar();
+
+    // Un enlace que llegó mientras había un bloqueo o la sesión arrancaba se
+    // aplica cuando se pueda (ver _handleDeepLink).
+    for (final l in _cambiosDeBloqueo) {
+      l.addListener(_consumePendingLink);
+    }
+
+    // Enlace inicial (la app se abrió con un enlace de invitación).
     _appLinks.getInitialLink().then((uri) {
       if (uri != null) _handleDeepLink(uri);
     });
@@ -84,10 +163,53 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     _linkSub?.cancel();
     Locator.theme.removeListener(_onThemeChanged);
     Ajustes.I.removeListener(_onAjustesChanged);
-    Locator.authState.removeListener(_onAuthChanged);
-    Locator.authState.removeListener(_consumePendingLink);
+    Locator.modo.removeListener(_onModoChanged);
+    for (final l in _cambiosDePantalla) {
+      l.removeListener(PantallaSegura.aplicar);
+    }
+    for (final l in _cambiosDeBloqueo) {
+      l.removeListener(_consumePendingLink);
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// Lo que puede poner o quitar un bloqueo.
+  List<Listenable> get _cambiosDeBloqueo => [
+    Locator.authState,
+    Locator.modo,
+    BloqueoHermanos.I.bloqueado,
+  ];
+
+  /// Lo que cambia si la pantalla debe protegerse de capturas.
+  List<Listenable> get _cambiosDePantalla => [
+    ..._cambiosDeBloqueo,
+    _router.routerDelegate,
+  ];
+
+  /// Modo administración: siempre protegida. Modo hermano: en los chats y
+  /// pantallas privadas, y mientras está el bloqueo.
+  bool _pantallaPrivada() {
+    if (Locator.modo.mode != AppMode.member) return true;
+    if (BloqueoHermanos.I.bloqueado.value) return true;
+    try {
+      return rutaPrivadaDelHermano(_router.state.uri.path);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  AppMode? _modoAnterior;
+
+  /// Al volver al modo administración desde el del hermano, la sesión de
+  /// administración pudo quedar "autenticada" en memoria: hasta que el
+  /// arranque decida (y pida el PIN o la huella), no se muestra el panel.
+  void _onModoChanged() {
+    final modo = Locator.modo.mode;
+    if (modo == AppMode.admin && _modoAnterior != AppMode.admin) {
+      Locator.authState.prepararEntrada();
+    }
+    _modoAnterior = modo;
   }
 
   /// El teléfono pasó de claro a oscuro o al revés (tema automático).
@@ -125,58 +247,47 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     }
   }
 
-  /// Si la pantalla de bloqueo "encima" ya está abierta.
-  bool _lockOverlayShown = false;
+  /// Enlace recibido antes de que terminara el arranque o con un bloqueo
+  /// puesto. Ver [_handleDeepLink].
+  DestinoEnlace? _pendingLink;
 
-  /// Bloqueo por inactividad: se abre la pantalla de bloqueo encima de lo que
-  /// esté abierto, en vez de reemplazar la navegación (antes se perdía el
-  /// formulario a medio llenar y se volvía a Métricas).
-  void _onAuthChanged() {
-    final locked = Locator.authState.lockedInPlace;
-    if (locked && !_lockOverlayShown) {
-      _lockOverlayShown = true;
-      _router.push('/locked');
-    } else if (!locked) {
-      _lockOverlayShown = false;
-    }
+  /// Mientras la sesión arranca, el router manda CUALQUIER ruta a /splash: si
+  /// navegáramos ahora, el destino con el token se perdería. Con un bloqueo
+  /// puesto (administración o hermano) tampoco se navega: se aplica al
+  /// desbloquear.
+  bool _debeEsperarEnlace() {
+    if (_hayBloqueo()) return true;
+    final fase = Locator.authState.phase;
+    return Locator.modo.mode != AppMode.member &&
+        (fase == AuthPhase.loading || fase == AuthPhase.locked);
   }
 
-  /// Enlace recibido antes de que terminara el arranque. Ver [_handleDeepLink].
-  Uri? _pendingLink;
-
   void _handleDeepLink(Uri uri) {
-    if (uri.scheme != 'aiencadmin') return;
-
-    // Mientras la sesión arranca, el router manda CUALQUIER ruta a /splash.
-    // Si navegáramos ahora, el destino con el token se perdería y el invitado
-    // acabaría en la pantalla inicial sin su invitación (que es justo lo que
-    // pasaba). Guardamos el enlace y lo aplicamos al terminar el arranque.
-    // Tampoco se navega con la app bloqueada: el enlace cambiaría la pantalla
-    // de debajo y podría quitar el bloqueo de en medio. Se aplica al desbloquear.
-    final fase = Locator.authState.phase;
-    if (fase == AuthPhase.loading || fase == AuthPhase.locked) {
-      _pendingLink = uri;
-      Locator.authState.addListener(_consumePendingLink);
+    // Solo enlaces de AIENC: aiencadmin://... o https://<sitio>/admin/invite/.
+    // El token de invitación se trata como no confiable (otra app pudo abrir
+    // el enlace): la pantalla de invitación pide confirmar antes de seguir.
+    final destino = destinoDeEnlace(uri, sitioWeb: AppConfig.webBaseUrl);
+    if (destino == null) return;
+    if (_debeEsperarEnlace()) {
+      _pendingLink = destino;
       return;
     }
-    _navigateForLink(uri);
+    _navigateForLink(destino);
   }
 
   void _consumePendingLink() {
-    final fase = Locator.authState.phase;
-    if (fase == AuthPhase.loading || fase == AuthPhase.locked) return;
-    Locator.authState.removeListener(_consumePendingLink);
-    final uri = _pendingLink;
+    final destino = _pendingLink;
+    if (destino == null || _debeEsperarEnlace()) return;
     _pendingLink = null;
-    if (uri != null) _navigateForLink(uri);
+    _navigateForLink(destino);
   }
 
-  void _navigateForLink(Uri uri) {
-    if (uri.host == 'invite') {
-      final token = uri.queryParameters['token'] ?? '';
-      _router.go('/invite?token=${Uri.encodeQueryComponent(token)}');
-    } else {
-      _router.go('/');
+  void _navigateForLink(DestinoEnlace destino) {
+    switch (destino) {
+      case AbrirInvitacion(:final token):
+        _router.go('/invite?token=${Uri.encodeQueryComponent(token)}');
+      case AbrirApp():
+        _router.go('/');
     }
   }
 
@@ -219,12 +330,21 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
             disableAnimations:
                 mq.disableAnimations || ajustes.reducirAnimaciones,
           ),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              child ?? const SizedBox.shrink(),
-              const IndicadorSincronia(),
-            ],
+          // Los bloqueos van ENCIMA del navegador: ningún diálogo, hoja,
+          // aviso o pantalla que se abra mientras tanto puede taparlos.
+          child: CapaDeBloqueo(
+            escuchar: _cambiosDeBloqueo,
+            cual: _bloqueoVisible,
+            pantalla: (cual) => cual == BloqueoVisible.hermano
+                ? PantallaBloqueoHermanos(control: BloqueoHermanos.I)
+                : const LockScreen(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                child ?? const SizedBox.shrink(),
+                const IndicadorSincronia(),
+              ],
+            ),
           ),
         );
       },

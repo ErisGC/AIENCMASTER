@@ -10,6 +10,8 @@ import { AdminActionLog } from "../modules/admin-security/admin-action-log.entit
 import { AdminChurchAssignment } from "../modules/admin-security/admin-church-assignment.entity";
 import { AdminDevice } from "../modules/admin-security/admin_device.entity";
 import { AdminInvitation } from "../modules/admin-security/admin-invitation.entity";
+import { AdminUploadTicketUse } from "../modules/admin-security/admin-upload-ticket-use.entity";
+import { opcionesTlsDeBaseDeDatos } from "../modules/admin-security/database-tls";
 import { ChurchAnnouncement } from "../modules/church-announcements/church-announcement.entity";
 import { ChurchAnnouncementAttachment } from "../modules/church-announcements/church-announcement-attachment.entity";
 import { ChurchStudy } from "../modules/church-studies/church-study.entity";
@@ -68,6 +70,7 @@ const ENTITIES = [
   AdminActionLog,
   AdminInvitation,
   AdminChurchAssignment,
+  AdminUploadTicketUse,
   Announcement,
   AnnouncementAttachment,
   Church,
@@ -102,11 +105,16 @@ const ENTITIES = [
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 
-const appDataSource = databaseUrl
+// La CLI de migraciones se conecta igual que la API: con el certificado de la
+// base verificado (sslmode=verify-full). Antes usaba rejectUnauthorized:false,
+// así que un intermediario podía hacerse pasar por la base al migrar.
+const tls = databaseUrl ? opcionesTlsDeBaseDeDatos(databaseUrl) : null;
+
+const appDataSource = tls
   ? new DataSource({
       type: "postgres",
-      url: databaseUrl,
-      ssl: { rejectUnauthorized: false },
+      url: tls.url,
+      ssl: tls.ssl,
       entities: ENTITIES,
       migrations: ["src/database/migrations/*{.ts,.js}"],
       synchronize: false,

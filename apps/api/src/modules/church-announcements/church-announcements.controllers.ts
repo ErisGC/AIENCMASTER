@@ -13,6 +13,10 @@ import {
 
 import { validateDto } from "../../common/validation/validate-dto";
 import { validateUploadedFiles } from "../../common/validation/file-validation";
+import {
+  leerMultipart,
+  reglasDeAnuncio,
+} from "../../common/validation/multipart-reader";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import type {
@@ -108,20 +112,15 @@ export class AdminChurchAnnouncementsController {
       description: "",
       author: "",
     };
-    const files: IncomingFile[] = [];
-
-    for await (const part of req.parts()) {
-      if (part.type === "file") {
-        files.push({
-          filename: part.filename,
-          mimetype: part.mimetype,
-          buffer: await part.toBuffer(),
-        });
-      } else {
-        dto[part.fieldname as keyof CreateChurchAnnouncementDto] =
-          part.value as string;
-      }
+    // El permiso ya se revisó arriba, antes de leer un solo byte; los
+    // archivos se leen con los límites propios de los anuncios.
+    const { campos, archivos } = await leerMultipart(req, reglasDeAnuncio());
+    for (const [campo, valor] of Object.entries(campos)) {
+      dto[campo as keyof CreateChurchAnnouncementDto] = valor;
     }
+    const files: IncomingFile[] = archivos.map(
+      ({ filename, mimetype, buffer }) => ({ filename, mimetype, buffer }),
+    );
 
     const validated = await validateDto(CreateChurchAnnouncementDto, dto);
     validateUploadedFiles(files);

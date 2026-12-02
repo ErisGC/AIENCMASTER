@@ -1,6 +1,6 @@
 import { createSign } from "crypto";
 
-import { Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Repository } from "typeorm";
 
@@ -13,6 +13,7 @@ import {
 import {
   decideDelivery,
   effectiveNotificationPrefs,
+  fechaDeCursor,
   type NotificationCategory,
 } from "./members.rules";
 
@@ -291,8 +292,12 @@ export class MemberNotificationsService {
       .where(`n."memberId" = :memberId`, { memberId })
       .orderBy(`n."createdAt"`, "DESC")
       .limit(Math.min(Math.max(limit, 1), 100));
-    if (before)
-      qb.andWhere(`n."createdAt" < :before`, { before: new Date(before) });
+    if (before) {
+      // Una fecha inválida llegaba a Postgres y salía un 500.
+      const antes = fechaDeCursor(before);
+      if (!antes) throw new BadRequestException("Fecha no válida.");
+      qb.andWhere(`n."createdAt" < :before`, { before: antes });
+    }
     const items = await qb.getMany();
     return items.map((n) => ({
       id: n.id,

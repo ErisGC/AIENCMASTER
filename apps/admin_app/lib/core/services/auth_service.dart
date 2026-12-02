@@ -45,14 +45,24 @@ class AuthService {
       );
     } on ApiException catch (e) {
       // El teléfono es de otra cuenta (por ejemplo, alguien probó una
-      // invitación en él y luego entra la suya). Esta cuenta recibe una
-      // identidad propia y se intenta una vez más: no hereda ninguna
-      // confianza, así que ese ingreso igual tiene que aprobarse.
-      final raw = e.raw;
-      final msg = raw is Map ? '${raw['message']}' : '';
-      if (e.statusCode != 409 || !msg.contains('otra cuenta')) rethrow;
+      // invitación en él y luego entra la suya), o su identidad guardada ya
+      // no tiene la llave que la API le dio a este dispositivo. Esta cuenta
+      // recibe una identidad propia y se intenta una vez más: no hereda
+      // ninguna confianza, así que ese ingreso igual tiene que aprobarse.
+      if (!pideIdentidadNueva(e)) rethrow;
       return _login(username, password, await _device.newDeviceIdFor(username));
     }
+  }
+
+  /// La API rechazó la identidad de este dispositivo y hay que presentarse
+  /// con una nueva (que pasa por la aprobación normal): un 409 con el código
+  /// `DEVICE_KEY_REQUIRED` o con el texto "otra cuenta" de versiones previas.
+  static bool pideIdentidadNueva(ApiException e) {
+    if (e.statusCode != 409) return false;
+    final raw = e.raw;
+    if (raw is! Map) return false;
+    if (raw['code'] == 'DEVICE_KEY_REQUIRED') return true;
+    return '${raw['message']}'.contains('otra cuenta');
   }
 
   Future<SessionResponse> _login(
@@ -102,11 +112,27 @@ class AuthService {
   /// a un token incorrecto o incompleto se le respondía "esta invitación
   /// expiró", que es falso y desorienta.
   Future<InvitationPreview> previewInvitation(String token) async {
+    return (await revisarInvitacion(token)).vista;
+  }
+
+  /// Igual que [previewInvitation], y además quién creó la invitación si el
+  /// servidor lo informa (`invitedByName`). La pantalla lo muestra para que
+  /// el invitado confirme que la invitación es la que esperaba, sobre todo
+  /// cuando llegó por un enlace (que otra app pudo haber abierto).
+  Future<({InvitationPreview vista, String? invitadoPor})> revisarInvitacion(
+    String token,
+  ) async {
     final data = await _api.getJson<Map<String, dynamic>>(
       '/admin/auth/invitations/preview',
       query: {'token': token.trim()},
     );
-    return InvitationPreview.fromJson(data);
+    final quien = data['invitedByName'];
+    return (
+      vista: InvitationPreview.fromJson(data),
+      invitadoPor: quien is String && quien.trim().isNotEmpty
+          ? quien.trim()
+          : null,
+    );
   }
 
   Future<Map<String, dynamic>> acceptInvitation(

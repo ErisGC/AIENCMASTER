@@ -26,6 +26,7 @@ import '../member_models.dart';
 import '../member_widgets.dart';
 import '../bloqueo_hermanos.dart';
 import '../muro_almacen.dart';
+import '../../core/security/pantalla_segura.dart';
 
 const _azulLeido = Color(0xFF2E9BE6);
 
@@ -37,6 +38,11 @@ class ChatsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final motor = Locator.chat;
+    // La lista de chats no sale en capturas ni en la vista de Recientes.
+    return ZonaSegura(child: _lista(context, motor));
+  }
+
+  Widget _lista(BuildContext context, ChatEngine motor) {
     return ListenableBuilder(
       listenable: motor,
       builder: (context, _) {
@@ -66,6 +72,25 @@ class ChatsTab extends StatelessWidget {
         final archivados = motor.chats.where((c) => c.archivado).toList();
         final cabecera = <Widget>[
           if (motor.sinRed) const AvisoSinConexion(texto: 'Sin conexión. Ves tus chats como estaban.'),
+          if (motor.avisoCuenta != null)
+            _AvisoChat(
+              key: const ValueKey('aviso-telefono-nuevo'),
+              icono: Icons.phonelink_lock_rounded,
+              texto: motor.avisoCuenta!,
+              accion: 'Revisar',
+              alAccion: () {
+                unawaited(motor.descartarAvisoCuenta());
+                context.push('/m/ajustes/seguridad');
+              },
+              alCerrar: () => unawaited(motor.descartarAvisoCuenta()),
+            ),
+          if (motor.almacenVolatil)
+            const _AvisoChat(
+              key: ValueKey('aviso-sin-guardado-seguro'),
+              icono: Icons.lock_open_rounded,
+              texto: 'Este teléfono no permitió guardar tus mensajes de forma segura. '
+                  'Los ves mientras la app esté abierta, pero al cerrarla no quedarán guardados.',
+            ),
           if (archivados.isNotEmpty) _FilaArchivados(chats: archivados),
         ];
         return RefreshIndicator(
@@ -105,6 +130,48 @@ class ChatsTab extends StatelessWidget {
       },
     );
   }
+}
+
+/// Aviso arriba de la lista de chats (teléfono nuevo en la cuenta, chat que
+/// no se puede guardar).
+class _AvisoChat extends StatelessWidget {
+  const _AvisoChat({super.key, required this.icono, required this.texto, this.accion, this.alAccion, this.alCerrar});
+  final IconData icono;
+  final String texto;
+  final String? accion;
+  final VoidCallback? alAccion;
+  final VoidCallback? alCerrar;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        decoration: BoxDecoration(color: GemPalette.topazWeak, borderRadius: BorderRadius.circular(12)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(icono, size: 18, color: GemPalette.topazText),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(texto, style: TextStyle(fontSize: 13, color: GemPalette.topazText, height: 1.35)),
+              if (accion != null && alAccion != null)
+                TextButton(
+                  onPressed: alAccion,
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                  child: Text(accion!),
+                ),
+            ]),
+          ),
+          if (alCerrar != null)
+            IconButton(
+              tooltip: 'Cerrar el aviso',
+              icon: Icon(Icons.close_rounded, size: 18, color: GemPalette.topazText),
+              onPressed: alCerrar,
+            ),
+        ]),
+      );
 }
 
 /// Los chats de la lista principal o de Archivados. El que se está pasando
@@ -997,7 +1064,11 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
     final ms = DateTime.now().difference(desde).inMilliseconds;
-    if (ms < 800) return;
+    if (ms < 800) {
+      // Muy corta para mandarla: tampoco se queda en el teléfono.
+      unawaited(File(ruta).delete().then((_) {}, onError: (_) {}));
+      return;
+    }
     final tam = await _tamanoDe(ruta);
     SonidosChat.alEnviar();
     await _m.enviar(widget.chatId, tipo: 'audio', media: {'local': ruta, 'name': 'nota.m4a', 'duracion': ms, 'size': ?tam});
@@ -1222,10 +1293,34 @@ class _Burbuja extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (m.tipo == 'sistema') {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Text(m.texto ?? '', textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: GemPalette.textMuted)),
-      );
+      final linea = Text(m.texto ?? '', textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: GemPalette.textMuted));
+      // Cambió el código de seguridad de alguien: al tocarlo se abre la
+      // verificación con esa persona.
+      if (m.aviso == MensajeLocal.avisoCodigo) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Center(
+            child: InkWell(
+              key: ValueKey('aviso-codigo-${m.id}'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => NumeroSeguridadScreen(
+                  miembro: MiembroChat(id: m.autorId, displayName: nombre.isEmpty ? 'este hermano' : nombre, admin: false),
+                ),
+              )),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.shield_outlined, size: 15, color: GemPalette.textMuted),
+                  const SizedBox(width: 6),
+                  Flexible(child: linea),
+                ]),
+              ),
+            ),
+          ),
+        );
+      }
+      return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: linea);
     }
     final mio = m.mio;
     final fondo = mio ? GemPalette.sapphire.withValues(alpha: 0.14) : GemPalette.surface;
@@ -1345,7 +1440,7 @@ class _DescifradoState extends State<_Descifrado> {
     if (media == null) return;
     if (Ajustes.I.ahorroDatos && widget.porBajar != null) {
       // Lo que ya está en el teléfono se abre solo; lo demás, al tocarlo.
-      Locator.chat.archivoEnTelefono(media, widget.m.id).then((ya) {
+      Locator.chat.archivoEnTelefono(widget.m).then((ya) {
         if (!mounted) return;
         if (ya) {
           _cargar();
@@ -1361,9 +1456,8 @@ class _DescifradoState extends State<_Descifrado> {
   }
 
   void _cargar() {
-    final media = widget.m.media;
-    if (media == null) return;
-    Locator.chat.archivo(media, widget.m.id).then((b) {
+    if (widget.m.media == null) return;
+    Locator.chat.archivo(widget.m).then((b) {
       if (mounted) setState(() => _b = b);
     }).catchError((Object _) {
       if (mounted) setState(() => _error = true);
@@ -1442,13 +1536,15 @@ class _Archivo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final nombre = m.media?['name'] as String? ?? 'Documento';
+    // El nombre lo puso quien lo mandó: se limpia antes de mostrarlo y de
+    // ofrecerlo al guardar (sin carpetas ni caracteres raros).
+    final nombre = ChatEngine.nombreSeguro(m.media?['name'] as String?);
     final tam = (m.media?['size'] as num?)?.toInt() ?? 0;
     // Los documentos nunca se bajan solos: solo al tocarlos.
     return InkWell(
       onTap: () async {
         try {
-          final b = await Locator.chat.archivo(m.media!, m.id);
+          final b = await Locator.chat.archivo(m);
           await FilePicker.platform.saveFile(fileName: nombre, bytes: b);
         } catch (e) {
           if (context.mounted) avisar(context, 'No se pudo guardar el documento.');
@@ -1516,7 +1612,7 @@ class _NotaDeVozState extends State<_NotaDeVoz> {
     if (_p == null) {
       setState(() => _cargando = true);
       try {
-        final b = await Locator.chat.archivo(widget.m.media!, widget.m.id);
+        final b = await Locator.chat.archivo(widget.m);
         final p = AudioPlayer();
         await p.setAudioSource(_FuenteEnMemoria(b));
         p.playerStateStream.listen((_) {
@@ -1877,7 +1973,8 @@ class NumeroSeguridadScreen extends StatefulWidget {
 }
 
 class _NumeroSeguridadScreenState extends State<NumeroSeguridadScreen> {
-  // Se calcula una vez (no en cada redibujo). No se guarda en ningún lado.
+  // Se calcula una vez (no en cada redibujo), con la lista de teléfonos al
+  // día de los dos. No se guarda en ningún lado.
   late final Future<String?> _numero = Locator.chat.numeroDeSeguridadCon(widget.miembro.id);
 
   @override
@@ -1895,9 +1992,17 @@ class _NumeroSeguridadScreenState extends State<NumeroSeguridadScreen> {
           final grupos = n.split(' ');
           return ListView(padding: const EdgeInsets.all(24), children: [
             Text(
-              'Si en el teléfono de ${widget.miembro.displayName} aparecen los mismos números, nadie se metió en medio de su conversación.',
+              'Compárenlo en persona. Si en el teléfono de ${widget.miembro.displayName} aparecen los mismos números, '
+              'sus mensajes llegan solo a los teléfonos de los dos y a ningún otro.',
               textAlign: TextAlign.center,
               style: TextStyle(color: GemPalette.textMuted, height: 1.45),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'El número cambia cuando alguno de los dos entra desde otro teléfono o reinstala la app. '
+              'Si cambió y no sabes por qué, vuelvan a compararlo antes de seguir hablando de algo privado.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: GemPalette.textMuted, height: 1.45),
             ),
             const SizedBox(height: 24),
             Wrap(

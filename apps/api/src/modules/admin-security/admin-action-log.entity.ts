@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -11,6 +12,8 @@ import { AdminAccount } from "./admin-account.entity";
 import { AdminDevice } from "./admin_device.entity";
 
 @Entity("admin_action_logs")
+@Index("IDX_admin_action_logs_created", ["createdAt"])
+@Index("IDX_admin_action_logs_type_created", ["actionType", "createdAt"])
 export class AdminActionLog {
   @PrimaryGeneratedColumn("uuid")
   id!: string;

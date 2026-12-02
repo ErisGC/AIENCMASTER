@@ -697,11 +697,26 @@ export class ReportsService {
     }
   }
 
+  /**
+   * Documento que el actor puede ver: debe poder leer el informe en su iglesia
+   * ACTUAL y, además, ser el principal o quien lo subió.
+   *
+   * Antes sólo se miraba quién lo subió: alguien a quien le quitaban la
+   * iglesia (o el informe pasaba a otra) seguía pidiendo enlaces de descarga
+   * y podía borrar para siempre los comprobantes de esa iglesia.
+   */
   private async documentoVisible(
     reportId: string,
     documentId: string,
     actor: AdminAccount,
   ) {
+    let report: Report;
+    try {
+      report = await this.findOne(reportId, actor);
+    } catch {
+      // Mismo error que si no existiera: no se confirma nada.
+      throw new NotFoundException("Documento no encontrado");
+    }
     const doc = await this.documentRepo.findOne({
       where: { id: documentId, reportId },
     });
@@ -709,7 +724,7 @@ export class ReportsService {
     if (!doc || !this.puedeVerDocumento(actor, doc)) {
       throw new NotFoundException("Documento no encontrado");
     }
-    return doc;
+    return { report, doc };
   }
 
   /** Enlace para abrir el documento. Vence a los cinco minutos. */
@@ -718,7 +733,7 @@ export class ReportsService {
     documentId: string,
     actor: AdminAccount,
   ) {
-    const doc = await this.documentoVisible(reportId, documentId, actor);
+    const { doc } = await this.documentoVisible(reportId, documentId, actor);
     const { url, expiresAt } = this.cloudinary.privateDownloadUrl(
       doc.publicId,
       300,
@@ -736,7 +751,14 @@ export class ReportsService {
     documentId: string,
     actor: AdminAccount,
   ) {
-    const doc = await this.documentoVisible(reportId, documentId, actor);
+    const { report, doc } = await this.documentoVisible(
+      reportId,
+      documentId,
+      actor,
+    );
+    // Borrar exige lo mismo que adjuntar o borrar el informe: el permiso de
+    // informes sobre la iglesia. Quien quedó sólo con lectura ya no borra.
+    await this.assertSubmitScope(actor, report.churchId);
     const publicId = doc.publicId;
     const fileName = doc.fileName;
     await this.documentRepo.remove(doc);

@@ -15,6 +15,7 @@ import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/fluidez.dart';
 import '../ajustes_cuenta.dart';
 import '../bloqueo_hermanos.dart';
+import '../chat/chat_engine.dart' show ChatEngine, ClaveDeRespaldoIncorrecta, RespaldoAntiguo;
 import '../member_api.dart';
 import '../member_models.dart';
 import '../member_session.dart';
@@ -127,7 +128,7 @@ class MeTab extends StatelessWidget {
               _Fila(Icons.volume_off_outlined, 'Personas silenciadas', 'No ves sus publicaciones en el muro', '/m/ajustes/silenciados'),
             ]),
             _Grupo('Tu cuenta', [
-              _Fila(Icons.cloud_sync_outlined, 'Copia de seguridad del chat', 'Guardada con un PIN que solo tú sabes', '/m/ajustes/respaldo'),
+              _Fila(Icons.cloud_sync_outlined, 'Copia de seguridad del chat', 'Cifrada con una clave que solo tú sabes', '/m/ajustes/respaldo'),
               _Fila(Icons.manage_accounts_outlined, 'Cuenta', 'Contraseña, cerrar sesión, borrar la cuenta', '/m/ajustes/cuenta'),
               ListTile(
                 leading: const Icon(Icons.restart_alt_rounded),
@@ -983,7 +984,12 @@ class _BorrarCuentaDialogoState extends State<_BorrarCuentaDialogo> {
 
 /// Guardar y recuperar la copia cifrada del chat. Las dos esperan al
 /// servidor: guardar, porque la persona necesita saber que la copia existe;
-/// recuperar, porque necesita los datos y validar el PIN.
+/// recuperar, porque necesita los datos y comprobar las claves.
+///
+/// Pide dos cosas: la contraseña de la cuenta, que el servidor comprueba
+/// antes de entregar o reemplazar la copia (y limita los intentos), y la
+/// clave de la copia, que nunca sale del teléfono y es la que de verdad la
+/// cifra.
 class RespaldoScreen extends StatefulWidget {
   const RespaldoScreen({super.key});
 
@@ -992,40 +998,81 @@ class RespaldoScreen extends StatefulWidget {
 }
 
 class _RespaldoScreenState extends State<RespaldoScreen> {
-  final _pin = TextEditingController();
+  final _contrasena = TextEditingController();
+  final _clave = TextEditingController();
+  final _repetir = TextEditingController();
 
   /// Qué se está haciendo: 'guardar', 'recuperar' o null.
   String? _trabajando;
 
+  /// Lo que salió mal la última vez, bajo los campos.
+  String? _error;
+
   @override
   void dispose() {
-    _pin.dispose();
+    _contrasena.dispose();
+    _clave.dispose();
+    _repetir.dispose();
     super.dispose();
+  }
+
+  String? _revisar(bool guardar) {
+    if (_contrasena.text.isEmpty) return 'Escribe la contraseña de tu cuenta.';
+    final clave = _clave.text.trim();
+    if (clave.isEmpty) return 'Escribe la clave de la copia.';
+    if (!guardar) return null;
+    final problema = ChatEngine.problemaDeClaveRespaldo(clave);
+    if (problema != null) return problema;
+    if (_repetir.text.trim() != clave) return 'Las dos claves de la copia no coinciden.';
+    return null;
   }
 
   Future<void> _hacer(bool guardar) async {
     if (_trabajando != null) return;
-    final pin = _pin.text.trim();
-    if (pin.length < 6 || !RegExp(r'^\d+$').hasMatch(pin)) {
-      avisar(context, 'El PIN debe tener al menos 6 números.');
+    final problema = _revisar(guardar);
+    if (problema != null) {
+      setState(() => _error = problema);
       return;
     }
-    setState(() => _trabajando = guardar ? 'guardar' : 'recuperar');
+    final contrasena = _contrasena.text;
+    final clave = _clave.text.trim();
+    setState(() {
+      _error = null;
+      _trabajando = guardar ? 'guardar' : 'recuperar';
+    });
     try {
       if (guardar) {
-        await Sincronia.I.seguir(Locator.chat.respaldar(pin), silencioso: true);
-        if (mounted) avisar(context, 'Copia guardada. Sin este PIN nadie la puede abrir, ni la AIENC.');
+        await Sincronia.I.seguir(Locator.chat.respaldar(contrasena: contrasena, clave: clave), silencioso: true);
+        _limpiar();
+        if (mounted) avisar(context, 'Copia guardada. Sin la clave de la copia nadie la puede abrir, ni la AIENC.');
       } else {
-        final n = await Sincronia.I.seguir(Locator.chat.restaurar(pin), silencioso: true);
+        final n = await Sincronia.I.seguir(Locator.chat.restaurar(contrasena: contrasena, clave: clave), silencioso: true);
+        _limpiar();
         if (mounted) avisar(context, n == 0 ? 'Todo estaba al día.' : 'Se recuperaron $n mensajes.');
       }
     } on MemberApiException catch (e) {
-      if (mounted) avisar(context, e.status == 404 ? 'No tienes copia guardada.' : e.message);
+      final texto = switch (e.status) {
+        403 => 'La contraseña no es correcta.',
+        429 => e.message,
+        404 when !guardar => 'No tienes copia guardada.',
+        _ => e.message,
+      };
+      if (mounted) setState(() => _error = texto);
+    } on RespaldoAntiguo catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } on ClaveDeRespaldoIncorrecta catch (e) {
+      if (mounted) setState(() => _error = e.toString());
     } catch (_) {
-      if (mounted) avisar(context, guardar ? 'No se pudo guardar la copia.' : 'El PIN no es el correcto.');
+      if (mounted) setState(() => _error = guardar ? 'No se pudo guardar la copia.' : 'No se pudo recuperar la copia.');
     } finally {
       if (mounted) setState(() => _trabajando = null);
     }
+  }
+
+  void _limpiar() {
+    _contrasena.clear();
+    _clave.clear();
+    _repetir.clear();
   }
 
   Widget _progreso() => const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2));
@@ -1038,19 +1085,63 @@ class _RespaldoScreenState extends State<RespaldoScreen> {
       body: ListView(padding: const EdgeInsets.all(20), children: [
         Text(
           'Tus mensajes solo existen en tu teléfono. Si lo pierdes o cambias de teléfono, '
-          'puedes recuperarlos con esta copia, que se guarda cifrada con un PIN que solo tú sabes. '
-          'Si olvidas el PIN, la copia no se puede abrir: así funciona el cifrado de punta a punta.',
+          'puedes recuperarlos con esta copia.',
+          style: TextStyle(color: GemPalette.textMuted, height: 1.5),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'La copia se cifra en tu teléfono con una clave que tú eliges y que nunca se envía. '
+          'Sin esa clave la copia no se puede abrir: ni tú, ni la AIENC, ni nadie. Anótala en un lugar seguro.',
+          style: TextStyle(color: GemPalette.textPrimary, fontWeight: FontWeight.w600, height: 1.5),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'Para guardar o recuperar la copia también te pedimos la contraseña de tu cuenta.',
           style: TextStyle(color: GemPalette.textMuted, height: 1.5),
         ),
         const SizedBox(height: 18),
         TextField(
-          controller: _pin,
-          keyboardType: TextInputType.number,
+          key: const ValueKey('respaldo-contrasena'),
+          controller: _contrasena,
           obscureText: true,
-          maxLength: 12,
           enabled: !ocupado,
-          decoration: const InputDecoration(labelText: 'PIN de la copia (6 números o más)'),
+          autofillHints: const [AutofillHints.password],
+          decoration: const InputDecoration(labelText: 'Contraseña de tu cuenta'),
         ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('respaldo-clave'),
+          controller: _clave,
+          obscureText: true,
+          enabled: !ocupado,
+          maxLength: 128,
+          decoration: const InputDecoration(
+            labelText: 'Clave de la copia',
+            helperText: 'Al menos 8 caracteres: letras, números o ambos.',
+            helperMaxLines: 2,
+          ),
+        ),
+        const SizedBox(height: 4),
+        TextField(
+          key: const ValueKey('respaldo-repetir'),
+          controller: _repetir,
+          obscureText: true,
+          enabled: !ocupado,
+          maxLength: 128,
+          decoration: const InputDecoration(
+            labelText: 'Repite la clave de la copia',
+            helperText: 'Solo al guardar una copia nueva.',
+            helperMaxLines: 2,
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _error!,
+            key: const ValueKey('respaldo-error'),
+            style: TextStyle(color: GemPalette.danger, fontWeight: FontWeight.w600),
+          ),
+        ],
         const SizedBox(height: 10),
         FilledButton.icon(
           onPressed: ocupado ? null : () => _hacer(true),

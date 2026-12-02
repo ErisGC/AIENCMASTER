@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' show Argon2id, SecretKey;
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../security/llave_dispositivo.dart';
 
 /// Protección local de la app: huella (biometría del teléfono) y/o PIN.
 ///
@@ -12,12 +15,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// se le cierra la sesión por inactividad. La trazabilidad de quién hace qué
 /// la cubre la auditoría del servidor, no el bloqueo local.
 ///
-/// Endurecimiento del PIN:
-///   - Se guarda como SHA-256 salado e iterado (no en claro, no FNV débil).
+/// Endurecimiento del PIN (formato actual, "v2"):
+///   - El PIN pasa por Argon2id (19 MiB, 2 pasadas, los mismos parámetros
+///     del respaldo del chat) y el resultado se mezcla con la llave de este
+///     teléfono ([LlaveDispositivo], guardada en el Keystore / Keychain).
+///     Con solo copiar los archivos de la app no se puede probar PIN por PIN
+///     fuera del teléfono: falta esa llave.
 ///   - Throttling local: tras varios fallos se bloquea con espera escalada,
 ///     para frenar fuerza bruta sobre el dispositivo.
-///   - Las cookies HttpOnly están en cookie_jar (archivos dentro del sandbox
-///     del app), inaccesibles para otras apps.
+///   - El formato anterior (SHA-256 iterado 20 000 veces, sin llave del
+///     teléfono) se sigue leyendo y se cambia solo al primer desbloqueo.
+///
 /// Cómo protege el usuario la app. Es la ÚNICA fuente de verdad: antes se
 /// deducía de "¿hay PIN?" + "¿biometría activa?" por separado, y eso permitía
 /// estados contradictorios (elegir huella pero seguir con PIN guardado, con lo
@@ -29,13 +37,57 @@ enum LockMode {
   /// PIN de 6 dígitos. Las cookies se cifran en reposo con su llave.
   pin,
 
-  /// Huella/rostro del teléfono. Las cookies quedan en el sandbox sin cifrar
-  /// (mismo caso que `none`), y la huella controla el acceso a la app.
+  /// Huella/rostro del teléfono. Las cookies se cifran con la llave del
+  /// teléfono y la huella controla el acceso a la app.
   bio,
 }
 
+/// Con qué están cifradas en disco las cookies de la sesión de administración.
+enum FormatoCookies {
+  /// En claro (versiones anteriores, o teléfono sin almacén seguro).
+  plano,
+
+  /// Con la llave del teléfono (modos huella y sin protección).
+  dispositivo,
+
+  /// Con la llave del PIN (la del formato que tenga el verificador).
+  pin,
+}
+
+/// Convierte el PIN en 32 bytes de secreto. Lento a propósito.
+typedef DerivarPin = Future<List<int>> Function(String pin, List<int> sal);
+
 class LocalAuthService {
-  LocalAuthService();
+  LocalAuthService({DerivarPin? derivarPin, LlaveDispositivo? llave})
+    : _derivarPin = derivarPin,
+      _llave = llave;
+
+  final DerivarPin? _derivarPin;
+  final LlaveDispositivo? _llave;
+
+  /// Parámetros de Argon2id para el PIN: memoria en KiB, pasadas y
+  /// paralelismo. Son los mínimos que recomienda OWASP y los mismos que usa
+  /// el respaldo del chat. En un teléfono tarda unas décimas de segundo.
+  static const argon2Memoria = 19456;
+  static const argon2Pasadas = 2;
+  static const argon2Paralelismo = 1;
+
+  /// Derivación del PIN que usa la app. Las pruebas pueden poner una rápida.
+  static DerivarPin derivarPinPredeterminado = argon2id;
+
+  static Future<List<int>> argon2id(String pin, List<int> sal) async {
+    final llave = await Argon2id(
+      memory: argon2Memoria,
+      parallelism: argon2Paralelismo,
+      iterations: argon2Pasadas,
+      hashLength: 32,
+    ).deriveKey(secretKey: SecretKey(utf8.encode(pin)), nonce: sal);
+    return llave.extractBytes();
+  }
+
+  /// Prefijo del verificador del PIN en el formato actual.
+  static const _prefijoV2 = 'v2:';
+  static const _kFormatoCookies = 'cookie_jar_formato';
 
   static const _kPinHash = 'local_pin_hash';
   static const _kPinSalt = 'local_pin_salt';
@@ -62,8 +114,9 @@ class LocalAuthService {
 
   final LocalAuthentication _bio = LocalAuthentication();
 
-  /// Iteraciones del KDF. Suficiente para encarecer la fuerza bruta sin
-  /// retrasar perceptiblemente el desbloqueo legítimo.
+  /// Iteraciones del formato ANTERIOR del PIN (SHA-256 encadenado). Solo se
+  /// usa para leer PIN guardados por versiones previas y para los teléfonos
+  /// sin almacén seguro; no aguanta fuerza bruta fuera del teléfono.
   static const _iterations = 20000;
 
   /// A partir de este número de fallos consecutivos empieza el bloqueo.
@@ -163,6 +216,48 @@ class LocalAuthService {
     await p.remove(_kPinSalt);
     await p.remove(_kPinFails);
     await p.remove(_kPinLockUntil);
+    _memo = null;
+  }
+
+  /* ── Llave del teléfono y formato de las cookies ── */
+
+  /// La llave de este teléfono (Keystore / Keychain), o null si el almacén
+  /// seguro no responde.
+  Future<List<int>?> llaveDispositivo() =>
+      (_llave ?? LlaveDispositivo.I).obtener();
+
+  /// Con qué están cifradas hoy las cookies en disco. Si nunca se anotó
+  /// (versiones anteriores) se deduce del estado viejo y se anota de una vez,
+  /// antes de que algo lo cambie: con PIN y sal, cifradas con la llave del
+  /// PIN; con el PIN más antiguo (sin sal) o sin PIN, en claro.
+  Future<FormatoCookies> formatoCookies() async {
+    final p = await _prefs;
+    switch (p.getString(_kFormatoCookies)) {
+      case 'plano':
+        return FormatoCookies.plano;
+      case 'dispositivo':
+        return FormatoCookies.dispositivo;
+      case 'pin':
+        return FormatoCookies.pin;
+    }
+    final conPin = await lockMode() == LockMode.pin;
+    final deducido = conPin && p.getString(_kPinSalt) != null
+        ? FormatoCookies.pin
+        : FormatoCookies.plano;
+    await p.setString(_kFormatoCookies, deducido.name);
+    return deducido;
+  }
+
+  Future<void> fijarFormatoCookies(FormatoCookies formato) async {
+    final p = await _prefs;
+    await p.setString(_kFormatoCookies, formato.name);
+  }
+
+  /// ¿El PIN guardado ya está en el formato actual (Argon2id + llave del
+  /// teléfono)?
+  Future<bool> pinActualizado() async {
+    final p = await _prefs;
+    return p.getString(_kPinHash)?.startsWith(_prefijoV2) ?? false;
   }
 
   /// Marca que el usuario acaba de escribir su contraseña (login o re-confirmación).
@@ -182,11 +277,22 @@ class LocalAuthService {
     return elapsed > passwordMaxAge.inMilliseconds;
   }
 
+  /// Guarda un PIN nuevo (con sal nueva). Con la llave del teléfono queda en
+  /// el formato actual; si el almacén seguro no responde, en el anterior,
+  /// para no dejar a nadie sin poder entrar.
   Future<void> setPin(String pin) async {
     final p = await _prefs;
     final salt = _generateSalt();
+    final kd = await llaveDispositivo();
+    final String verificador;
+    if (kd != null) {
+      final secreto = await _secretoPin(pin, salt);
+      verificador = _prefijoV2 + base64Url.encode(_mezclar(kd, 'verificador', secreto));
+    } else {
+      verificador = _kdf(pin, salt);
+    }
     await p.setString(_kPinSalt, salt);
-    await p.setString(_kPinHash, _kdf(pin, salt));
+    await p.setString(_kPinHash, verificador);
     await p.remove(_kPinFails);
     await p.remove(_kPinLockUntil);
   }
@@ -202,13 +308,26 @@ class LocalAuthService {
     if (stored == null) return false;
 
     final salt = p.getString(_kPinSalt);
-    final matches = salt == null
-        // Migración: PIN antiguo guardado con FNV-1a sin sal.
-        ? stored == _legacyHash(pin)
-        : _constantTimeEquals(stored, _kdf(pin, salt));
+    final bool matches;
+    if (salt == null) {
+      // Migración: PIN antiguo guardado con FNV-1a sin sal.
+      matches = stored == _legacyHash(pin);
+    } else if (stored.startsWith(_prefijoV2)) {
+      final kd = await llaveDispositivo();
+      // Sin la llave del teléfono no hay forma de comprobarlo. No cuenta
+      // como intento fallido: no es culpa de quien escribe.
+      if (kd == null) return false;
+      final secreto = await _secretoPin(pin, salt);
+      final esperado = _prefijoV2 + base64Url.encode(_mezclar(kd, 'verificador', secreto));
+      matches = _constantTimeEquals(stored, esperado);
+    } else {
+      matches = _constantTimeEquals(stored, _kdf(pin, salt));
+    }
 
     if (matches) {
-      // Éxito: si venía del formato viejo, re-hashea con sal.
+      // Éxito: si venía del formato más viejo (sin sal), se vuelve a guardar.
+      // El paso del formato con sal al actual lo hace AuthState al
+      // desbloquear, porque también tiene que cambiar la llave de las cookies.
       if (salt == null) await setPin(pin);
       await p.remove(_kPinFails);
       await p.remove(_kPinLockUntil);
@@ -225,17 +344,24 @@ class LocalAuthService {
   }
 
   /// Deriva una llave AES-256 (32 bytes) a partir del PIN para cifrar el
-  /// cookie jar en reposo. Usa un prefijo de dominio distinto al del hash de
-  /// autenticación, de modo que la llave de cifrado y el verificador del PIN
-  /// nunca coinciden aunque compartan la sal.
+  /// cookie jar en reposo, en el formato del PIN guardado:
+  ///   - Actual: HMAC con la llave del teléfono sobre Argon2id(PIN). Usa una
+  ///     etiqueta distinta a la del verificador, así que la llave de cifrado
+  ///     y el verificador nunca coinciden.
+  ///   - Anterior: SHA-256 iterado con prefijo propio (se sigue leyendo para
+  ///     poder pasar las cookies al formato actual sin cerrar la sesión).
   ///
-  /// Devuelve `null` si no hay sal guardada (PIN heredado sin sal): en ese
-  /// caso el cookie jar se mantiene en claro hasta que el PIN se re-guarde
-  /// con sal (lo hace [verifyPin] al migrar) o el usuario reconfigure el PIN.
+  /// Devuelve `null` si no hay sal guardada (PIN heredado sin sal) o si el PIN
+  /// está en el formato actual y la llave del teléfono no responde.
   Future<List<int>?> deriveCookieKey(String pin) async {
     final p = await _prefs;
     final salt = p.getString(_kPinSalt);
     if (salt == null) return null;
+    if (p.getString(_kPinHash)?.startsWith(_prefijoV2) ?? false) {
+      final kd = await llaveDispositivo();
+      if (kd == null) return null;
+      return _mezclar(kd, 'cookies', await _secretoPin(pin, salt));
+    }
     List<int> data = utf8.encode('aienc-cookie-key:$salt:$pin');
     for (var i = 0; i < _iterations; i++) {
       data = sha256.convert(data).bytes;
@@ -290,9 +416,33 @@ class LocalAuthService {
     await p.remove(_kLockChoiceMade);
     await p.remove(_kLockMode);
     await p.remove(_kLastPasswordAt);
+    await p.remove(_kFormatoCookies);
+    _memo = null;
   }
 
   /* ── internos ── */
+
+  /// Último Argon2id calculado (sal + huella del PIN → secreto). Desbloquear
+  /// verifica el PIN y luego deriva la llave de las cookies con el mismo PIN:
+  /// sin esto se pagaría dos veces el cálculo lento.
+  ({String clave, List<int> secreto})? _memo;
+
+  Future<List<int>> _secretoPin(String pin, String salt) async {
+    final clave = base64Url.encode(sha256.convert(utf8.encode('$salt:$pin')).bytes);
+    final memo = _memo;
+    if (memo != null && memo.clave == clave) return memo.secreto;
+    final derivar = _derivarPin ?? derivarPinPredeterminado;
+    final secreto = await derivar(pin, base64Url.decode(salt));
+    _memo = (clave: clave, secreto: secreto);
+    return secreto;
+  }
+
+  /// HMAC-SHA256 con la llave del teléfono, separado por [etiqueta] para que
+  /// el verificador y la llave de las cookies nunca coincidan.
+  List<int> _mezclar(List<int> llaveTelefono, String etiqueta, List<int> secreto) =>
+      Hmac(sha256, llaveTelefono)
+          .convert([...utf8.encode('aienc-pin-$etiqueta:'), ...secreto])
+          .bytes;
 
   Future<bool> _isLocked(SharedPreferences p) async {
     final until = p.getInt(_kPinLockUntil) ?? 0;

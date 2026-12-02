@@ -14,6 +14,7 @@ import {
   getDefaultAdminDeviceName,
   getPlatformName,
 } from '@/app/lib/admin-device';
+import { problemaContrasena, REGLA_CONTRASENA } from '@/app/lib/contrasena';
 import styles from '../auth.module.css';
 
 export default function AdminRootRecoveryPage() {
@@ -22,6 +23,8 @@ export default function AdminRootRecoveryPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [secret, setSecret] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [deviceName, setDeviceName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +47,22 @@ export default function AdminRootRecoveryPage() {
     e.preventDefault();
     if (submitting) return;
 
+    // Recuperar sin cambiar la contraseña deja entrar a quien la conociera:
+    // se exige una nueva, con la misma regla que la API.
+    const problema = problemaContrasena(newPassword);
+    if (problema) {
+      setError(problema);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('Las contraseñas nuevas no coinciden.');
+      return;
+    }
+    if (newPassword === password) {
+      setError('La nueva contraseña debe ser distinta de la actual.');
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -53,6 +72,7 @@ export default function AdminRootRecoveryPage() {
         secret,
         username,
         password,
+        newPassword,
         deviceId,
         deviceName,
         platform: getPlatformName(),
@@ -110,6 +130,37 @@ export default function AdminRootRecoveryPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
+                autoComplete="current-password"
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label>Nueva contraseña root</label>
+              <span className={styles.hint}>
+                {REGLA_CONTRASENA} Reemplaza a la actual: si alguien más la
+                conocía, deja de servirle.
+              </span>
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                minLength={10}
+                maxLength={128}
+                required
+                autoComplete="new-password"
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label>Confirmar nueva contraseña</label>
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                minLength={10}
+                maxLength={128}
+                required
+                autoComplete="new-password"
               />
             </div>
 

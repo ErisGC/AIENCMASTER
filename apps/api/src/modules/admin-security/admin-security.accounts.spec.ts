@@ -70,28 +70,32 @@ describe("AdminSecurityService — alta de administradores con iglesia", () => {
 
     // El alta comprueba que el username esté libre y que la iglesia exista;
     // al final relee la cuenta con sus asignaciones.
-    accountRepo.findOne.mockImplementation((opts: { where?: { id?: string } }) =>
-      opts?.where?.id
-        ? Promise.resolve({
-            id: "cuenta-nueva",
-            username: "pastor",
-            displayName: "Pastor",
-            role: AdminRole.ADMIN,
-            isActive: true,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-            churchAssignments: [
-              {
-                id: "asg-1",
-                churchId: CHURCH,
-                permissions: [...ALL_CHURCH_PERMISSIONS],
-                church: { name: "Iglesia Central" },
-              },
-            ],
-          })
-        : Promise.resolve(null),
+    accountRepo.findOne.mockImplementation(
+      (opts: { where?: { id?: string } }) =>
+        opts?.where?.id
+          ? Promise.resolve({
+              id: "cuenta-nueva",
+              username: "pastor",
+              displayName: "Pastor",
+              role: AdminRole.ADMIN,
+              isActive: true,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              churchAssignments: [
+                {
+                  id: "asg-1",
+                  churchId: CHURCH,
+                  permissions: [...ALL_CHURCH_PERMISSIONS],
+                  church: { name: "Iglesia Central" },
+                },
+              ],
+            })
+          : Promise.resolve(null),
     );
-    churchRepo.findOne.mockResolvedValue({ id: CHURCH, name: "Iglesia Central" });
+    churchRepo.findOne.mockResolvedValue({
+      id: CHURCH,
+      name: "Iglesia Central",
+    });
 
     const moduleRef = await Test.createTestingModule({
       providers: [

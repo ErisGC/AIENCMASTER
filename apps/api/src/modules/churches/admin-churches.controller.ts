@@ -11,7 +11,13 @@ import {
 } from "@nestjs/common";
 
 import { validateDto } from "../../common/validation/validate-dto";
-import { validateChurchImage } from "../../common/validation/file-validation";
+import {
+  MAX_IMAGE_BYTES,
+  esImagenPermitida,
+  validateChurchImage,
+  verifyMagicBytes,
+} from "../../common/validation/file-validation";
+import { leerMultipart } from "../../common/validation/multipart-reader";
 import { AdminAuditService } from "../admin-security/admin-audit.service";
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import type {
@@ -27,7 +33,7 @@ import {
   GlobalPermission,
 } from "../admin-security/permissions/permission.enums";
 import { PermissionsService } from "../admin-security/permissions/permissions.service";
-import { ChurchesService } from "./churches.service";
+import { ChurchesService, toPublicChurch } from "./churches.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchDto } from "./dto/update-church.dto";
 
@@ -77,6 +83,44 @@ function normalizeOptionalText(
   return normalized || emptyValue;
 }
 
+/**
+ * Formulario de una iglesia: hasta dos imágenes (principal y portada) de
+ * 10 MB, revisadas mientras llegan, y unos pocos campos de texto. Antes se
+ * guardaba en memoria cualquier archivo de cualquier campo bajo los topes
+ * globales antes de mirar nada.
+ */
+async function leerFormularioDeIglesia(req: AdminRequest) {
+  const { campos, archivos } = await leerMultipart(req, {
+    maxArchivos: 2,
+    maxBytesArchivo: MAX_IMAGE_BYTES,
+    maxCampos: 20,
+    maxBytesCampo: 8 * 1024,
+    camposDeArchivo: ["mainImage", "coverImage"],
+    topePorTipo: (mime) => (esImagenPermitida(mime) ? MAX_IMAGE_BYTES : null),
+    firmaValida: (cabecera, mime) => verifyMagicBytes(cabecera, mime),
+    mensajes: {
+      tipoNoPermitido: (mime) =>
+        `Solo se permiten imágenes para las iglesias (recibido: ${mime || "desconocido"}).`,
+      archivoGrande: (nombre) =>
+        nombre
+          ? `La imagen ${nombre} excede el tamaño máximo (10 MB).`
+          : "Una de las imágenes excede el tamaño máximo (10 MB).",
+      demasiadosArchivos: "Solo se admiten la imagen principal y la portada.",
+    },
+  });
+  const files: { mainImage?: IncomingFile; coverImage?: IncomingFile } = {};
+  for (const a of archivos) {
+    const incoming: IncomingFile = {
+      filename: a.filename,
+      mimetype: a.mimetype,
+      buffer: a.buffer,
+    };
+    if (a.fieldname === "mainImage") files.mainImage = incoming;
+    if (a.fieldname === "coverImage") files.coverImage = incoming;
+  }
+  return { rawFields: campos, files };
+}
+
 @Controller("admin/churches")
 @UseGuards(AdminOriginGuard, AdminAuthGuard, GlobalPermissionsGuard)
 export class AdminChurchesController {
@@ -86,14 +130,41 @@ export class AdminChurchesController {
     private readonly permissions: PermissionsService,
   ) {}
 
+  /**
+   * Todas las iglesias, con los campos privados (asistencia promedio,
+   * identificadores de Cloudinary, datos de una ficha reducida) sólo para
+   * quien gestiona todas las iglesias o para las iglesias asignadas. Antes
+   * cualquier administrador recibía la fila completa de todas; los clientes
+   * filtraban, pero el JSON ya llevaba todo.
+   */
   @Get()
-  findAll() {
-    return this.service.findAllForAdmin();
+  async findAll(@AdminAuth() actor: AuthenticatedAdminContext) {
+    const todas = await this.service.findAllForAdmin();
+    if (this.veTodo(actor)) return todas;
+    const propias = new Set(
+      await this.permissions.getAssignedChurchIds(actor.account),
+    );
+    return todas.map((c) => (propias.has(c.id) ? c : toPublicChurch(c)));
   }
 
   @Get(":id")
-  findOne(@Param("id", new ParseUUIDPipe({ version: "4" })) id: string) {
-    return this.service.findByIdForAdmin(id);
+  async findOne(
+    @Param("id", new ParseUUIDPipe({ version: "4" })) id: string,
+    @AdminAuth() actor: AuthenticatedAdminContext,
+  ) {
+    const iglesia = await this.service.findByIdForAdmin(id);
+    if (this.veTodo(actor)) return iglesia;
+    const propias = await this.permissions.getAssignedChurchIds(actor.account);
+    // La proyección pública en vez de un 403: los enlaces "abrir iglesia" del
+    // panel siguen funcionando; editar ya exige su propio permiso.
+    return propias.includes(id) ? iglesia : toPublicChurch(iglesia);
+  }
+
+  private veTodo(actor: AuthenticatedAdminContext): boolean {
+    return this.permissions.hasGlobalPermission(
+      actor.account,
+      GlobalPermission.MANAGE_CHURCHES,
+    );
   }
 
   @Post()
@@ -102,26 +173,7 @@ export class AdminChurchesController {
     @Req() req: AdminRequest,
     @AdminAuth() actor: AuthenticatedAdminContext,
   ) {
-    const rawFields: Record<string, string> = {};
-    const files: {
-      mainImage?: IncomingFile;
-      coverImage?: IncomingFile;
-    } = {};
-
-    for await (const part of req.parts()) {
-      if (part.type === "file") {
-        const incoming: IncomingFile = {
-          filename: part.filename,
-          mimetype: part.mimetype,
-          buffer: await part.toBuffer(),
-        };
-
-        if (part.fieldname === "mainImage") files.mainImage = incoming;
-        if (part.fieldname === "coverImage") files.coverImage = incoming;
-      } else {
-        rawFields[part.fieldname] = part.value as string;
-      }
-    }
+    const { rawFields, files } = await leerFormularioDeIglesia(req);
 
     const payload: Record<string, unknown> = {
       ...rawFields,
@@ -189,26 +241,7 @@ export class AdminChurchesController {
       );
     }
 
-    const rawFields: Record<string, string> = {};
-    const files: {
-      mainImage?: IncomingFile;
-      coverImage?: IncomingFile;
-    } = {};
-
-    for await (const part of req.parts()) {
-      if (part.type === "file") {
-        const incoming: IncomingFile = {
-          filename: part.filename,
-          mimetype: part.mimetype,
-          buffer: await part.toBuffer(),
-        };
-
-        if (part.fieldname === "mainImage") files.mainImage = incoming;
-        if (part.fieldname === "coverImage") files.coverImage = incoming;
-      } else {
-        rawFields[part.fieldname] = part.value as string;
-      }
-    }
+    const { rawFields, files } = await leerFormularioDeIglesia(req);
 
     const payload: Record<string, unknown> = { ...rawFields };
 

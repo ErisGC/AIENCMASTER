@@ -59,10 +59,21 @@ async function main() {
   ));
 
   const databaseUrl = process.env.DATABASE_URL?.trim();
-  const client = databaseUrl
+  // Misma regla de TLS que la API (src/modules/admin-security/database-tls.ts):
+  // certificado de la base verificado. Antes este script se conectaba con
+  // rejectUnauthorized:false, justo el que borra todas las cuentas.
+  let tls = null;
+  if (databaseUrl) {
+    require("ts-node").register({ transpileOnly: true });
+    const { opcionesTlsDeBaseDeDatos } = require(
+      path.resolve(__dirname, "../src/modules/admin-security/database-tls.ts"),
+    );
+    tls = opcionesTlsDeBaseDeDatos(databaseUrl);
+  }
+  const client = tls
     ? new Client({
-        connectionString: databaseUrl,
-        ssl: { rejectUnauthorized: false },
+        connectionString: tls.url,
+        ssl: tls.ssl,
       })
     : new Client({
         host: process.env.DB_HOST,

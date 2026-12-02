@@ -1,4 +1,5 @@
 import {
+  AfterLoad,
   Column,
   Entity,
   JoinColumn,
@@ -6,6 +7,7 @@ import {
   PrimaryGeneratedColumn,
 } from "typeorm";
 
+import { CloudinaryService } from "../cloudinary/cloudinary.service";
 import { ChurchAnnouncement } from "./church-announcement.entity";
 
 @Entity("church_announcement_attachments")
@@ -36,4 +38,26 @@ export class ChurchAnnouncementAttachment {
   })
   @JoinColumn()
   announcement!: ChurchAnnouncement;
+
+  /** Enlaces firmados (ver AnnouncementAttachment). No son columnas. */
+  previewUrl?: string | null;
+  downloadUrl?: string | null;
+
+  @AfterLoad()
+  firmarVariantes() {
+    this.previewUrl =
+      this.format === "pdf"
+        ? CloudinaryService.urlFirmada(
+            this.publicId,
+            this.resourceType,
+            "vistaPreviaPdf",
+          )
+        : null;
+    this.downloadUrl = CloudinaryService.urlFirmada(
+      this.publicId,
+      this.resourceType,
+      "descarga",
+      this.format,
+    );
+  }
 }

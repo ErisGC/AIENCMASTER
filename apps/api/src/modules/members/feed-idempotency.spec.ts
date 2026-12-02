@@ -12,7 +12,6 @@ import {
   type MemberPost,
   type MemberReport,
 } from "./members.entities";
-import type { MembersService } from "./members.service";
 
 const ANA = { id: "ana", churchId: "iglesia-1", displayName: "Ana" } as Member;
 const ID = "11111111-0000-4000-8000-000000000001";
@@ -47,7 +46,6 @@ function muro(opts: {
     {} as Repository<MemberReport>,
     { query, transaction } as unknown as DataSource,
     { uploadToFolder: subir, delete: borrar } as unknown as CloudinaryService,
-    {} as MembersService,
     { notify: jest.fn() } as unknown as MemberNotificationsService,
   );
   const detalle = jest

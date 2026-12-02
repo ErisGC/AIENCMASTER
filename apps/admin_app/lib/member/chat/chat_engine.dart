@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -6,6 +7,7 @@ import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/sync/sincronia.dart';
@@ -26,6 +28,9 @@ EstadoMensaje _estadoDe(String? s) => switch (s) {
     };
 
 /// Tipos de mensaje: texto, foto, audio (nota de voz), archivo, sistema.
+///
+/// Los de tipo 'sistema' los crea solo este teléfono (un mensaje que llega
+/// de otra persona nunca puede serlo, ver [ChatEngine]).
 class MensajeLocal {
   MensajeLocal({
     required this.id,
@@ -39,6 +44,7 @@ class MensajeLocal {
     this.estado = EstadoMensaje.enviado,
     this.leido = false,
     this.leidoPor = const [],
+    this.aviso,
   });
 
   final String id;
@@ -50,6 +56,12 @@ class MensajeLocal {
   Map<String, dynamic>? media;
   DateTime creado;
   EstadoMensaje estado;
+
+  /// En un aviso del sistema, de qué es: [avisoCodigo] cuando cambió el
+  /// código de seguridad de [autorId] (al tocarlo se abre la verificación).
+  final String? aviso;
+
+  static const avisoCodigo = 'codigo';
 
   /// En los que me llegan: si ya lo vi.
   bool leido;
@@ -77,6 +89,7 @@ class MensajeLocal {
         'e': estado.name,
         'l': leido,
         if (leidoPor.isNotEmpty) 'lp': leidoPor,
+        if (aviso != null) 'av': aviso,
       };
 
   factory MensajeLocal.fromJson(Map<String, dynamic> j) => MensajeLocal(
@@ -91,7 +104,26 @@ class MensajeLocal {
         estado: _estadoDe(j['e'] as String?),
         leido: j['l'] as bool? ?? false,
         leidoPor: ((j['lp'] as List?) ?? const []).cast<String>(),
+        aviso: j['av'] as String?,
       );
+}
+
+/// La copia de seguridad es de una versión anterior de la app (con PIN de
+/// números) y ya no se puede abrir.
+class RespaldoAntiguo implements Exception {
+  const RespaldoAntiguo();
+
+  @override
+  String toString() =>
+      'Esta copia se hizo con una versión anterior de la app y ya no se puede abrir. Guarda una copia nueva.';
+}
+
+/// La clave de la copia no abre la copia guardada.
+class ClaveDeRespaldoIncorrecta implements Exception {
+  const ClaveDeRespaldoIncorrecta();
+
+  @override
+  String toString() => 'La clave de la copia no es correcta.';
 }
 
 class MiembroChat {
@@ -237,19 +269,57 @@ class ChatEngine extends ChangeNotifier {
   /// Cuántos chats se pueden fijar (el servidor pone el mismo límite).
   static const maxFijados = 3;
 
+  /// Cada cuánto se cambia la clave prefirmada, y cuánto tiempo sigue
+  /// sirviendo la anterior para los primeros mensajes que ya venían en camino.
+  static const rotarClavePrefirmada = Duration(days: 7);
+  static const graciaClavePrefirmada = Duration(days: 30);
+
+  /// Tope de efímeras recordadas por clave prefirmada (para rechazar un
+  /// mensaje inicial repetido) y de teléfonos recordados por persona.
+  static const _maxEfimeras = 5000;
+  static const _maxConocidos = 50;
+
+  /// Lo más que puede pesar un adjunto que se manda (el servidor acepta 25 MB
+  /// ya cifrado).
+  static const maxAdjunto = 24 * 1024 * 1024;
+
+  /// Ids que vienen del servidor (chat, mensaje, persona, teléfono). Se usan
+  /// para nombrar archivos en el teléfono: nada de barras ni puntos.
+  static final _idValido = RegExp(r'^[A-Za-z0-9_-]{1,80}$');
+  static final _uuidChat = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$');
+
   ChatStorage? _st;
   String? _yo;
   String? _miDispositivo;
   Identidad? _identidad;
-  ({int id, ParDh par, Uint8List firma})? _spk;
+  _ClavePrefirmada? _spk;
+
+  /// Claves prefirmadas anteriores, que siguen sirviendo un tiempo.
+  final List<_ClavePrefirmada> _spkAnteriores = [];
   final Map<int, ParDh> _opks = {};
   int _siguienteOpk = 1;
+
+  /// Cuándo se registró este teléfono por primera vez (ms). Un teléfono de la
+  /// propia cuenta creado después es uno nuevo.
+  int? _registradoEn;
+
+  /// Por id de clave prefirmada, las efímeras de los mensajes iniciales ya
+  /// aceptados: un mensaje inicial repetido no rehace la sesión.
+  final Map<int, LinkedHashSet<String>> _efimerasVistas = {};
 
   /// deviceId → estado de la sesión con ese teléfono.
   final Map<String, Map<String, dynamic>> _sesiones = {};
 
   /// memberId → sus teléfonos conocidos.
   final Map<String, List<String>> _dispositivos = {};
+
+  /// memberId → deviceId → {'ik': identidad, 'c': creado} de cada teléfono que
+  /// este teléfono ha visto de esa persona. Con esto se nota cuando aparece
+  /// uno nuevo o cambia una identidad. Se guarda cifrado.
+  final Map<String, Map<String, Map<String, dynamic>>> _conocidos = {};
+
+  /// Aviso pendiente de un teléfono nuevo en la propia cuenta.
+  String? avisoCuenta;
 
   final Map<String, List<MensajeLocal>> _mensajes = {};
   final Map<String, MensajeLocal> _ultimos = {};
@@ -403,10 +473,80 @@ class ChatEngine extends ChangeNotifier {
     // respuesta que llegue mientras se borra el disco ya no se pinta ni se
     // escribe en ningún lado.
     final st = _st;
+    // Adjuntos propios que no alcanzaron a subirse: su copia sin cifrar
+    // (en la carpeta temporal) también se borra.
+    final locales = [
+      for (final l in _mensajes.values)
+        for (final m in l)
+          if (m.media?['local'] is String) m.media!['local'] as String,
+    ];
     _st = null;
     _vaciar();
     _yo = null;
     await st?.borrarTodo();
+    // Por detrás: cerrar sesión no espera a que se limpie la carpeta temporal.
+    unawaited(_borrarCopiasEnClaro(locales));
+  }
+
+  /* ───────────── Archivos sin cifrar en la carpeta temporal ───────────── */
+
+  List<String>? _temporales;
+
+  /// Carpetas donde la cámara, la galería, el selector de documentos y la
+  /// grabadora dejan sus copias. Solo ahí se leen o se borran archivos
+  /// "locales": nunca en otra parte del teléfono.
+  Future<List<String>> _carpetasTemporales() async {
+    final ya = _temporales;
+    if (ya != null) return ya;
+    final l = <String>[];
+    try {
+      l.add((await getTemporaryDirectory()).absolute.path);
+    } catch (_) {}
+    try {
+      l.add(Directory.systemTemp.absolute.path);
+    } catch (_) {}
+    return _temporales = l;
+  }
+
+  /// ¿[ruta] está dentro de una carpeta temporal de la app (sin `..`)?
+  Future<bool> _enCarpetaTemporal(String ruta) async {
+    final f = File(ruta);
+    if (!f.isAbsolute) return false;
+    final partes = ruta.split(RegExp(r'[/\\]'));
+    if (partes.any((p) => p == '..' || p == '.')) return false;
+    final r = f.absolute.path;
+    for (final c in await _carpetasTemporales()) {
+      if (c.isEmpty) continue;
+      final base = c.endsWith(Platform.pathSeparator) ? c : '$c${Platform.pathSeparator}';
+      if (r.startsWith(base)) return true;
+    }
+    return false;
+  }
+
+  /// Borra la copia sin cifrar de un adjunto propio, solo si está en la
+  /// carpeta temporal (en una computadora, el selector de archivos da la ruta
+  /// del original, que no se toca).
+  Future<void> _borrarCopiaEnClaro(String ruta) async {
+    try {
+      if (await _enCarpetaTemporal(ruta)) await File(ruta).delete();
+    } catch (_) {}
+  }
+
+  /// Al cerrar sesión: las copias sin cifrar de adjuntos propios y las notas
+  /// de voz que hayan quedado en la carpeta temporal.
+  Future<void> _borrarCopiasEnClaro(List<String> rutas) async {
+    for (final r in rutas) {
+      await _borrarCopiaEnClaro(r);
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      await for (final e in dir.list()) {
+        final nombre = e.uri.pathSegments.isEmpty ? '' : e.uri.pathSegments.last;
+        if (e is File && nombre.startsWith('nota_') && nombre.endsWith('.m4a')) {
+          await e.delete();
+        }
+      }
+    } catch (_) {}
   }
 
   /// Deja el motor sin nada de la cuenta que estaba (en memoria). Al subir
@@ -432,22 +572,30 @@ class ChatEngine extends ChangeNotifier {
     _registrado = false;
     _identidad = null;
     _spk = null;
+    _spkAnteriores.clear();
     _opks.clear();
     _siguienteOpk = 1;
+    _registradoEn = null;
+    _efimerasVistas.clear();
+    _conocidos.clear();
+    avisoCuenta = null;
     _miDispositivo = null;
   }
+
+  /// El teléfono no dejó guardar la clave del chat en su almacén seguro: lo
+  /// de esta sesión no quedará guardado al cerrar la app.
+  bool get almacenVolatil => ChatStorage.claveVolatil;
 
   Future<void> _cargarLocal() async {
     final st = _st!;
     final k = await st.leer('llaves');
     if (k != null) {
       _identidad = Identidad.fromJson((k['identidad'] as Map).cast<String, dynamic>());
-      final s = (k['spk'] as Map).cast<String, dynamic>();
-      _spk = (
-        id: (s['id'] as num).toInt(),
-        par: ParDh.fromJson((s['par'] as Map).cast<String, dynamic>()),
-        firma: unb64(s['firma'] as String),
-      );
+      _spk = _ClavePrefirmada.fromJson((k['spk'] as Map).cast<String, dynamic>());
+      _spkAnteriores
+        ..clear()
+        ..addAll(((k['spkAnt'] as List?) ?? const [])
+            .map((e) => _ClavePrefirmada.fromJson((e as Map).cast<String, dynamic>())));
       _opks
         ..clear()
         ..addAll(((k['opks'] as Map?) ?? {}).map(
@@ -455,6 +603,12 @@ class ChatEngine extends ChangeNotifier {
         ));
       _siguienteOpk = (k['sig'] as num?)?.toInt() ?? 1;
       _miDispositivo = k['dev'] as String?;
+      _registradoEn = (k['reg'] as num?)?.toInt();
+      _efimerasVistas
+        ..clear()
+        ..addAll(((k['eks'] as Map?) ?? {}).map(
+          (id, v) => MapEntry(int.parse(id as String), LinkedHashSet<String>.of((v as List).cast<String>())),
+        ));
     }
     final s = await st.leer('sesiones');
     _sesiones
@@ -464,6 +618,13 @@ class ChatEngine extends ChangeNotifier {
     _dispositivos
       ..clear()
       ..addAll(((d?['d'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, (v as List).cast<String>())));
+    _conocidos
+      ..clear()
+      ..addAll(((d?['k'] as Map?) ?? {}).map((m, v) => MapEntry(
+            m as String,
+            (v as Map).map((dev, x) => MapEntry(dev as String, (x as Map).cast<String, dynamic>())),
+          )));
+    avisoCuenta = d?['aviso'] as String?;
     final i = await st.leer('indice');
     _ultimos
       ..clear()
@@ -490,16 +651,30 @@ class ChatEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _guardarLlaves() => _st!.escribir('llaves', {
-        'identidad': _identidad!.toJson(),
-        'spk': {'id': _spk!.id, 'par': _spk!.par.toJson(), 'firma': b64(_spk!.firma)},
-        'opks': _opks.map((k, v) => MapEntry('$k', v.toJson())),
-        'sig': _siguienteOpk,
-        'dev': _miDispositivo,
-      });
+  Future<void> _guardarLlaves({bool estricto = false}) => _st?.escribir(
+        'llaves',
+        {
+          'identidad': _identidad!.toJson(),
+          'spk': _spk!.toJson(),
+          if (_spkAnteriores.isNotEmpty) 'spkAnt': _spkAnteriores.map((k) => k.toJson()).toList(),
+          'opks': _opks.map((k, v) => MapEntry('$k', v.toJson())),
+          'sig': _siguienteOpk,
+          'dev': _miDispositivo,
+          if (_registradoEn != null) 'reg': _registradoEn,
+          'eks': _efimerasVistas.map((k, v) => MapEntry('$k', v.toList())),
+        },
+        estricto: estricto,
+      ) ??
+      Future.value();
 
-  Future<void> _guardarSesiones() => _st?.escribir('sesiones', {'s': _sesiones}) ?? Future.value();
-  Future<void> _guardarDispositivos() => _st?.escribir('dispositivos', {'d': _dispositivos}) ?? Future.value();
+  Future<void> _guardarSesiones({bool estricto = false}) =>
+      _st?.escribir('sesiones', {'s': _sesiones}, estricto: estricto) ?? Future.value();
+  Future<void> _guardarDispositivos() => _st?.escribir('dispositivos', {
+        'd': _dispositivos,
+        'k': _conocidos,
+        if (avisoCuenta != null) 'aviso': avisoCuenta,
+      }) ??
+      Future.value();
   Future<void> _guardarIndice() => _st?.escribir('indice', {
         'u': _ultimos.map((k, v) => MapEntry(k, v.toJson())),
         'p': _pendientes.toList(),
@@ -534,12 +709,67 @@ class ChatEngine extends ChangeNotifier {
     return out;
   }
 
+  Future<_ClavePrefirmada> _nuevaClavePrefirmada(int id) async {
+    final par = await ParDh.nuevo();
+    return _ClavePrefirmada(
+      id: id,
+      par: par,
+      firma: await _identidad!.firmar(par.publica),
+      creado: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  /// Cambia la clave prefirmada cada [rotarClavePrefirmada]. Las anteriores
+  /// sirven todavía [graciaClavePrefirmada] desde que se retiraron, para los
+  /// primeros mensajes que ya venían en camino; después se olvidan, y con
+  /// ellas sus efímeras vistas (un mensaje inicial con una clave olvidada ya
+  /// no se abre, así que no hace falta recordarlas).
+  @visibleForTesting
+  Future<bool> rotarSiToca({DateTime? ahora}) async {
+    final spk = _spk;
+    if (spk == null || _identidad == null) return false;
+    final t = (ahora ?? DateTime.now()).millisecondsSinceEpoch;
+    var cambio = false;
+    if (t - spk.creado > rotarClavePrefirmada.inMilliseconds) {
+      _spkAnteriores.add(spk.retiradaEn(t));
+      _spk = await _nuevaClavePrefirmada(spk.id + 1);
+      cambio = true;
+    }
+    final vencidas = _spkAnteriores
+        .where((k) => t - (k.retirada ?? 0) > graciaClavePrefirmada.inMilliseconds)
+        .toList();
+    for (final k in vencidas) {
+      _spkAnteriores.remove(k);
+      _efimerasVistas.remove(k.id);
+      cambio = true;
+    }
+    return cambio;
+  }
+
+  bool get _tocaRotar {
+    final spk = _spk;
+    return spk != null && DateTime.now().millisecondsSinceEpoch - spk.creado > rotarClavePrefirmada.inMilliseconds;
+  }
+
+  /// La clave prefirmada con ese id, si todavía sirve.
+  _ClavePrefirmada? _clavePrefirmada(int id) {
+    if (_spk?.id == id) return _spk;
+    return _spkAnteriores.where((k) => k.id == id).firstOrNull;
+  }
+
+  /// Para pruebas: ids de las claves prefirmadas que todavía sirven (la
+  /// actual primero).
+  @visibleForTesting
+  List<int> get clavesPrefirmadasVigentes => [if (_spk != null) _spk!.id, ..._spkAnteriores.map((k) => k.id)];
+
   Future<void> _registrarDispositivo() => _enCola(() async {
         final nuevo = _identidad == null;
         if (nuevo) {
           _identidad = await Identidad.nueva();
-          final par = await ParDh.nuevo();
-          _spk = (id: 1, par: par, firma: await _identidad!.firmar(par.publica));
+          _spk = await _nuevaClavePrefirmada(1);
+          _registradoEn = DateTime.now().millisecondsSinceEpoch;
+        } else {
+          await rotarSiToca();
         }
         final preclaves = nuevo ? await _nuevasPreclaves(_loteDePreclaves) : <Map<String, dynamic>>[];
         await _guardarLlaves();
@@ -1167,7 +1397,13 @@ class ChatEngine extends ChangeNotifier {
   /// que la burbuja salga en el mismo instante. Devuelve false si ya estaba.
   Future<bool> _agregar(MensajeLocal m) async {
     final l = await mensajes(m.chatId);
-    if (l.any((x) => x.id == m.id)) return false;
+    final i = l.indexWhere((x) => x.id == m.id);
+    if (i >= 0) {
+      // Un sobre falso con el mismo id dejó el aviso de error: el verdadero
+      // (que sí se pudo autenticar) lo reemplaza.
+      if (l[i].tipo != 'error' || m.tipo == 'error' || l[i].mio || m.mio) return false;
+      l.removeAt(i);
+    }
     l.add(m);
     l.sort((a, b) => a.creado.compareTo(b.creado));
     _ultimos[m.chatId] = l.last;
@@ -1229,19 +1465,33 @@ class ChatEngine extends ChangeNotifier {
       if (m.media != null && m.media!['url'] == null) {
         final ruta = m.media!['local'] as String?;
         if (ruta == null) throw StateError('Falta el archivo.');
-        final c = await cifrarArchivo(await File(ruta).readAsBytes());
+        final f = File(ruta);
+        if (await f.length() > maxAdjunto) throw StateError('El archivo es demasiado grande.');
+        final c = await cifrarArchivo(await f.readAsBytes());
         if (sesion != _sesion) return;
-        final form = FormData.fromMap({'file': MultipartFile.fromBytes(c.datos, filename: 'cifrado.bin')});
+        final form = FormData.fromMap({
+          // Con el chat, el servidor revisa que la persona esté en él (no se
+          // manda si el grupo todavía se está creando).
+          if (_uuidChat.hasMatch(m.chatId) && !_creaciones.containsKey(m.chatId)) 'chatId': m.chatId,
+          'file': MultipartFile.fromBytes(c.datos, filename: 'cifrado.bin'),
+        });
         final r = await api.upload<Map<String, dynamic>>('/m/chat/media', form);
         if (sesion != _sesion) return;
-        m.media = {...m.media!, 'url': r['url'], 'clave': c.clave, 'nonce': c.nonce, 'sha': c.sha};
+        // Para verlo u oírlo después queda la copia cifrada (la misma que
+        // está en la nube), y la copia sin cifrar de la carpeta temporal se
+        // borra: una nota de voz enviada no se queda legible en el disco.
+        try {
+          await _st?.cacheMedia(m.id).writeAsBytes(c.datos, flush: true);
+        } catch (_) {}
+        m.media = {...m.media!, 'url': r['url'], 'clave': c.clave, 'nonce': c.nonce, 'sha': c.sha}..remove('local');
         await _guardarChat(m.chatId);
+        await _borrarCopiaEnClaro(ruta);
       }
       // Grupo recién creado en el teléfono: se espera a que el servidor lo cree.
       final creando = _creaciones[m.chatId];
       if (creando != null) await creando.future;
       final carga = utf8.encode(jsonEncode({
-        'v': 1,
+        'v': versionProtocolo,
         't': m.tipo,
         if (m.texto != null) 'x': m.texto,
         if (m.media != null) 'm': Map.of(m.media!)..remove('local'),
@@ -1282,16 +1532,25 @@ class ChatEngine extends ChangeNotifier {
     for (final mid in miembros) {
       if (!_dispositivos.containsKey(mid)) await _traerDispositivos(mid);
     }
+    // El mensaje queda atado a este chat, a su id, a mí y a este teléfono.
+    final contexto = contextoDeMensaje(
+      chatId: chatId,
+      mensajeId: id,
+      autorId: _yo!,
+      dispositivoId: _miDispositivo ?? '',
+    );
     for (var intento = 0; intento < 3; intento++) {
       final sobres = <Map<String, dynamic>>[];
       for (final mid in miembros) {
         for (final dev in _dispositivos[mid] ?? const <String>[]) {
           if (dev == _miDispositivo) continue;
-          final s = await _cifrarPara(dev, carga);
+          final s = await _cifrarPara(dev, carga, contexto);
           if (s != null) sobres.add({'deviceId': dev, 'ciphertext': s});
         }
       }
-      await _guardarSesiones();
+      // Si el estado del cifrado no quedó guardado, no se manda: al reiniciar
+      // se volvería a usar la misma clave con otro texto.
+      await _guardarSesiones(estricto: true);
       try {
         return await api.post<Map<String, dynamic>>('/m/chat/$chatId/messages', {'id': id, 'envelopes': sobres});
       } on MemberApiException catch (e) {
@@ -1308,32 +1567,95 @@ class ChatEngine extends ChangeNotifier {
   Future<void> _traerDispositivos(String memberId) async {
     final l = await api.get<List<dynamic>>('/m/chat/members/$memberId/devices');
     final ids = <String>[];
+    // Si ya se conocía algún teléfono de esta persona, uno nuevo (o una
+    // identidad distinta) se avisa. La primera vez se confía en lo que hay.
+    final antes = _conocidos[memberId]?.isNotEmpty ?? false;
+    var cambio = false;
     for (final e in l) {
-      final p = PaqueteDePreclaves.fromJson((e as Map).cast<String, dynamic>());
+      final j = (e as Map).cast<String, dynamic>();
+      final p = PaqueteDePreclaves.fromJson(j);
+      if (!_idValido.hasMatch(p.deviceId) || p.deviceId == _miDispositivo) continue;
       ids.add(p.deviceId);
+      final ik = b64(p.identidadDh);
       final actual = _sesiones[p.deviceId];
-      // Sesión nueva solo si no hay una o si cambió la identidad de ese teléfono.
-      if (actual == null || actual['ik'] != b64(p.identidadDh)) {
+      // Sesión nueva solo si no hay una, si cambió la identidad de ese
+      // teléfono o si antes figuraba como de otra persona.
+      if (actual == null || actual['ik'] != ik || actual['m'] != memberId) {
         final (sesion, x) = await X3dh.iniciar(_identidad!, p);
         _sesiones[p.deviceId] = {
           's': sesion.toJson(),
           'm': memberId,
-          'ik': b64(p.identidadDh),
+          'ik': ik,
           'is': b64(p.identidadFirma),
           'x': x.toJson(),
         };
       }
+      final creado = DateTime.tryParse(j['createdAt'] as String? ?? '');
+      if (_anotarLlave(memberId, p.deviceId, ik, creado: creado, habiaAntes: antes)) cambio = true;
     }
     _dispositivos[memberId] = ids;
     await _guardarSesiones();
     await _guardarDispositivos();
+    if (cambio) unawaited(_avisarCambioDeCodigo(memberId));
   }
 
-  Future<String?> _cifrarPara(String deviceId, List<int> carga) async {
+  /// Anota la identidad [ik] del teléfono [dev] de [memberId]. Devuelve true
+  /// si hay que avisar: el teléfono es nuevo o cambió su identidad, y de esa
+  /// persona ya se conocía otro teléfono ([habiaAntes]). En la propia cuenta
+  /// también se avisa la primera vez si el teléfono se creó después de este.
+  bool _anotarLlave(String memberId, String dev, String ik, {DateTime? creado, required bool habiaAntes}) {
+    final mapa = _conocidos[memberId] ??= {};
+    final ya = mapa[dev];
+    if (ya != null && ya['ik'] == ik) return false;
+    mapa[dev] = {'ik': ik, if (creado != null) 'c': creado.toUtc().toIso8601String()};
+    while (mapa.length > _maxConocidos) {
+      mapa.remove(mapa.keys.first);
+    }
+    if (habiaAntes || ya != null) return true;
+    final reg = _registradoEn;
+    return memberId == _yo &&
+        creado != null &&
+        reg != null &&
+        creado.isAfter(DateTime.fromMillisecondsSinceEpoch(reg).add(const Duration(minutes: 1)));
+  }
+
+  /// Avisa que cambió el código de seguridad de [memberId]: una línea en cada
+  /// chat que tenga con esa persona, que al tocarla abre la verificación. Si
+  /// es la propia cuenta, un solo aviso en la lista de chats.
+  Future<void> _avisarCambioDeCodigo(String memberId) async {
+    if (memberId == _yo) {
+      avisoCuenta = 'Se agregó un teléfono nuevo a tu cuenta. Si no fuiste tú, ciérralo en '
+          'Seguridad > Sesiones abiertas y cambia tu contraseña.';
+      notifyListeners();
+      await _guardarDispositivos();
+      return;
+    }
+    final nombre = chats
+            .expand((c) => c.miembros)
+            .where((m) => m.id == memberId && m.displayName.trim().isNotEmpty)
+            .firstOrNull
+            ?.displayName ??
+        'este hermano';
+    await _avisoSistema(
+      memberId,
+      'Cambió el código de seguridad de $nombre. Toca para verificar.',
+      aviso: MensajeLocal.avisoCodigo,
+    );
+  }
+
+  /// La persona ya vio el aviso de un teléfono nuevo en su cuenta.
+  Future<void> descartarAvisoCuenta() async {
+    if (avisoCuenta == null) return;
+    avisoCuenta = null;
+    notifyListeners();
+    await _guardarDispositivos();
+  }
+
+  Future<String?> _cifrarPara(String deviceId, List<int> carga, List<int> contexto) async {
     final e = _sesiones[deviceId];
     if (e == null) return null;
     final s = SesionRatchet.fromJson((e['s'] as Map).cast<String, dynamic>());
-    final (h, c) = await s.cifrar(carga);
+    final (h, c) = await s.cifrar(carga, contexto: contexto);
     e['s'] = s.toJson();
     final x = e['x'] == null ? null : EncabezadoX3dh.fromJson((e['x'] as Map).cast<String, dynamic>());
     return Sobre(x3dh: x, h: h, c: c).codificar();
@@ -1348,7 +1670,9 @@ class ChatEngine extends ChangeNotifier {
     final sesion = _sesion;
     try {
       // Al abrir con llaves guardadas, el registro quedó para este momento.
-      if (!_registrado) {
+      // También se repite si ya toca cambiar la clave prefirmada (una app que
+      // pasa semanas abierta).
+      if (!_registrado || _tocaRotar) {
         await _registrarDispositivo();
         if (sesion != _sesion) return;
         _registrado = true;
@@ -1447,11 +1771,15 @@ class ChatEngine extends ChangeNotifier {
   }
 
   Future<void> _recibir(Map<String, dynamic> d, {bool confirmar = true}) async {
-    final id = d['messageId'] as String;
-    final chatId = d['chatId'] as String;
-    final autor = d['senderId'] as String;
-    final dev = d['senderDeviceId'] as String;
-    final creado = DateTime.parse(d['createdAt'] as String).toLocal();
+    final id = d['messageId'];
+    final chatId = d['chatId'];
+    final autor = d['senderId'];
+    final dev = d['senderDeviceId'];
+    // Los ids nombran archivos en el teléfono: uno raro (con barras o
+    // puntos) no se guarda.
+    if (id is! String || chatId is! String || autor is! String || dev is! String) return;
+    if (![id, chatId, autor, dev].every(_idValido.hasMatch)) return;
+    final creado = DateTime.tryParse(d['createdAt'] as String? ?? '')?.toLocal() ?? DateTime.now();
     final texto = d['ciphertext'] as String?;
     if (texto == null) return;
     // Llegó para la sesión de antes: no se descifra con las llaves de otra
@@ -1459,22 +1787,20 @@ class ChatEngine extends ChangeNotifier {
     final sesion = _sesion;
     MensajeLocal m;
     try {
+      // Lo que dice el servidor (chat, id, autor, teléfono) tiene que ser lo
+      // mismo que el que escribió ató al mensaje; si no, no se abre.
+      final contexto = contextoDeMensaje(chatId: chatId, mensajeId: id, autorId: autor, dispositivoId: dev);
       final carga = await _enCola(() {
         if (sesion != _sesion) throw StateError('Se cerró la sesión.');
-        return _descifrar(autor, dev, Sobre.decodificar(texto));
+        return _descifrar(autor, dev, Sobre.decodificar(texto), contexto);
       });
-      final j = jsonDecode(utf8.decode(carga)) as Map<String, dynamic>;
-      m = MensajeLocal(
+      m = mensajeRecibido(
         id: id,
         chatId: chatId,
         autorId: autor,
         mio: autor == _yo,
-        tipo: j['t'] as String? ?? 'texto',
-        texto: j['x'] as String?,
-        media: (j['m'] as Map?)?.cast<String, dynamic>(),
         creado: creado,
-        estado: EstadoMensaje.enviado,
-        leido: autor == _yo,
+        carga: jsonDecode(utf8.decode(carga)),
       );
     } catch (_) {
       m = MensajeLocal(
@@ -1504,24 +1830,31 @@ class ChatEngine extends ChangeNotifier {
     if (chatAbierto == m.chatId) unawaited(marcarLeido(m.chatId));
   }
 
-  Future<List<int>> _descifrar(String autor, String dev, Sobre sobre) async {
+  Future<List<int>> _descifrar(String autor, String dev, Sobre sobre, List<int> contexto) async {
     final e = _sesiones[dev];
+    // Un teléfono es de una sola persona: si el servidor dice que este
+    // mensaje es de otra, no se abre con esa sesión.
+    if (e != null && e['m'] != autor) throw StateError('Ese teléfono es de otra persona.');
     final x = sobre.x3dh;
     if (x != null) {
       final ek = b64(x.efimera);
-      if (e != null && e['ek'] == ek) return _abrirYGuardar(e, sobre);
+      if (e != null && e['ek'] == ek) return _abrirYGuardar(e, sobre, contexto);
       final alt = (e?['alt'] as Map?)?.cast<String, dynamic>();
       if (alt != null && alt['ek'] == ek) {
-        final plano = await _abrir(alt, sobre);
+        final plano = await _abrir(alt, sobre, contexto);
         e!['alt'] = alt;
         await _guardarSesiones();
         return plano;
       }
       // Primer mensaje de ese teléfono (o reinició la conversación).
-      if (x.spkId != _spk!.id) throw StateError('Clave prefirmada desconocida.');
+      final spk = _clavePrefirmada(x.spkId);
+      if (spk == null) throw StateError('Clave prefirmada desconocida.');
+      // Un mensaje inicial que ya se aceptó no rehace la sesión (lo podría
+      // repetir el servidor para romper la conversación).
+      if (_efimerasVistas[x.spkId]?.contains(ek) ?? false) throw StateError('Mensaje inicial repetido.');
       final opk = x.opkId == null ? null : _opks[x.opkId];
       if (x.opkId != null && opk == null) throw StateError('Preclave ya usada.');
-      final sesion = await X3dh.responder(_identidad!, _spk!.par, opk, x);
+      final sesion = await X3dh.responder(_identidad!, spk.par, opk, x);
       final nueva = <String, dynamic>{
         's': sesion.toJson(),
         'm': autor,
@@ -1529,60 +1862,63 @@ class ChatEngine extends ChangeNotifier {
         'is': b64(x.identidadFirma),
         'ek': ek,
       };
-      final plano = await _abrir(nueva, sobre);
+      // Primero se autentica; solo entonces cambia algo.
+      final plano = await _abrir(nueva, sobre, contexto);
       // Los dos escribieron por primera vez a la vez: el teléfono con el id
       // menor conserva la sesión que abrió y guarda esta aparte solo para
       // descifrar; el otro adopta esta. Así terminan en la misma sesión.
       final yoGano = e != null && e['x'] != null && (_miDispositivo ?? '').compareTo(dev) < 0;
-      final anterior = e?['ik'];
       if (yoGano) {
         e['alt'] = {'s': nueva['s'], 'ek': ek};
       } else {
         _sesiones[dev] = nueva;
       }
-      if (x.opkId != null) {
-        _opks.remove(x.opkId);
-        await _guardarLlaves();
+      if (x.opkId != null) _opks.remove(x.opkId);
+      final vistas = _efimerasVistas[x.spkId] ??= LinkedHashSet<String>();
+      vistas.add(ek);
+      while (vistas.length > _maxEfimeras) {
+        vistas.remove(vistas.first);
       }
+      await _guardarLlaves();
       final lista = _dispositivos[autor] ??= [];
       if (!lista.contains(dev)) lista.add(dev);
+      final habiaAntes = _conocidos[autor]?.isNotEmpty ?? false;
+      final avisar = _anotarLlave(autor, dev, b64(x.identidadDh), habiaAntes: habiaAntes);
       await _guardarDispositivos();
       await _guardarSesiones();
-      if (anterior != null && anterior != nueva['ik']) {
-        unawaited(_avisoSistema(autor, 'Cambió el código de seguridad de este hermano (nuevo teléfono o reinstalación).'));
-      }
+      if (avisar) unawaited(_avisarCambioDeCodigo(autor));
       return plano;
     }
     if (e == null) throw StateError('Sin sesión con ese teléfono.');
     try {
-      final plano = await _abrirYGuardar(e, sobre);
+      final plano = await _abrirYGuardar(e, sobre, contexto);
       // Ya respondió: los siguientes mensajes no necesitan el encabezado inicial.
       if (e.remove('x') != null) await _guardarSesiones();
       return plano;
     } catch (_) {
       final alt = (e['alt'] as Map?)?.cast<String, dynamic>();
       if (alt == null) rethrow;
-      final plano = await _abrir(alt, sobre);
+      final plano = await _abrir(alt, sobre, contexto);
       e['alt'] = alt;
       await _guardarSesiones();
       return plano;
     }
   }
 
-  Future<List<int>> _abrirYGuardar(Map<String, dynamic> e, Sobre sobre) async {
-    final plano = await _abrir(e, sobre);
+  Future<List<int>> _abrirYGuardar(Map<String, dynamic> e, Sobre sobre, List<int> contexto) async {
+    final plano = await _abrir(e, sobre, contexto);
     await _guardarSesiones();
     return plano;
   }
 
-  Future<List<int>> _abrir(Map<String, dynamic> e, Sobre sobre) async {
+  Future<List<int>> _abrir(Map<String, dynamic> e, Sobre sobre, List<int> contexto) async {
     final s = SesionRatchet.fromJson((e['s'] as Map).cast<String, dynamic>());
-    final plano = await s.descifrar(sobre.h, sobre.c);
+    final plano = await s.descifrar(sobre.h, sobre.c, contexto: contexto);
     e['s'] = s.toJson();
     return plano;
   }
 
-  Future<void> _avisoSistema(String memberId, String texto) async {
+  Future<void> _avisoSistema(String memberId, String texto, {String? aviso}) async {
     for (final c in chats.where((c) => c.miembros.any((m) => m.id == memberId)).toList()) {
       await _agregar(MensajeLocal(
         id: _uuid.v4(),
@@ -1593,8 +1929,130 @@ class ChatEngine extends ChangeNotifier {
         texto: texto,
         creado: DateTime.now(),
         leido: true,
+        aviso: aviso,
       ));
     }
+  }
+
+  /* ───────────── Lo que llega de otra persona no se cree ───────────── */
+
+  /// Tipos que puede mandar otra persona. 'sistema' no: esos avisos los
+  /// escribe solo este teléfono.
+  static const _tiposRemotos = {'texto', 'foto', 'audio', 'archivo'};
+
+  /// Tope de un texto recibido (en caracteres).
+  static const _maxTexto = 20000;
+
+  /// Arma el mensaje con lo que trae el contenido descifrado de otra
+  /// persona, sin confiar en nada: solo los tipos conocidos, solo los campos
+  /// esperados de un adjunto y nunca una ruta del teléfono ('local'). Lo que
+  /// no cuadra se guarda como un aviso de error, no como el mensaje.
+  @visibleForTesting
+  static MensajeLocal mensajeRecibido({
+    required String id,
+    required String chatId,
+    required String autorId,
+    required bool mio,
+    required DateTime creado,
+    required Object? carga,
+  }) {
+    MensajeLocal error(String texto) => MensajeLocal(
+          id: id,
+          chatId: chatId,
+          autorId: autorId,
+          mio: mio,
+          tipo: 'error',
+          texto: texto,
+          creado: creado,
+          leido: mio,
+        );
+    if (carga is! Map || carga['v'] != versionProtocolo) return error('Mensaje no compatible.');
+    final tipo = carga['t'];
+    if (tipo is! String || !_tiposRemotos.contains(tipo)) return error('Mensaje no compatible.');
+    var texto = carga['x'] is String ? carga['x'] as String : null;
+    if (texto != null && texto.length > _maxTexto) texto = texto.substring(0, _maxTexto);
+    Map<String, dynamic>? media;
+    if (tipo != 'texto') {
+      media = mediaRecibida(carga['m'], tipo: tipo);
+      if (media == null) return error('Este adjunto no se puede abrir.');
+    } else if (texto == null) {
+      return error('Mensaje no compatible.');
+    }
+    return MensajeLocal(
+      id: id,
+      chatId: chatId,
+      autorId: autorId,
+      mio: mio,
+      tipo: tipo,
+      texto: texto,
+      media: media,
+      creado: creado,
+      estado: EstadoMensaje.enviado,
+      leido: mio,
+    );
+  }
+
+  static final _base64 = RegExp(r'^[A-Za-z0-9+/]+={0,2}$');
+
+  static bool _b64DeLargo(Object? v, int bytes) {
+    if (v is! String || v.length > 64 || !_base64.hasMatch(v)) return false;
+    try {
+      return base64Decode(v).length == bytes;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Solo los campos de un adjunto que de verdad se usan, revisados: la
+  /// dirección en la nube de la AIENC, la clave (32 bytes), el nonce (12) y
+  /// la huella SHA-256 (32), que son obligatorios; y el nombre, el tamaño y
+  /// la duración, limpiados. Null si algo no cuadra.
+  @visibleForTesting
+  static Map<String, dynamic>? mediaRecibida(Object? raw, {required String tipo}) {
+    if (raw is! Map) return null;
+    final url = raw['url'];
+    if (url is! String || !MemberApi.urlDeArchivoPermitida(url)) return null;
+    if (!_b64DeLargo(raw['clave'], 32) || !_b64DeLargo(raw['nonce'], 12) || !_b64DeLargo(raw['sha'], 32)) {
+      return null;
+    }
+    int? entero(Object? v, int max) {
+      if (v is! num) return null;
+      final n = v.toInt();
+      return n < 0 || n > max ? null : n;
+    }
+
+    final size = entero(raw['size'], MemberApi.maxArchivo);
+    final duracion = entero(raw['duracion'], 6 * 60 * 60 * 1000);
+    return {
+      'url': url,
+      'clave': raw['clave'],
+      'nonce': raw['nonce'],
+      'sha': raw['sha'],
+      if (raw['name'] is String) 'name': nombreSeguro(raw['name'] as String, porDefecto: _nombrePorTipo(tipo)),
+      'size': ?size,
+      'duracion': ?duracion,
+    };
+  }
+
+  static String _nombrePorTipo(String tipo) => switch (tipo) {
+        'foto' => 'foto.jpg',
+        'audio' => 'nota.m4a',
+        _ => 'Documento',
+      };
+
+  /// Un nombre de archivo que se puede ofrecer al guardar: sin carpetas
+  /// (nada antes de la última barra), sin caracteres de control ni
+  /// reservados, sin puntos al inicio y de 120 caracteres como mucho.
+  static String nombreSeguro(String? nombre, {String porDefecto = 'Documento'}) {
+    var n = (nombre ?? '').split(RegExp(r'[/\\]')).last;
+    n = n.replaceAll(RegExp(r'[\x00-\x1f\x7f<>:"|?*]'), '').trim();
+    n = n.replaceFirst(RegExp(r'^\.+'), '').trim();
+    if (n.length > 120) {
+      final punto = n.lastIndexOf('.');
+      final ext = punto > 0 && n.length - punto <= 10 ? n.substring(punto) : '';
+      n = '${n.substring(0, 120 - ext.length)}$ext';
+    }
+    return n.isEmpty ? porDefecto : n;
   }
 
   /* ───────────── Estados (chulitos) ───────────── */
@@ -1682,104 +2140,311 @@ class ChatEngine extends ChangeNotifier {
 
   /* ───────────── Archivos ───────────── */
 
-  /// ¿El adjunto ya está en el teléfono (propio o bajado antes)? Con el ahorro
-  /// de datos, solo esos se abren solos.
-  Future<bool> archivoEnTelefono(Map<String, dynamic> media, String mensajeId) async {
-    final local = media['local'] as String?;
-    if (local != null && await File(local).exists()) return true;
-    final st = _st;
-    if (st == null) return false;
-    return st.cacheMedia(mensajeId).exists();
+  /// La copia sin cifrar de un adjunto propio que todavía no se sube. Solo
+  /// cuenta si el mensaje es de este teléfono ([MensajeLocal.mio]) y el
+  /// archivo está en la carpeta temporal: una ruta nunca se toma de un
+  /// mensaje de otra persona.
+  Future<String?> _localPropio(MensajeLocal m) async {
+    final local = m.media?['local'];
+    if (!m.mio || local is! String) return null;
+    if (!await _enCarpetaTemporal(local)) return null;
+    return await File(local).exists() ? local : null;
   }
 
-  Future<Uint8List> archivo(Map<String, dynamic> media, String mensajeId) async {
-    final local = media['local'] as String?;
-    if (local != null && await File(local).exists()) return File(local).readAsBytes();
-    final cache = _st?.cacheMedia(mensajeId);
+  /// ¿El adjunto ya está en el teléfono (propio o bajado antes)? Con el ahorro
+  /// de datos, solo esos se abren solos.
+  Future<bool> archivoEnTelefono(MensajeLocal m) async {
+    if (m.media == null) return false;
+    if (await _localPropio(m) != null) return true;
+    final st = _st;
+    if (st == null || !_idValido.hasMatch(m.id)) return false;
+    return st.cacheMedia(m.id).exists();
+  }
+
+  /// Los bytes de un adjunto, descifrados en memoria. Si no está en el
+  /// teléfono se baja de la nube (solo de la de la AIENC, ver
+  /// [MemberApi.urlDeArchivoPermitida]) y se comprueba su huella antes de
+  /// descifrarlo.
+  Future<Uint8List> archivo(MensajeLocal m) async {
+    final media = m.media;
+    if (media == null) throw StateError('Sin archivo.');
+    final local = await _localPropio(m);
+    if (local != null) return File(local).readAsBytes();
+    final clave = media['clave'];
+    final nonce = media['nonce'];
+    final sha = media['sha'];
+    if (clave is! String || nonce is! String || sha is! String) throw StateError('Archivo no disponible.');
+    final cache = _idValido.hasMatch(m.id) ? _st?.cacheMedia(m.id) : null;
     final Uint8List cifrado;
     if (cache != null && await cache.exists()) {
       cifrado = await cache.readAsBytes();
     } else {
-      cifrado = Uint8List.fromList(await api.bytes(media['url'] as String));
-      await cache?.writeAsBytes(cifrado, flush: true);
+      final url = media['url'];
+      if (url is! String || !MemberApi.urlDeArchivoPermitida(url)) throw StateError('Archivo no disponible.');
+      cifrado = await api.bytes(url);
+      // Se comprueba antes de guardarlo: lo que no coincide no queda en el teléfono.
+      final plano = await descifrarArchivo(cifrado, clave: clave, nonce: nonce, sha: sha);
+      try {
+        await cache?.writeAsBytes(cifrado, flush: true);
+      } catch (_) {}
+      return plano;
     }
-    return descifrarArchivo(cifrado,
-        clave: media['clave'] as String, nonce: media['nonce'] as String, sha: media['sha'] as String?);
+    return descifrarArchivo(cifrado, clave: clave, nonce: nonce, sha: sha);
   }
 
   /* ───────────── Número de seguridad ───────────── */
 
+  /// El número de seguridad con [memberId], sobre todos los teléfonos de los
+  /// dos (los suyos y los míos). Antes de calcularlo se actualiza la lista de
+  /// teléfonos de ambos; sin señal se usa la última conocida.
   Future<String?> numeroDeSeguridadCon(String memberId) async {
-    final suya = _sesiones.values.where((e) => e['m'] == memberId).firstOrNull;
-    if (suya == null || _identidad == null) return null;
-    return numeroDeSeguridad(
-      miId: _yo!,
-      miIdentidad: _identidad!.dh.publica,
+    final yo = _yo;
+    final identidad = _identidad;
+    if (yo == null || identidad == null) return null;
+    try {
+      await _enCola(() async {
+        await _traerDispositivos(memberId);
+        if (memberId != yo) await _traerDispositivos(yo);
+      });
+    } catch (_) {}
+    List<List<int>> identidades(String quien) => [
+          for (final d in _dispositivos[quien] ?? const <String>[])
+            if (d != _miDispositivo && _sesiones[d]?['m'] == quien && _sesiones[d]?['ik'] is String)
+              unb64(_sesiones[d]!['ik'] as String),
+        ];
+    final suyas = identidades(memberId);
+    if (suyas.isEmpty) return null;
+    return numeroDeSeguridadDeTodos(
+      miId: yo,
+      misIdentidades: [identidad.dh.publica, if (memberId != yo) ...identidades(yo)],
       suId: memberId,
-      suIdentidad: unb64(suya['ik'] as String),
+      susIdentidades: suyas,
     );
   }
 
-  /* ───────────── Respaldo con PIN ───────────── */
+  /* ───────────── Copia de seguridad ───────────── */
 
-  static Future<SecretKey> _claveDePin(String pin, List<int> sal) => Argon2id(
-        memory: 19456,
-        parallelism: 1,
-        iterations: 2,
-        hashLength: 32,
-      ).deriveKey(secretKey: SecretKey(utf8.encode(pin)), nonce: sal);
+  // Formato de la copia (versión 2):
+  //   'AIENC' | 0x02 | memoria KiB (u32) | iteraciones (u8) | paralelismo (u8)
+  //   | sal (16) | nonce (12) | texto cifrado | etiqueta GCM (16)
+  // Clave: Argon2id de la clave de la copia que elige la persona (8
+  // caracteres o más). Todo lo anterior al texto cifrado va como datos
+  // asociados, así que no se puede cambiar sin que falle. Las copias de la
+  // versión 1 (PIN de números, sin encabezado) ya no se abren.
 
-  /// Sube una copia cifrada con el PIN de los mensajes (no de las claves: un
-  /// teléfono nuevo tiene claves nuevas). Sin el PIN nadie la puede abrir.
-  Future<void> respaldar(String pin) async {
+  static const _magia = [0x41, 0x49, 0x45, 0x4e, 0x43]; // 'AIENC'
+  static const _versionRespaldo = 2;
+  static const _largoEncabezado = 5 + 1 + 4 + 1 + 1 + 16 + 12;
+
+  /// Lo mínimo que debe tener la clave de la copia.
+  static const minClaveRespaldo = 8;
+
+  /// Costo de Argon2id: 64 MiB, 3 pasadas, 4 carriles. En un teléfono tarda
+  /// unos segundos; para quien intente adivinar la clave, cada intento cuesta
+  /// lo mismo. Las pruebas lo bajan.
+  @visibleForTesting
+  static ({int memoria, int iteraciones, int paralelismo}) parametrosRespaldo =
+      (memoria: 65536, iteraciones: 3, paralelismo: 4);
+
+  /// Se calcula en otro hilo para que la pantalla no se congele mientras tanto.
+  static Future<SecretKey> _claveDeRespaldo(
+    String clave,
+    List<int> sal,
+    int memoria,
+    int iteraciones,
+    int paralelismo,
+  ) async =>
+      SecretKey(await compute(_derivarClaveDeRespaldo, (
+        clave: clave,
+        sal: sal,
+        memoria: memoria,
+        iteraciones: iteraciones,
+        paralelismo: paralelismo,
+      )));
+
+  static Future<List<int>> _derivarClaveDeRespaldo(
+    ({String clave, List<int> sal, int memoria, int iteraciones, int paralelismo}) p,
+  ) async {
+    final k = await Argon2id(memory: p.memoria, parallelism: p.paralelismo, iterations: p.iteraciones, hashLength: 32)
+        .deriveKey(secretKey: SecretKey(utf8.encode(p.clave)), nonce: p.sal);
+    return k.extractBytes();
+  }
+
+  /// Por qué [clave] no sirve como clave de la copia, o null si sirve.
+  static String? problemaDeClaveRespaldo(String clave) {
+    final c = clave.trim();
+    if (c.length < minClaveRespaldo) return 'La clave de la copia debe tener al menos $minClaveRespaldo caracteres.';
+    if (c.split('').toSet().length == 1) return 'Usa una clave menos obvia: no repitas un solo carácter.';
+    const series = ['0123456789', '9876543210', 'abcdefghijklmnopqrstuvwxyz', 'qwertyuiop', 'asdfghjkl'];
+    final baja = c.toLowerCase();
+    if (series.any((s) => s.contains(baja))) return 'Usa una clave menos obvia: no sigas una serie.';
+    const comunes = {'password', 'contraseña', 'contrasena', '12345678', '123456789', 'iloveyou', 'aienc123', 'jesucristo', 'jesus123'};
+    if (comunes.contains(baja)) return 'Esa clave es muy común. Elige otra.';
+    return null;
+  }
+
+  /// Sube una copia cifrada de los mensajes (no de las claves: un teléfono
+  /// nuevo tiene claves nuevas). Pide la contraseña de la cuenta (el
+  /// servidor la comprueba antes de guardar) y la clave de la copia, que no
+  /// sale del teléfono: sin ella nadie la puede abrir, ni la AIENC.
+  Future<void> respaldar({required String contrasena, required String clave}) async {
+    final problema = problemaDeClaveRespaldo(clave);
+    if (problema != null) throw ArgumentError(problema);
     final todo = <String, dynamic>{};
     for (final c in chats.where((c) => !c.creando).toList()) {
       todo[c.id] = (await mensajes(c.id)).where((m) => m.tipo != 'error').map((m) {
         final j = m.toJson();
-        (j['m'] as Map?)?.remove('local');
+        final media = j['m'];
+        if (media is Map) j['m'] = Map.of(media)..remove('local');
         return j;
       }).toList();
     }
+    final blob = await cifrarRespaldo({'v': _versionRespaldo, 'yo': _yo, 'chats': todo}, clave.trim());
+    await api.put<void>('/m/chat/backup', {'blob': blob, 'password': contrasena});
+  }
+
+  /// Cifra [datos] con la clave de la copia (formato versión 2).
+  @visibleForTesting
+  static Future<String> cifrarRespaldo(Map<String, dynamic> datos, String clave) async {
+    final p = parametrosRespaldo;
     final sal = List.generate(16, (_) => Random.secure().nextInt(256));
     final aes = AesGcm.with256bits();
     final nonce = aes.newNonce();
-    final box = await aes.encrypt(utf8.encode(jsonEncode(todo)),
-        secretKey: await _claveDePin(pin, sal), nonce: nonce);
-    await api.put<void>('/m/chat/backup', {
-      'blob': base64Encode([...sal, ...nonce, ...box.cipherText, ...box.mac.bytes]),
-    });
+    final encabezado = [
+      ..._magia,
+      _versionRespaldo,
+      (p.memoria >> 24) & 0xff,
+      (p.memoria >> 16) & 0xff,
+      (p.memoria >> 8) & 0xff,
+      p.memoria & 0xff,
+      p.iteraciones,
+      p.paralelismo,
+      ...sal,
+      ...nonce,
+    ];
+    final box = await aes.encrypt(
+      utf8.encode(jsonEncode(datos)),
+      secretKey: await _claveDeRespaldo(clave, sal, p.memoria, p.iteraciones, p.paralelismo),
+      nonce: nonce,
+      aad: encabezado,
+    );
+    return base64Encode([...encabezado, ...box.cipherText, ...box.mac.bytes]);
   }
 
-  /// Trae la copia y la mezcla con lo que haya. Falla si el PIN no es el correcto.
-  Future<int> restaurar(String pin) async {
-    final r = await api.get<Map<String, dynamic>>('/m/chat/backup');
-    final b = base64Decode(r['blob'] as String);
-    final aes = AesGcm.with256bits();
-    final plano = await aes.decrypt(
-      SecretBox(
-        b.sublist(28, b.length - 16),
-        nonce: b.sublist(16, 28),
-        mac: Mac(b.sublist(b.length - 16)),
-      ),
-      secretKey: await _claveDePin(pin, b.sublist(0, 16)),
-    );
-    final todo = jsonDecode(utf8.decode(plano)) as Map<String, dynamic>;
+  /// Abre una copia. Lanza [RespaldoAntiguo] si es de la versión anterior y
+  /// [ClaveDeRespaldoIncorrecta] si la clave no la abre.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> descifrarRespaldo(String blob, String clave) async {
+    final Uint8List b;
+    try {
+      b = base64Decode(blob);
+    } catch (_) {
+      throw const ClaveDeRespaldoIncorrecta();
+    }
+    final conMagia = b.length > _largoEncabezado + 16 &&
+        List.generate(_magia.length, (i) => b[i] == _magia[i]).every((x) => x);
+    if (!conMagia) throw const RespaldoAntiguo();
+    if (b[5] != _versionRespaldo) throw const RespaldoAntiguo();
+    final memoria = (b[6] << 24) | (b[7] << 16) | (b[8] << 8) | b[9];
+    final iteraciones = b[10];
+    final paralelismo = b[11];
+    // Límites para que una copia alterada no ponga a trabajar al teléfono sin fin.
+    if (paralelismo < 1 || paralelismo > 8 || iteraciones < 1 || iteraciones > 10) {
+      throw const ClaveDeRespaldoIncorrecta();
+    }
+    if (memoria < 8 * paralelismo || memoria > 256 * 1024) throw const ClaveDeRespaldoIncorrecta();
+    final encabezado = Uint8List.sublistView(b, 0, _largoEncabezado);
+    final sal = Uint8List.sublistView(b, 12, 28);
+    final nonce = Uint8List.sublistView(b, 28, 40);
+    try {
+      final plano = await AesGcm.with256bits().decrypt(
+        SecretBox(
+          Uint8List.sublistView(b, _largoEncabezado, b.length - 16),
+          nonce: nonce,
+          mac: Mac(Uint8List.sublistView(b, b.length - 16)),
+        ),
+        secretKey: await _claveDeRespaldo(clave.trim(), sal, memoria, iteraciones, paralelismo),
+        aad: encabezado,
+      );
+      return (jsonDecode(utf8.decode(plano)) as Map).cast<String, dynamic>();
+    } on SecretBoxAuthenticationError {
+      throw const ClaveDeRespaldoIncorrecta();
+    }
+  }
+
+  /// Trae la copia y la mezcla con lo que haya. Pide la contraseña de la
+  /// cuenta (el servidor la comprueba y limita los intentos) y la clave de
+  /// la copia. Devuelve cuántos mensajes se recuperaron.
+  Future<int> restaurar({required String contrasena, required String clave}) async {
+    final r = await api.post<Map<String, dynamic>>('/m/chat/backup/descargar', {'password': contrasena});
+    final todo = await descifrarRespaldo(r['blob'] as String, clave);
+    if (todo['v'] != _versionRespaldo || todo['chats'] is! Map) throw const RespaldoAntiguo();
+    final duenio = todo['yo'];
+    if (duenio is String && _yo != null && duenio != _yo) {
+      throw StateError('Esta copia es de otra cuenta.');
+    }
     var n = 0;
-    for (final e in todo.entries) {
-      final l = await mensajes(e.key);
+    for (final e in (todo['chats'] as Map).entries) {
+      final chatId = e.key;
+      if (chatId is! String || !_idValido.hasMatch(chatId) || e.value is! List) continue;
+      final l = await mensajes(chatId);
       for (final j in e.value as List) {
-        final m = MensajeLocal.fromJson((j as Map).cast<String, dynamic>());
-        if (l.any((x) => x.id == m.id)) continue;
+        final m = _mensajeDeRespaldo(j, chatId);
+        if (m == null || l.any((x) => x.id == m.id)) continue;
         l.add(m);
         n++;
       }
       l.sort((a, b) => a.creado.compareTo(b.creado));
-      if (l.isNotEmpty) _ultimos[e.key] = l.last;
-      await _guardarChat(e.key);
+      if (l.isNotEmpty) _ultimos[chatId] = l.last;
+      await _guardarChat(chatId);
     }
     await _guardarIndice();
     await cargarChats();
     return n;
+  }
+
+  /// Un mensaje de la copia, revisado como uno recibido: ids válidos, del
+  /// chat en que viene, adjuntos solo de la nube de la AIENC y sin rutas del
+  /// teléfono.
+  MensajeLocal? _mensajeDeRespaldo(Object? j, String chatId) {
+    if (j is! Map) return null;
+    try {
+      final m = MensajeLocal.fromJson(j.cast<String, dynamic>());
+      if (m.chatId != chatId || !_idValido.hasMatch(m.id) || !_idValido.hasMatch(m.autorId)) return null;
+      final mio = m.autorId == _yo;
+      if (m.tipo == 'sistema') {
+        return MensajeLocal(
+          id: m.id,
+          chatId: chatId,
+          autorId: m.autorId,
+          mio: false,
+          tipo: 'sistema',
+          texto: m.texto,
+          creado: m.creado,
+          leido: true,
+          aviso: m.aviso == MensajeLocal.avisoCodigo ? m.aviso : null,
+        );
+      }
+      if (!_tiposRemotos.contains(m.tipo)) return null;
+      final media = m.tipo == 'texto' ? null : mediaRecibida(m.media, tipo: m.tipo);
+      if (m.tipo != 'texto' && media == null) return null;
+      return MensajeLocal(
+        id: m.id,
+        chatId: chatId,
+        autorId: m.autorId,
+        mio: mio,
+        tipo: m.tipo,
+        texto: m.texto,
+        media: media,
+        creado: m.creado,
+        // Lo que no alcanzó a salir en el otro teléfono queda para reintentar.
+        estado: m.estado == EstadoMensaje.enviando ? EstadoMensaje.fallido : m.estado,
+        leido: true,
+        leidoPor: m.leidoPor,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /* ───────────── Pruebas ───────────── */
@@ -1821,6 +2486,42 @@ class ChatEngine extends ChangeNotifier {
   @visibleForTesting
   Future<void> simularLlegada(MensajeLocal m) => _alLlegar(m, confirmar: false);
 
+  /// Para pruebas: un sobre tal como lo entrega el servidor (cifrado), por el
+  /// mismo camino que uno real.
+  @visibleForTesting
+  Future<void> recibirParaPruebas(Map<String, dynamic> sobre) => _recibir(sobre, confirmar: false);
+
+  /// Para pruebas: copia del estado de la sesión con un teléfono.
+  @visibleForTesting
+  Map<String, dynamic>? sesionParaPruebas(String deviceId) {
+    final e = _sesiones[deviceId];
+    return e == null ? null : (jsonDecode(jsonEncode(e)) as Map).cast<String, dynamic>();
+  }
+
+  /// Para pruebas: olvida la sesión con un teléfono (como si se hubiera
+  /// perdido) para que el siguiente envío abra una nueva.
+  @visibleForTesting
+  void olvidarSesionParaPruebas(String deviceId) {
+    _sesiones.remove(deviceId);
+    for (final l in _dispositivos.values) {
+      l.remove(deviceId);
+    }
+    _dispositivos.removeWhere((_, l) => l.isEmpty);
+  }
+
+  /// Para pruebas: este teléfono en el servidor.
+  @visibleForTesting
+  String? get miDispositivo => _miDispositivo;
+
+  /// Para pruebas: hace como si la clave prefirmada actual se hubiera creado
+  /// en [cuando].
+  @visibleForTesting
+  void fecharClavePrefirmada(DateTime cuando) {
+    final s = _spk;
+    if (s == null) return;
+    _spk = _ClavePrefirmada(id: s.id, par: s.par, firma: s.firma, creado: cuando.millisecondsSinceEpoch);
+  }
+
   @override
   void dispose() {
     detener();
@@ -1828,4 +2529,37 @@ class ChatEngine extends ChangeNotifier {
     unawaited(_llegadas.close());
     super.dispose();
   }
+}
+
+/// La clave prefirmada de este teléfono (X3DH): su par, la firma con la
+/// identidad y cuándo se creó. [retirada] es cuándo dejó de ser la actual.
+class _ClavePrefirmada {
+  _ClavePrefirmada({required this.id, required this.par, required this.firma, required this.creado, this.retirada});
+
+  final int id;
+  final ParDh par;
+  final Uint8List firma;
+  final int creado;
+  final int? retirada;
+
+  _ClavePrefirmada retiradaEn(int ms) =>
+      _ClavePrefirmada(id: id, par: par, firma: firma, creado: creado, retirada: ms);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'par': par.toJson(),
+        'firma': b64(firma),
+        'c': creado,
+        if (retirada != null) 'r': retirada,
+      };
+
+  // Una clave guardada por una versión anterior no tiene fecha: cuenta como
+  // vieja y se cambia en el siguiente arranque.
+  factory _ClavePrefirmada.fromJson(Map<String, dynamic> j) => _ClavePrefirmada(
+        id: (j['id'] as num).toInt(),
+        par: ParDh.fromJson((j['par'] as Map).cast<String, dynamic>()),
+        firma: unb64(j['firma'] as String),
+        creado: (j['c'] as num?)?.toInt() ?? 0,
+        retirada: (j['r'] as num?)?.toInt(),
+      );
 }

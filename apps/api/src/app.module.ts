@@ -6,6 +6,8 @@ import { ConfigModule } from "@nestjs/config";
 
 import { validateEnvironment } from "./config/environment.validation";
 import { AdminSecurityModule } from "./modules/admin-security/admin-security.module";
+import { opcionesTlsDeBaseDeDatos } from "./modules/admin-security/database-tls";
+import { esEntornoDeDesarrollo } from "./modules/admin-security/dev-environment";
 import { AnnouncementsModule } from "./modules/announcements/announcements.module";
 import { ChurchAnnouncementsModule } from "./modules/church-announcements/church-announcements.module";
 import { ChurchStudiesModule } from "./modules/church-studies/church-studies.module";
@@ -21,24 +23,24 @@ import { SupportModule } from "./modules/support/support.module";
  * En producción aceptamos un único `DATABASE_URL` (Neon, Railway, Supabase…).
  * En desarrollo seguimos usando los DB_* sueltos.
  *
- * Algunos proveedores requieren SSL: si la URL no incluye `sslmode=require`
- * activamos `ssl` con `rejectUnauthorized: false` para Neon/Supabase.
+ * Con `DATABASE_URL` la conexión va siempre por TLS con el certificado
+ * verificado (`sslmode=verify-full`), escriba como escriba la URL el
+ * proveedor. Solo en desarrollo local se puede apagar (ver database-tls.ts).
  */
 function buildTypeOrmOptions(): TypeOrmModuleOptions {
-  const isProd = process.env.NODE_ENV === "production";
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const wantsSync = process.env.DB_SYNCHRONIZE === "true";
 
-  // Fail-safe: en producción NUNCA sincronizamos el esquema automáticamente.
-  // TypeORM `synchronize` puede alterar o eliminar columnas y provocar
-  // pérdida de datos. Si alguien deja DB_SYNCHRONIZE=true en prod, lo
-  // ignoramos (no es un interruptor seguro) y los cambios de esquema deben
-  // hacerse con migraciones.
-  const synchronize = isProd ? false : wantsSync;
+  // Fail-safe: el esquema SOLO se sincroniza solo en desarrollo o pruebas
+  // declarados explícitamente. TypeORM `synchronize` puede alterar o eliminar
+  // columnas y provocar pérdida de datos; un NODE_ENV ausente o mal escrito
+  // ("prod", "staging") ya no lo enciende. Los cambios de esquema van por
+  // migraciones.
+  const synchronize = esEntornoDeDesarrollo() ? wantsSync : false;
 
-  if (isProd && wantsSync) {
+  if (!esEntornoDeDesarrollo() && wantsSync) {
     console.warn(
-      "[TypeORM] DB_SYNCHRONIZE=true fue IGNORADO en producción. Usa migraciones para cambios de esquema.",
+      "[TypeORM] DB_SYNCHRONIZE=true fue IGNORADO fuera de desarrollo. Usa migraciones para cambios de esquema.",
     );
   }
 
@@ -55,10 +57,11 @@ function buildTypeOrmOptions(): TypeOrmModuleOptions {
   };
 
   if (databaseUrl) {
+    const tls = opcionesTlsDeBaseDeDatos(databaseUrl);
     return {
       ...base,
-      url: databaseUrl,
-      ssl: { rejectUnauthorized: false },
+      url: tls.url,
+      ssl: tls.ssl,
     } as TypeOrmModuleOptions;
   }
 

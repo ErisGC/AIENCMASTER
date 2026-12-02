@@ -7,6 +7,7 @@ import { AdminDevice } from "./admin_device.entity";
 import { AdminDeviceScope } from "./enums/admin-device-scope.enum";
 import { AdminDeviceStatus } from "./enums/admin-device-status.enum";
 import { AdminRole } from "./enums/admin-role.enum";
+import { revisarInterruptoresDeDesarrollo } from "./dev-environment";
 
 @Injectable()
 export class AdminSecurityIntegrityService implements OnApplicationBootstrap {
@@ -20,6 +21,10 @@ export class AdminSecurityIntegrityService implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap() {
+    // Atajos de desarrollo: si alguno está encendido fuera de un desarrollo
+    // local, esto lanza y la API no arranca (falla cerrado).
+    revisarInterruptoresDeDesarrollo(process.env, this.logger);
+
     const bootstrapEnabled = process.env.ADMIN_BOOTSTRAP_ENABLED === "true";
     const rootRecoveryEnabled =
       process.env.ADMIN_ROOT_RECOVERY_ENABLED === "true";
@@ -73,8 +78,11 @@ export class AdminSecurityIntegrityService implements OnApplicationBootstrap {
     }
 
     if (bootstrapEnabled && rootCount > 0) {
-      this.logger.warn(
-        "ADMIN_BOOTSTRAP_ENABLED remains active even though a ROOT account already exists. Disable it after exceptional use.",
+      // No se detiene el arranque (tumbaría todo el servicio por una variable
+      // olvidada): con una cuenta principal creada, la ruta de arranque ya
+      // responde 404 sin evaluar el secreto. Igual hay que apagarla.
+      this.logger.error(
+        "ADMIN_BOOTSTRAP_ENABLED sigue en true aunque ya existe la cuenta principal. La ruta está cerrada, pero apaga la variable.",
       );
     }
 

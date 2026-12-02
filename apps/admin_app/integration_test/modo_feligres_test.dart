@@ -3,6 +3,7 @@
 // flutter test integration_test/modo_feligres_test.dart -d <emulador> \
 //   --dart-define=AIENC_API_BASE_URL=http://10.0.2.2:3001 \
 //   --dart-define=CODIGO_PRUEBA=XXXX-XXXX-XXXX --dart-define=CORREO_PRUEBA=x@y.co
+import 'package:admin_app/core/sync/sincronia.dart';
 import 'package:admin_app/main.dart' as app;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,14 +113,27 @@ void main() {
     await tocar(t, find.text('Yo'));
     await esperar(t, find.text('Marta Gómez'));
     await tocar(t, find.text('Notificaciones'));
+    // Cada interruptor se guarda al tocarlo: la esquina trabaja y termina
+    // sin fallo (ya no hay botón Guardar).
     await tocar(t, find.text('Eventos nuevos'));
-    await tocar(t, find.text('Guardar'));
-    await esperar(t, find.text('Guardado.'));
+    final fin = DateTime.now().add(const Duration(seconds: 20));
+    while (Sincronia.I.fase == FaseSincronia.trabajando && DateTime.now().isBefore(fin)) {
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    expect(Sincronia.I.fase, isNot(FaseSincronia.fallo));
     await volver(t);
 
-    // Yo: apariencia
+    // Yo: apariencia, con el tema automático y un color principal propio
+    // (antes, elegir un color rompía los botones con degradado).
     await tocar(t, find.text('Apariencia'));
     await esperar(t, find.text('Color principal'));
+    await tocar(t, find.text('Automático'));
+    final muestras = find.bySemanticsLabel('Color');
+    if (muestras.evaluate().isNotEmpty) {
+      await t.tap(muestras.at(1), warnIfMissed: false);
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    expect(t.takeException(), isNull);
     await volver(t);
   });
 }

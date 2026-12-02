@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, Repository } from "typeorm";
 
+import { tipoSubidaPara } from "../../common/validation/file-validation";
 import { AdminAccount } from "../admin-security/admin-account.entity";
 import { CloudinaryService } from "../cloudinary/cloudinary.service";
 import { Church } from "../churches/church.entity";
@@ -92,15 +93,18 @@ export class ChurchAnnouncementsService {
     if (!church) throw new NotFoundException("Iglesia no encontrada");
 
     const uploads: ChurchAnnouncementAttachment[] = [];
-    const uploadedPublicIds: string[] = [];
+    // Con su tipo: los videos se guardan como `video` y borrarlos como
+    // imagen no falla, simplemente no borra (quedaban huérfanos).
+    const subidos: Array<{ id: string; tipo: string }> = [];
 
     try {
       for (const file of files) {
         const result = await this.cloudinary.uploadToFolder(
           file.buffer,
           `church-announcements/${churchId}`,
+          { tipo: tipoSubidaPara(file.mimetype) ?? "crudo" },
         );
-        uploadedPublicIds.push(result.public_id);
+        subidos.push({ id: result.public_id, tipo: result.resource_type });
 
         const att = this.attachmentRepo.create({
           publicId: result.public_id,
@@ -134,8 +138,11 @@ export class ChurchAnnouncementsService {
       return this.findOneForAdmin(churchId, created.id);
     } catch (err) {
       // Cleanup en Cloudinary si la DB falla
-      for (const id of uploadedPublicIds) {
-        await this.cloudinary.delete(id);
+      for (const { id, tipo } of subidos) {
+        await this.cloudinary.delete(
+          id,
+          CloudinaryService.resourceTypeFor(tipo),
+        );
       }
       throw err;
     }

@@ -26,12 +26,14 @@ export class AdminAuthController {
     private readonly sessionService: AdminSessionService,
   ) {}
 
+  /**
+   * Solo dice si el arranque inicial está disponible (lo que necesita la web
+   * para mostrar el enlace). Ya no informa si la variable está encendida:
+   * eso solo le servía a quien vigila el momento en que se activa.
+   */
   @Get("bootstrap-status")
-  async bootstrapStatus() {
-    return {
-      available: await this.sessionService.getBootstrapAvailability(),
-      enabled: this.sessionService.isBootstrapEnabled(),
-    };
+  bootstrapStatus() {
+    return this.authService.getBootstrapStatus();
   }
 
   @Post("bootstrap")

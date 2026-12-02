@@ -23,6 +23,7 @@ import {
   isAppDevice,
   isPrincipalDevice,
   linkedDeviceState,
+  NOTA_NUMERO_EQUIVOCADO,
 } from "./linked-devices.rules";
 
 /**
@@ -153,7 +154,7 @@ export class AdminLinkedDevicesService {
           request.status = AdminAccessRequestStatus.EXPIRED;
           request.resolvedAt = new Date();
           request.resolvedByDeviceId = actor.device.id;
-          request.notes = "Número de confirmación equivocado en la app";
+          request.notes = NOTA_NUMERO_EQUIVOCADO;
           await requestRepo.save(request);
           await this.auditService.log(
             {
@@ -201,6 +202,8 @@ export class AdminLinkedDevicesService {
         device.approvedAt = new Date();
         device.revokedAt = null;
         device.trustedTokenHash = null;
+        // La llave nueva se entrega cuando ese navegador recoge su sesión.
+        device.deviceKeyHash = null;
         device.approvedByDeviceId = actor.device.id;
         device.approvedVia = "APP";
         device.signedOutAt = null;
@@ -324,6 +327,7 @@ export class AdminLinkedDevicesService {
       device.status = AdminDeviceStatus.SIGNED_OUT;
       device.signedOutAt = new Date();
       device.trustedTokenHash = null;
+      device.deviceKeyHash = null;
       device.pausedAt = null;
       if (device.roleScope === AdminDeviceScope.ROOT_DEVICE) {
         device.roleScope = AdminDeviceScope.APPROVED_DEVICE;

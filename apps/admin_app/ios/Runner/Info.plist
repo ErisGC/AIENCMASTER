@@ -76,6 +76,8 @@
 	<string>Para ubicar en el mapa la dirección de una iglesia (modo administrador).</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Para desbloquear la app con tu rostro.</string>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

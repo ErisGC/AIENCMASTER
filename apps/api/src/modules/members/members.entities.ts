@@ -51,6 +51,10 @@ export class Member {
   @Column({ default: false })
   mustChangePassword!: boolean;
 
+  /** Hasta cuándo sirve la contraseña temporal sin cambiarse (null = no hay). */
+  @Column({ type: "timestamptz", nullable: true })
+  tempPasswordExpiresAt!: Date | null;
+
   @Column({ type: "enum", enum: MemberStatus, enumName: "member_status" })
   status!: MemberStatus;
 

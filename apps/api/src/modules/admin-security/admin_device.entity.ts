@@ -55,6 +55,16 @@ export class AdminDevice {
   @Column({ type: "text", nullable: true })
   trustedTokenHash!: string | null;
 
+  /**
+   * SHA-256 de la llave del dispositivo (cookie HttpOnly que sobrevive al
+   * cierre de sesión). Un navegador aprobado solo vuelve a entrar con la
+   * contraseña si presenta esta llave: el deviceId solo es una etiqueta y
+   * cualquier script de la página puede leerlo. Null en dispositivos
+   * anteriores a la llave, que la reciben en su siguiente ingreso.
+   */
+  @Column({ type: "text", nullable: true })
+  deviceKeyHash!: string | null;
+
   @Column({ type: "text" })
   deviceName!: string;
 
@@ -105,8 +115,10 @@ export class AdminDevice {
 
   /**
    * "APP" para la app del teléfono (la llave que aprueba los ingresos web) y
-   * "WEB" para navegadores. Se decide en el login según el origen de la
-   * petición.
+   * "WEB" para navegadores. Se fija una sola vez, cuando el dispositivo se
+   * registra por primera vez (según el origen de esa petición), y nunca sube
+   * de WEB a APP en un ingreso posterior: el origen es una cabecera que
+   * cualquiera puede enviar, y ser APP es un privilegio.
    */
   @Column({ type: "text", default: "WEB" })
   clientKind!: "WEB" | "APP";

@@ -54,6 +54,16 @@ export class AdminAccount {
   lastLoginAt!: Date | null;
 
   /**
+   * Último restablecimiento de credenciales (contraseña cambiada por la
+   * principal o recuperación de acceso). Los bloqueos por solicitudes de
+   * ingreso rechazadas o dispositivos revocados solo cuentan lo ocurrido
+   * después: con la contraseña nueva, el intruso ya no la tiene y la persona
+   * puede volver a pedir ingreso de inmediato.
+   */
+  @Column({ type: "timestamptz", nullable: true })
+  credentialsResetAt!: Date | null;
+
+  /**
    * @deprecated Mantenido sólo por compatibilidad con la versión 1.
    * Las asignaciones ahora viven en `AdminChurchAssignment` (many-to-many).
    * Se eliminará en una migración futura.

@@ -32,8 +32,36 @@ const _infoMensaje = 'AIENC-Message-v1';
 /// llegaron en desorden). Evita que un atacante obligue a calcular sin fin.
 const maxSkip = 1000;
 
+/// Versión del protocolo del chat. La 2 ata cada mensaje a su chat, a su id,
+/// a quien lo escribe y al teléfono desde el que salió (ver
+/// [contextoDeMensaje]); un mensaje de la 1 ya no se abre.
+const versionProtocolo = 2;
+
 String b64(List<int> b) => base64Encode(b);
 Uint8List unb64(String s) => base64Decode(s);
+
+/// Datos asociados de un mensaje del chat: el chat, el id del mensaje, quien
+/// lo escribe y su teléfono. Entran en la autenticación de AES-GCM junto con
+/// el encabezado del ratchet, así que el servidor no puede mover un mensaje a
+/// otro chat, cambiarle el id ni atribuírselo a otra persona: el descifrado
+/// falla. Cada campo va con su largo delante para que no se puedan correr
+/// caracteres de uno a otro.
+List<int> contextoDeMensaje({
+  required String chatId,
+  required String mensajeId,
+  required String autorId,
+  required String dispositivoId,
+}) {
+  final out = <int>[...utf8.encode('AIENC-Chat-v$versionProtocolo')];
+  for (final campo in [chatId, mensajeId, autorId, dispositivoId]) {
+    final b = utf8.encode(campo);
+    out
+      ..add((b.length >> 8) & 0xff)
+      ..add(b.length & 0xff)
+      ..addAll(b);
+  }
+  return out;
+}
 
 Future<Uint8List> _hkdf(
   List<int> ikm, {
@@ -295,20 +323,32 @@ class SesionRatchet {
   static SesionRatchet comoReceptor(Uint8List sk, ParDh spk, Uint8List ad) =>
       SesionRatchet(dhs: spk, dhr: null, rk: sk, cks: null, ckr: null, ns: 0, nr: 0, pn: 0, ad: ad);
 
-  Future<(Encabezado, Uint8List)> cifrar(List<int> texto) async {
+  /// Cifra [texto] con la siguiente clave de envío. [contexto] (ver
+  /// [contextoDeMensaje]) queda autenticado: quien descifre debe dar el mismo.
+  Future<(Encabezado, Uint8List)> cifrar(List<int> texto, {List<int> contexto = const []}) async {
     final ck = cks;
     if (ck == null) throw StateError('La sesión todavía no puede enviar.');
     final (siguiente, mk) = await _kdfCk(ck);
     cks = siguiente;
     final h = Encabezado(dhs.publica, pn, ns);
     ns++;
-    return (h, await _cifrar(mk, texto, [...ad, ...h.bytes]));
+    return (h, await _cifrar(mk, texto, [...ad, ...h.bytes, ...contexto]));
   }
 
-  Future<List<int>> descifrar(Encabezado h, Uint8List datos) async {
+  /// Descifra un mensaje. Si es falso o el [contexto] no coincide con el del
+  /// que lo cifró, lanza un error y la sesión queda exactamente como estaba:
+  /// tampoco se gasta la clave guardada de un mensaje que llegó en desorden,
+  /// que sigue sirviendo para el verdadero.
+  Future<List<int>> descifrar(Encabezado h, Uint8List datos, {List<int> contexto = const []}) async {
+    final asociados = [...ad, ...h.bytes, ...contexto];
     final clave = '${b64(h.dh)}:${h.n}';
-    final guardada = saltadas.remove(clave);
-    if (guardada != null) return _descifrar(guardada, datos, [...ad, ...h.bytes]);
+    final guardada = saltadas[clave];
+    if (guardada != null) {
+      final texto = await _descifrar(guardada, datos, asociados);
+      // Solo después de autenticarlo se descarta la clave.
+      saltadas.remove(clave);
+      return texto;
+    }
 
     // Se trabaja sobre una copia: si el mensaje es falso, el estado no cambia.
     final copia = SesionRatchet.fromJson(toJson());
@@ -321,7 +361,7 @@ class SesionRatchet {
     final (siguiente, mk) = await _kdfCk(copia.ckr!);
     copia.ckr = siguiente;
     copia.nr++;
-    final texto = await _descifrar(mk, datos, [...ad, ...h.bytes]);
+    final texto = await _descifrar(mk, datos, asociados);
     _copiarDe(copia);
     return texto;
   }
@@ -513,6 +553,7 @@ Future<({Uint8List datos, String clave, String nonce, String sha})> cifrarArchiv
 }
 
 Future<Uint8List> descifrarArchivo(Uint8List datos, {required String clave, required String nonce, String? sha}) async {
+  if (datos.length < 16) throw StateError('El archivo está dañado.');
   if (sha != null) {
     final h = await _sha256.hash(datos);
     if (!_iguales(h.bytes, unb64(sha))) throw StateError('El archivo no coincide: puede estar alterado.');
@@ -537,7 +578,29 @@ Future<String> numeroDeSeguridad({
   required List<int> miIdentidad,
   required String suId,
   required List<int> suIdentidad,
+}) =>
+    numeroDeSeguridadDeTodos(
+      miId: miId,
+      misIdentidades: [miIdentidad],
+      suId: suId,
+      susIdentidades: [suIdentidad],
+    );
+
+/// Igual que [numeroDeSeguridad], pero con TODOS los teléfonos de cada uno:
+/// las identidades de cada lado se ordenan y se juntan, así que un teléfono
+/// de más (o uno que cambió) en cualquiera de las dos cuentas cambia el
+/// número. Con un solo teléfono por lado da lo mismo que [numeroDeSeguridad].
+Future<String> numeroDeSeguridadDeTodos({
+  required String miId,
+  required List<List<int>> misIdentidades,
+  required String suId,
+  required List<List<int>> susIdentidades,
 }) async {
+  List<int> juntas(List<List<int>> claves) {
+    final orden = [...claves]..sort((a, b) => _comparar(a, b));
+    return [for (final c in orden) ...c];
+  }
+
   Future<String> mitad(String id, List<int> clave) async {
     var h = [...utf8.encode(id), ...clave];
     for (var i = 0; i < 5200; i++) {
@@ -551,9 +614,16 @@ Future<String> numeroDeSeguridad({
     return grupos.join(' ');
   }
 
-  final a = await mitad(miId, miIdentidad);
-  final b = await mitad(suId, suIdentidad);
+  final a = await mitad(miId, juntas(misIdentidades));
+  final b = await mitad(suId, juntas(susIdentidades));
   return miId.compareTo(suId) < 0 ? '$a $b' : '$b $a';
+}
+
+int _comparar(List<int> a, List<int> b) {
+  for (var i = 0; i < a.length && i < b.length; i++) {
+    if (a[i] != b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
 }
 
 /// Bytes al azar seguros (para ids de preclaves, por ejemplo).

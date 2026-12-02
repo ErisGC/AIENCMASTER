@@ -14,6 +14,17 @@
 #   AIENC_MOBILE_ORIGIN      — aiencadmin://app (debe coincidir con la env
 #                              del backend MOBILE_APP_ORIGIN)
 #
+# Endurecimiento de la cadena de suministro:
+#   - Cada acción de terceros va fijada por el SHA completo de su commit (el
+#     comentario indica la versión). Una etiqueta como `@v2` la puede mover
+#     quien controle ese repositorio, como pasó con tj-actions/changed-files
+#     en 2025, y este trabajo maneja la llave de firma del APK.
+#   - La llave y key.properties existen en disco SOLO durante el paso que
+#     compila, y se borran al terminarlo aunque falle.
+#   - Los nombres de etiqueta nunca se interpolan dentro de un script: llegan
+#     por variables de entorno y se validan con una expresión regular.
+#   - `flutter pub get --enforce-lockfile` falla si el lockfile cambiaría.
+#
 # Salida:
 #   - app-release.apk (universal, ~40MB) en el GitHub Release
 #   - app-arm64-v8a-release.apk + app-armeabi-v7a-release.apk +
@@ -45,38 +56,52 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # El token no queda guardado en .git/config para los pasos
+          # siguientes (nadie aquí necesita hacer push).
+          persist-credentials: false
 
       # Todo lo que puede arruinar un lanzamiento se comprueba ANTES de
       # compilar, para no publicar un APK inservible ni gastar ocho minutos
       # de compilación en vano.
       - name: Validar entradas y secretos
         env:
-          KEYSTORE_B64: ${{ secrets.ADMIN_APP_KEYSTORE_B64 }}
-          KEY_PROPERTIES: ${{ secrets.ADMIN_APP_KEY_PROPERTIES }}
-          API_BASE_URL: ${{ secrets.AIENC_API_BASE_URL }}
-          MOBILE_ORIGIN: ${{ secrets.AIENC_MOBILE_ORIGIN }}
+          # Sólo si existen ("true"/"false"): el valor de los secretos no
+          # entra en este paso.
+          HAY_KEYSTORE: ${{ secrets.ADMIN_APP_KEYSTORE_B64 != '' }}
+          HAY_KEY_PROPERTIES: ${{ secrets.ADMIN_APP_KEY_PROPERTIES != '' }}
+          HAY_API_BASE_URL: ${{ secrets.AIENC_API_BASE_URL != '' }}
+          HAY_MOBILE_ORIGIN: ${{ secrets.AIENC_MOBILE_ORIGIN != '' }}
           VERSION_LABEL: ${{ github.event.inputs.version_label }}
+          # La etiqueta llega como variable, nunca pegada dentro del script:
+          # git admite `$(...)` en un nombre de etiqueta y, interpolada como
+          # expresión dentro del script, se ejecutaba como comando.
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
           faltan=()
-          if [ -z "$KEYSTORE_B64" ]; then faltan+=("ADMIN_APP_KEYSTORE_B64"); fi
-          if [ -z "$KEY_PROPERTIES" ]; then faltan+=("ADMIN_APP_KEY_PROPERTIES"); fi
+          if [ "$HAY_KEYSTORE" != "true" ]; then faltan+=("ADMIN_APP_KEYSTORE_B64"); fi
+          if [ "$HAY_KEY_PROPERTIES" != "true" ]; then faltan+=("ADMIN_APP_KEY_PROPERTIES"); fi
           # Sin estas dos el APK se firma igual pero no sabe con qué servidor
           # hablar: `--dart-define` con valor vacío NO cae al valor por
           # defecto del código, define la variable como cadena vacía.
-          if [ -z "$API_BASE_URL" ]; then faltan+=("AIENC_API_BASE_URL"); fi
-          if [ -z "$MOBILE_ORIGIN" ]; then faltan+=("AIENC_MOBILE_ORIGIN"); fi
+          if [ "$HAY_API_BASE_URL" != "true" ]; then faltan+=("AIENC_API_BASE_URL"); fi
+          if [ "$HAY_MOBILE_ORIGIN" != "true" ]; then faltan+=("AIENC_MOBILE_ORIGIN"); fi
           if [ ${#faltan[@]} -gt 0 ]; then
             echo "::error::Faltan secretos del repositorio: ${faltan[*]}"
             exit 1
           fi
 
           # Versión que se va a publicar, según el disparador.
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            etiqueta="${{ github.ref_name }}"
-            version="${etiqueta#admin-app-}"
+          if [ "$REF_TYPE" = "tag" ]; then
+            if ! printf '%s' "$REF_NAME" | grep -Eq '^admin-app-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::La etiqueta no tiene la forma admin-app-vX.Y.Z."
+              exit 1
+            fi
+            version="${REF_NAME#admin-app-}"
           else
             version="$VERSION_LABEL"
           fi
@@ -99,41 +124,56 @@ jobs:
           echo "✓ Se publicará la versión $version (coincide con el pubspec)."
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           flutter-version: '3.41.3'
           channel: stable
 
-      - name: Restore keystore from secret
+      # Las dependencias se resuelven ANTES de que exista la llave en disco, y
+      # sólo con lo que fija el lockfile (con sus hashes).
+      - name: Resolve Flutter packages
+        working-directory: apps/admin_app
+        run: flutter pub get --enforce-lockfile
+
+      # La llave de firma vive en disco sólo durante este paso: se escribe
+      # justo antes de compilar y se borra al terminar, aunque falle.
+      - name: Build APK release
+        working-directory: apps/admin_app
         env:
           KEYSTORE_B64: ${{ secrets.ADMIN_APP_KEYSTORE_B64 }}
           KEY_PROPERTIES: ${{ secrets.ADMIN_APP_KEY_PROPERTIES }}
+          AIENC_API_BASE_URL: ${{ secrets.AIENC_API_BASE_URL }}
+          AIENC_MOBILE_ORIGIN: ${{ secrets.AIENC_MOBILE_ORIGIN }}
         run: |
           set -euo pipefail
+          umask 077
+          borrar_llave() {
+            rm -f android/aienc-admin-release.jks android/key.properties
+          }
+          trap borrar_llave EXIT
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEY_PROPERTIES" ]; then
             echo "::error::ADMIN_APP_KEYSTORE_B64 y/o ADMIN_APP_KEY_PROPERTIES no están configurados."
             exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 -d > apps/admin_app/android/aienc-admin-release.jks
-          printf '%s' "$KEY_PROPERTIES" > apps/admin_app/android/key.properties
-          echo "✓ keystore restaurado ($(wc -c < apps/admin_app/android/aienc-admin-release.jks) bytes)"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/aienc-admin-release.jks
+          printf '%s' "$KEY_PROPERTIES" > android/key.properties
+          unset KEYSTORE_B64 KEY_PROPERTIES
+          echo "✓ keystore restaurado ($(wc -c < android/aienc-admin-release.jks) bytes)"
 
-      - name: Resolve Flutter packages
-        working-directory: apps/admin_app
-        run: flutter pub get
+          # La app de producción solo habla con la API por https (la app se
+          # niega a arrancar con otra cosa; mejor fallar aquí que publicar un
+          # APK que no abre).
+          case "$AIENC_API_BASE_URL" in
+            https://*) ;;
+            *) echo "::error::AIENC_API_BASE_URL debe empezar por https://"; exit 1 ;;
+          esac
 
-      - name: Build APK release
-        working-directory: apps/admin_app
-        env:
-          AIENC_API_BASE_URL: ${{ secrets.AIENC_API_BASE_URL }}
-          AIENC_MOBILE_ORIGIN: ${{ secrets.AIENC_MOBILE_ORIGIN }}
-        run: |
           # -Pexigir-firma-release hace que Gradle falle si no encuentra
           # key.properties, en vez de recurrir en silencio a la llave de
           # depuración.
@@ -181,6 +221,7 @@ jobs:
           fi
           echo "✓ APK firmado con la llave de publicación."
 
+      # Red de seguridad: el paso de compilación ya la borra al terminar.
       - name: Cleanup secrets from disk
         if: always()
         run: |
@@ -188,7 +229,7 @@ jobs:
           rm -f apps/admin_app/android/key.properties
 
       - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           # En push de tag usa ese tag; en run manual genera un release ad-hoc.
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('admin-app-{0}', github.event.inputs.version_label) }}

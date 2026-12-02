@@ -43,6 +43,9 @@ void main() {
   late bool modoHermano;
   late int tras;
   late ValueNotifier<int> sesion;
+  late ValueNotifier<int> modo;
+  late bool enModo;
+  late bool sesionCerrada;
   late int apagado;
   final nav = GlobalKey<NavigatorState>();
 
@@ -55,6 +58,9 @@ void main() {
     tras = 60;
     apagado = 0;
     sesion = ValueNotifier(0);
+    modo = ValueNotifier(0);
+    enModo = true;
+    sesionCerrada = false;
     control = BloqueoHermanos(autenticador: huella, reloj: () => ahora)
       ..activado = (() => activado)
       ..modoHermano = (() => modoHermano)
@@ -64,7 +70,10 @@ void main() {
         apagado++;
         activado = false;
       }
-      ..sesion = (() => sesion);
+      ..sesion = (() => sesion)
+      ..modo = (() => modo)
+      ..enModoHermano = (() => enModo)
+      ..sesionCerrada = (() => sesionCerrada);
   });
 
   tearDown(() => control.reiniciar());
@@ -254,6 +263,79 @@ void main() {
     expect(control.bloqueado.value, isFalse);
     expect(pantalla, findsNothing);
     expect(find.textContaining('ya no tiene bloqueo de pantalla'), findsOneWidget);
+  });
+
+  group('al volver desde administración', () {
+    /// Pasa al modo administración y vuelve, con la sesión del hermano
+    /// guardada (como "Cambiar al modo hermano").
+    void irYVolver() {
+      enModo = false;
+      modoHermano = false;
+      modo.value++;
+      enModo = true;
+      modoHermano = true;
+      modo.value++;
+    }
+
+    testWidgets('con la sesión guardada se vuelve a pedir el desbloqueo', (t) async {
+      huella.pendiente = Completer();
+      // Entró con su contraseña: al abrir no se bloquea.
+      await t.pumpWidget(app(arranqueEnFrio: false));
+      expect(control.bloqueado.value, isFalse);
+
+      irYVolver();
+      expect(control.rearmado, isTrue);
+      // La pantalla del hermano se vuelve a abrir (sigue marcada como "entró
+      // con contraseña", porque fue en esta misma apertura de la app).
+      control.iniciar(arranqueEnFrio: false);
+      await t.pump();
+      expect(control.bloqueado.value, isTrue);
+      expect(pantalla, findsOneWidget);
+      expect(find.text('Secreto'), findsNothing);
+      huella.pendiente = null;
+    });
+
+    testWidgets('sin pasar por administración no se vuelve a pedir', (t) async {
+      await t.pumpWidget(app(arranqueEnFrio: false));
+      control.iniciar(arranqueEnFrio: false);
+      await t.pump();
+      expect(control.bloqueado.value, isFalse);
+    });
+
+    testWidgets('si la sesión se cerró entre medio, tras escribir la contraseña no se pide además', (t) async {
+      await t.pumpWidget(app(arranqueEnFrio: false));
+      irYVolver();
+      sesionCerrada = true;
+      sesion.value++;
+      sesionCerrada = false;
+      control.iniciar(arranqueEnFrio: false);
+      await t.pump();
+      expect(control.bloqueado.value, isFalse);
+    });
+
+    testWidgets('con el bloqueo apagado no se pide', (t) async {
+      activado = false;
+      await t.pumpWidget(app(arranqueEnFrio: false));
+      irYVolver();
+      control.iniciar(arranqueEnFrio: false);
+      await t.pump();
+      expect(control.bloqueado.value, isFalse);
+    });
+  });
+
+  testWidgets('con la capa de la app, la ruta solo tapa (una sola pantalla de bloqueo)', (t) async {
+    control.pantallaEnCapa = true;
+    await t.pumpWidget(app());
+    control.bloquear();
+    await t.pump();
+    expect(control.mostrandoPantalla, isTrue);
+    expect(find.byKey(const ValueKey('tapa-bloqueo-hermanos')), findsOneWidget);
+    expect(pantalla, findsNothing, reason: 'la pantalla de verdad la pinta la capa de main.dart');
+    expect(find.text('Secreto'), findsNothing);
+    // "atrás" tampoco quita la tapa.
+    await nav.currentState!.maybePop();
+    await t.pump();
+    expect(find.byKey(const ValueKey('tapa-bloqueo-hermanos')), findsOneWidget);
   });
 
   testWidgets('si la sesión se cierra estando bloqueado, se suelta', (t) async {

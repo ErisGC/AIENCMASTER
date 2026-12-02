@@ -1,26 +1,30 @@
-import { ConflictException } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { ConflictException, NotFoundException } from "@nestjs/common";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import { DataSource, ObjectLiteral, Repository } from "typeorm";
 
-import { AdminAccount } from './admin-account.entity';
-import { AdminAccessRequest } from './admin-access-request.entity';
-import { AdminActionLog } from './admin-action-log.entity';
-import { AdminAuthService } from './admin-auth.service';
-import { AdminAuditService } from './admin-audit.service';
-import { AdminRateLimitService } from './admin-rate-limit.service';
-import { AdminSessionService } from './admin-session.service';
-import { AdminDevice } from './admin_device.entity';
-import { AdminAccessRequestStatus } from './enums/admin-access-request-status.enum';
-import { AdminDeviceScope } from './enums/admin-device-scope.enum';
-import { AdminDeviceStatus } from './enums/admin-device-status.enum';
-import { AdminRole } from './enums/admin-role.enum';
+import { AdminAccount } from "./admin-account.entity";
+import { AdminAccessRequest } from "./admin-access-request.entity";
+import { AdminActionLog } from "./admin-action-log.entity";
+import { AdminAuthService } from "./admin-auth.service";
+import { AdminAuditService } from "./admin-audit.service";
+import { AdminRateLimitService } from "./admin-rate-limit.service";
+import { AdminSessionService } from "./admin-session.service";
+import { AdminDevice } from "./admin_device.entity";
+import { AdminAccessRequestStatus } from "./enums/admin-access-request-status.enum";
+import { AdminDeviceScope } from "./enums/admin-device-scope.enum";
+import { AdminDeviceStatus } from "./enums/admin-device-status.enum";
+import { AdminRole } from "./enums/admin-role.enum";
 
-type MockRepo<T> = Partial<Record<keyof Repository<T>, jest.Mock>> & {
+type MockRepo<T extends ObjectLiteral> = Partial<
+  Record<keyof Repository<T>, jest.Mock>
+> & {
   create: jest.Mock;
   save: jest.Mock;
   findOne: jest.Mock;
   find: jest.Mock;
+  exists: jest.Mock;
+  count: jest.Mock;
 };
 
 type TransactionWork = (manager: {
@@ -32,7 +36,7 @@ type TransactionRunner = (
   work: TransactionWork,
 ) => Promise<unknown>;
 
-function createRepoMock<T>() {
+function createRepoMock<T extends ObjectLiteral>() {
   return {
     create: jest.fn((value: Partial<T>) => value),
     save: jest.fn(),
@@ -43,7 +47,7 @@ function createRepoMock<T>() {
   } as unknown as MockRepo<T>;
 }
 
-describe('AdminAuthService', () => {
+describe("AdminAuthService", () => {
   const accountRepo = createRepoMock<AdminAccount>();
   const deviceRepo = createRepoMock<AdminDevice>();
   const accessRequestRepo = createRepoMock<AdminAccessRequest>();
@@ -54,17 +58,24 @@ describe('AdminAuthService', () => {
     Parameters<TransactionRunner>
   >();
 
-  const dataSource: Pick<DataSource, 'transaction'> = {
+  const dataSource = {
     transaction: transactionMock,
-  };
+  } as unknown as Pick<DataSource, "transaction">;
 
   const sessionService = {
+    accessRequestRetryCooldownSeconds: 3600,
+    appAccessRequestTtlSeconds: 300,
     isBootstrapEnabled: jest.fn(),
     isRootRecoveryEnabled: jest.fn(),
+    getBootstrapAvailability: jest.fn(),
     getRootRecoveryAvailability: jest.fn(),
     hashPassword: jest.fn(),
     verifyPassword: jest.fn(),
+    verifyPasswordAgainstDummy: jest.fn(),
+    checkDeviceKey: jest.fn(),
+    matchesTrustedDevice: jest.fn(),
     prepareTrustedDevice: jest.fn(),
+    prepareDeviceCredentials: jest.fn(),
     writeActiveSessionCookies: jest.fn(),
     issueActiveSession: jest.fn(),
     issuePendingSession: jest.fn(),
@@ -73,13 +84,13 @@ describe('AdminAuthService', () => {
     getRequestIp: jest.fn(),
     getRequestUserAgent: jest.fn(),
     serializeAccount: jest.fn(
-      (account: Pick<AdminAccount, 'id' | 'username'>) => ({
+      (account: Pick<AdminAccount, "id" | "username">) => ({
         id: account.id,
         username: account.username,
       }),
     ),
     serializeDevice: jest.fn(
-      (device: Pick<AdminDevice, 'id' | 'deviceId'>) => ({
+      (device: Pick<AdminDevice, "id" | "deviceId">) => ({
         id: device.id,
         deviceId: device.deviceId,
       }),
@@ -91,25 +102,38 @@ describe('AdminAuthService', () => {
 
   const auditService = {
     log: jest.fn(),
+    logThrottled: jest.fn(),
   };
 
   const rateLimitService = {
     consume: jest.fn(),
     reset: jest.fn(),
+    hit: jest.fn().mockReturnValue(1),
   };
 
   let service: AdminAuthService;
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    process.env.ADMIN_BOOTSTRAP_SECRET = 'bootstrap-secret';
-    process.env.ADMIN_ROOT_RECOVERY_SECRET = 'recovery-secret';
+    process.env.ADMIN_BOOTSTRAP_SECRET = "bootstrap-secret";
+    process.env.ADMIN_ROOT_RECOVERY_SECRET = "recovery-secret";
 
-    sessionService.getRequestIp.mockReturnValue('127.0.0.1');
-    sessionService.getRequestUserAgent.mockReturnValue('jest-agent');
+    sessionService.getRequestIp.mockReturnValue("127.0.0.1");
+    sessionService.getRequestUserAgent.mockReturnValue("jest-agent");
     sessionService.isPendingRequestExpired.mockReturnValue(false);
     sessionService.isRetryBlockedByRevocation.mockReturnValue(false);
     sessionService.isRetryBlockedByRequest.mockReturnValue(false);
+    // Camino normal: arranque y recuperación disponibles cuando el test los
+    // usa, y el navegador aprobado presenta su llave.
+    sessionService.getBootstrapAvailability.mockResolvedValue(true);
+    sessionService.getRootRecoveryAvailability.mockResolvedValue(true);
+    sessionService.checkDeviceKey.mockReturnValue("ok");
+    sessionService.matchesTrustedDevice.mockReturnValue(false);
+    sessionService.prepareDeviceCredentials.mockResolvedValue({
+      trustedToken: "trusted-token",
+      deviceKey: "device-key",
+    });
+    rateLimitService.hit.mockReturnValue(1);
 
     transactionMock.mockImplementation((_isolation, work) =>
       Promise.resolve(
@@ -119,7 +143,7 @@ describe('AdminAuthService', () => {
             if (entity === AdminDevice) return deviceRepo;
             if (entity === AdminAccessRequest) return accessRequestRepo;
             if (entity === AdminActionLog) return auditRepo;
-            throw new Error('Unexpected repository');
+            throw new Error("Unexpected repository");
           },
         }),
       ),
@@ -162,37 +186,36 @@ describe('AdminAuthService', () => {
     service = moduleRef.get(AdminAuthService);
   });
 
-  it('bootstraps the root account and root device once inside a transaction', async () => {
+  it("bootstraps the root account and root device once inside a transaction", async () => {
     sessionService.isBootstrapEnabled.mockReturnValue(true);
-    sessionService.hashPassword.mockResolvedValue('hashed-password');
-    sessionService.prepareTrustedDevice.mockResolvedValue('trusted-token');
+    sessionService.hashPassword.mockResolvedValue("hashed-password");
     accountRepo.exists.mockResolvedValue(false);
     deviceRepo.exists.mockResolvedValue(false);
     accountRepo.save.mockResolvedValue({
-      id: 'root-account',
-      username: 'root',
+      id: "root-account",
+      username: "root",
       role: AdminRole.ROOT,
       isActive: true,
       tokenVersion: 1,
     });
     deviceRepo.save.mockResolvedValue({
-      id: 'root-device-row',
-      deviceId: 'device-1',
-      adminAccountId: 'root-account',
+      id: "root-device-row",
+      deviceId: "device-1",
+      adminAccountId: "root-account",
       roleScope: AdminDeviceScope.ROOT_DEVICE,
       status: AdminDeviceStatus.APPROVED,
     });
 
     await service.bootstrapRoot(
       {
-        secret: 'bootstrap-secret',
-        username: 'root',
-        password: 'super-secret-password',
-        displayName: 'Administrador raíz',
-        deviceId: 'device-1',
-        deviceName: 'Equipo principal',
-        platform: 'Windows',
-        browser: 'Chrome',
+        secret: "bootstrap-secret",
+        username: "root",
+        password: "super-secret-password",
+        displayName: "Administrador raíz",
+        deviceId: "device-1",
+        deviceName: "Equipo principal",
+        platform: "Windows",
+        browser: "Chrome",
       },
       {
         headers: {},
@@ -203,22 +226,28 @@ describe('AdminAuthService', () => {
     expect(transactionMock).toHaveBeenCalled();
     expect(accountRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
-        username: 'root',
+        username: "root",
         role: AdminRole.ROOT,
       }),
     );
     expect(deviceRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
-        adminAccountId: 'root-account',
+        adminAccountId: "root-account",
         roleScope: AdminDeviceScope.ROOT_DEVICE,
         status: AdminDeviceStatus.APPROVED,
       }),
     );
-    expect(sessionService.prepareTrustedDevice).toHaveBeenCalled();
-    expect(sessionService.writeActiveSessionCookies).toHaveBeenCalled();
+    expect(sessionService.prepareDeviceCredentials).toHaveBeenCalled();
+    expect(sessionService.writeActiveSessionCookies).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      "trusted-token",
+      { deviceKey: "device-key" },
+    );
   });
 
-  it('refuses to bootstrap a second root through the normal flow', async () => {
+  it("refuses to bootstrap a second root through the normal flow", async () => {
     sessionService.isBootstrapEnabled.mockReturnValue(true);
     accountRepo.exists.mockResolvedValue(true);
     deviceRepo.exists.mockResolvedValue(false);
@@ -226,46 +255,46 @@ describe('AdminAuthService', () => {
     await expect(
       service.bootstrapRoot(
         {
-          secret: 'bootstrap-secret',
-          username: 'root',
-          password: 'super-secret-password',
-          displayName: 'Administrador raíz',
-          deviceId: 'device-1',
-          deviceName: 'Equipo principal',
-          platform: 'Windows',
-          browser: 'Chrome',
+          secret: "bootstrap-secret",
+          username: "root",
+          password: "super-secret-password",
+          displayName: "Administrador raíz",
+          deviceId: "device-1",
+          deviceName: "Equipo principal",
+          platform: "Windows",
+          browser: "Chrome",
         },
         {
           headers: {},
         } as never,
         {} as never,
       ),
-    ).rejects.toThrow('Root admin or root device already exists');
+    ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(transactionMock).toHaveBeenCalled();
     expect(accountRepo.save).not.toHaveBeenCalled();
     expect(deviceRepo.save).not.toHaveBeenCalled();
   });
 
-  it('issues an active session when an approved device logs in', async () => {
+  it("issues an active session when an approved device logs in", async () => {
     const account = {
-      id: 'admin-1',
-      username: 'admin',
-      passwordHash: 'hash',
-      displayName: 'Admin',
+      id: "admin-1",
+      username: "admin",
+      passwordHash: "hash",
+      displayName: "Admin",
       role: AdminRole.ADMIN,
       isActive: true,
       tokenVersion: 1,
     };
 
     const device = {
-      id: 'device-row',
-      deviceId: 'device-1',
-      adminAccountId: 'admin-1',
+      id: "device-row",
+      deviceId: "device-1",
+      adminAccountId: "admin-1",
       status: AdminDeviceStatus.APPROVED,
-      deviceName: 'Browser aprobado',
-      platform: 'Windows',
-      browser: 'Chrome',
+      deviceName: "Browser aprobado",
+      platform: "Windows",
+      browser: "Chrome",
     };
 
     accountRepo.findOne.mockResolvedValue(account);
@@ -278,12 +307,12 @@ describe('AdminAuthService', () => {
 
     const result = await service.login(
       {
-        username: 'admin',
-        password: 'super-secret-password',
-        deviceId: 'device-1',
-        deviceName: 'Browser aprobado',
-        platform: 'Windows',
-        browser: 'Chrome',
+        username: "admin",
+        password: "super-secret-password",
+        deviceId: "device-1",
+        deviceName: "Browser aprobado",
+        platform: "Windows",
+        browser: "Chrome",
       },
       {
         headers: {},
@@ -291,19 +320,19 @@ describe('AdminAuthService', () => {
       {} as never,
     );
 
-    expect(result.status).toBe('ACTIVE');
+    expect(result.status).toBe("ACTIVE");
     expect(sessionService.issueActiveSession).toHaveBeenCalled();
     expect(auditService.log).toHaveBeenCalledWith(
-      expect.objectContaining({ actionType: 'LOGIN_SUCCEEDED' }),
+      expect.objectContaining({ actionType: "LOGIN_SUCCEEDED" }),
     );
   });
 
-  it('creates a pending access request for a new device', async () => {
+  it("creates a pending access request for a new device", async () => {
     const account = {
-      id: 'admin-1',
-      username: 'admin',
-      passwordHash: 'hash',
-      displayName: 'Admin',
+      id: "admin-1",
+      username: "admin",
+      passwordHash: "hash",
+      displayName: "Admin",
       role: AdminRole.ADMIN,
       isActive: true,
       tokenVersion: 1,
@@ -313,18 +342,18 @@ describe('AdminAuthService', () => {
     sessionService.verifyPassword.mockResolvedValue(true);
     deviceRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     deviceRepo.save.mockResolvedValue({
-      id: 'device-row',
-      adminAccountId: 'admin-1',
-      deviceId: 'device-2',
-      deviceName: 'Equipo nuevo',
-      platform: 'macOS',
-      browser: 'Safari',
+      id: "device-row",
+      adminAccountId: "admin-1",
+      deviceId: "device-2",
+      deviceName: "Equipo nuevo",
+      platform: "macOS",
+      browser: "Safari",
       status: AdminDeviceStatus.PENDING,
     });
     accessRequestRepo.findOne.mockResolvedValue(null);
     accessRequestRepo.save.mockResolvedValue({
-      id: 'request-1',
-      deviceId: 'device-2',
+      id: "request-1",
+      deviceId: "device-2",
       status: AdminAccessRequestStatus.PENDING,
       requestedAt: new Date(),
       resolvedAt: null,
@@ -332,12 +361,12 @@ describe('AdminAuthService', () => {
 
     const result = await service.login(
       {
-        username: 'admin',
-        password: 'super-secret-password',
-        deviceId: 'device-2',
-        deviceName: 'Equipo nuevo',
-        platform: 'macOS',
-        browser: 'Safari',
+        username: "admin",
+        password: "super-secret-password",
+        deviceId: "device-2",
+        deviceName: "Equipo nuevo",
+        platform: "macOS",
+        browser: "Safari",
       },
       {
         headers: {},
@@ -345,10 +374,10 @@ describe('AdminAuthService', () => {
       {} as never,
     );
 
-    expect(result.status).toBe('PENDING');
+    expect(result.status).toBe("PENDING");
     expect(sessionService.issuePendingSession).toHaveBeenCalled();
     expect(auditService.log).toHaveBeenCalledWith(
-      expect.objectContaining({ actionType: 'ACCESS_REQUEST_CREATED' }),
+      expect.objectContaining({ actionType: "ACCESS_REQUEST_CREATED" }),
     );
   });
 
@@ -370,12 +399,12 @@ describe('AdminAuthService', () => {
    * de cero (porque deviceId rota cliente-side), generando otro PENDING
    * request en bucle. El test fija el comportamiento esperado.
    */
-  it('re-login con el MISMO deviceId después de aprobación da ACTIVE (no nuevo PENDING)', async () => {
+  it("re-login con el MISMO deviceId después de aprobación da ACTIVE (no nuevo PENDING)", async () => {
     const account = {
-      id: 'admin-1',
-      username: 'pastor.juan',
-      passwordHash: 'hash',
-      displayName: 'Pastor Juan',
+      id: "admin-1",
+      username: "pastor.juan",
+      passwordHash: "hash",
+      displayName: "Pastor Juan",
       role: AdminRole.ADMIN,
       isActive: true,
       tokenVersion: 1,
@@ -385,14 +414,14 @@ describe('AdminAuthService', () => {
     // escenario). El test simula el paso 3: el admin reintenta login
     // con el mismo deviceId.
     const approvedDevice = {
-      id: 'device-row',
-      deviceId: 'stable-device-abc',
-      adminAccountId: 'admin-1',
+      id: "device-row",
+      deviceId: "stable-device-abc",
+      adminAccountId: "admin-1",
       status: AdminDeviceStatus.APPROVED,
       roleScope: AdminDeviceScope.APPROVED_DEVICE,
-      deviceName: 'Pixel 7 del Pastor Juan',
-      platform: 'Android',
-      browser: 'AIENC Admin app',
+      deviceName: "Pixel 7 del Pastor Juan",
+      platform: "Android",
+      browser: "AIENC Admin app",
     };
 
     accountRepo.findOne.mockResolvedValue(account);
@@ -405,24 +434,24 @@ describe('AdminAuthService', () => {
 
     const result = await service.login(
       {
-        username: 'pastor.juan',
-        password: 'una-contrasena-larga',
+        username: "pastor.juan",
+        password: "una-contrasena-larga",
         // ← MISMO deviceId que se uso al registrar
-        deviceId: 'stable-device-abc',
-        deviceName: 'Pixel 7 del Pastor Juan',
-        platform: 'Android',
-        browser: 'AIENC Admin app',
+        deviceId: "stable-device-abc",
+        deviceName: "Pixel 7 del Pastor Juan",
+        platform: "Android",
+        browser: "AIENC Admin app",
       },
       { headers: {} } as never,
       {} as never,
     );
 
-    expect(result.status).toBe('ACTIVE');
+    expect(result.status).toBe("ACTIVE");
     expect(sessionService.issueActiveSession).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: 'admin-1' }),
+      expect.objectContaining({ id: "admin-1" }),
       expect.objectContaining({
-        deviceId: 'stable-device-abc',
+        deviceId: "stable-device-abc",
         status: AdminDeviceStatus.APPROVED,
       }),
     );
@@ -430,12 +459,12 @@ describe('AdminAuthService', () => {
     expect(accessRequestRepo.save).not.toHaveBeenCalled();
     // Audita login exitoso, no pending.
     expect(auditService.log).toHaveBeenCalledWith(
-      expect.objectContaining({ actionType: 'LOGIN_SUCCEEDED' }),
+      expect.objectContaining({ actionType: "LOGIN_SUCCEEDED" }),
     );
     // El device se actualiza con metadatos frescos del login (lastSeenAt, ip).
     expect(deviceRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
-        deviceId: 'stable-device-abc',
+        deviceId: "stable-device-abc",
         status: AdminDeviceStatus.APPROVED,
       }),
     );
@@ -447,32 +476,32 @@ describe('AdminAuthService', () => {
    * crear otro request nuevo — debe devolver el mismo PENDING para que
    * el admin vea su solicitud en curso.
    */
-  it('re-login con MISMO deviceId mientras está PENDING reutiliza el access request existente', async () => {
+  it("re-login con MISMO deviceId mientras está PENDING reutiliza el access request existente", async () => {
     const account = {
-      id: 'admin-1',
-      username: 'pastor.luis',
-      passwordHash: 'hash',
-      displayName: 'Pastor Luis',
+      id: "admin-1",
+      username: "pastor.luis",
+      passwordHash: "hash",
+      displayName: "Pastor Luis",
       role: AdminRole.ADMIN,
       isActive: true,
       tokenVersion: 1,
     };
 
     const pendingDevice = {
-      id: 'device-row',
-      deviceId: 'stable-device-xyz',
-      adminAccountId: 'admin-1',
+      id: "device-row",
+      deviceId: "stable-device-xyz",
+      adminAccountId: "admin-1",
       status: AdminDeviceStatus.PENDING,
       roleScope: AdminDeviceScope.APPROVED_DEVICE,
-      deviceName: 'Samsung A52',
-      platform: 'Android',
-      browser: 'AIENC Admin app',
+      deviceName: "Samsung A52",
+      platform: "Android",
+      browser: "AIENC Admin app",
     };
 
     const existingPendingRequest = {
-      id: 'access-request-1',
-      adminAccountId: 'admin-1',
-      deviceId: 'stable-device-xyz',
+      id: "access-request-1",
+      adminAccountId: "admin-1",
+      deviceId: "stable-device-xyz",
       status: AdminAccessRequestStatus.PENDING,
       requestedAt: new Date(),
       resolvedAt: null,
@@ -487,43 +516,43 @@ describe('AdminAuthService', () => {
 
     const result = await service.login(
       {
-        username: 'pastor.luis',
-        password: 'una-contrasena-larga',
-        deviceId: 'stable-device-xyz',
-        deviceName: 'Samsung A52',
-        platform: 'Android',
-        browser: 'AIENC Admin app',
+        username: "pastor.luis",
+        password: "una-contrasena-larga",
+        deviceId: "stable-device-xyz",
+        deviceName: "Samsung A52",
+        platform: "Android",
+        browser: "AIENC Admin app",
       },
       { headers: {} } as never,
       {} as never,
     );
 
-    expect(result.status).toBe('PENDING');
+    expect(result.status).toBe("PENDING");
     // NO se debe crear otro access request.
     expect(accessRequestRepo.save).not.toHaveBeenCalled();
     // Sí debe emitir la cookie de pending session reusando el request existente.
     expect(sessionService.issuePendingSession).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: 'admin-1' }),
-      expect.objectContaining({ id: 'access-request-1' }),
+      expect.objectContaining({ id: "admin-1" }),
+      expect.objectContaining({ id: "access-request-1" }),
     );
   });
 
-  it('blocks logins that try to reuse a deviceId already linked to another account', async () => {
+  it("blocks logins that try to reuse a deviceId already linked to another account", async () => {
     accountRepo.findOne.mockResolvedValue({
-      id: 'admin-1',
-      username: 'admin',
-      passwordHash: 'hash',
-      displayName: 'Admin',
+      id: "admin-1",
+      username: "admin",
+      passwordHash: "hash",
+      displayName: "Admin",
       role: AdminRole.ADMIN,
       isActive: true,
       tokenVersion: 1,
     });
     sessionService.verifyPassword.mockResolvedValue(true);
     deviceRepo.findOne.mockResolvedValue({
-      id: 'device-row',
-      deviceId: 'device-conflict',
-      adminAccountId: 'another-admin',
+      id: "device-row",
+      deviceId: "device-conflict",
+      adminAccountId: "another-admin",
       status: AdminDeviceStatus.APPROVED,
       roleScope: AdminDeviceScope.ROOT_DEVICE,
     });
@@ -531,12 +560,12 @@ describe('AdminAuthService', () => {
     await expect(
       service.login(
         {
-          username: 'admin',
-          password: 'super-secret-password',
-          deviceId: 'device-conflict',
-          deviceName: 'Equipo duplicado',
-          platform: 'Windows',
-          browser: 'Chrome',
+          username: "admin",
+          password: "super-secret-password",
+          deviceId: "device-conflict",
+          deviceName: "Equipo duplicado",
+          platform: "Windows",
+          browser: "Chrome",
         },
         {
           headers: {},
@@ -546,52 +575,51 @@ describe('AdminAuthService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('recovers the root device through the break-glass flow', async () => {
+  it("recovers the root device through the break-glass flow", async () => {
     sessionService.isRootRecoveryEnabled.mockReturnValue(true);
     sessionService.verifyPassword.mockResolvedValue(true);
-    sessionService.prepareTrustedDevice.mockResolvedValue('trusted-token');
 
     accountRepo.findOne
       .mockResolvedValueOnce({
-        id: 'root-account',
-        username: 'root',
-        passwordHash: 'hash',
-        displayName: 'Root',
+        id: "root-account",
+        username: "root",
+        passwordHash: "hash",
+        displayName: "Root",
         role: AdminRole.ROOT,
         isActive: true,
         tokenVersion: 1,
       })
       .mockResolvedValueOnce({
-        id: 'root-account',
-        username: 'root',
-        passwordHash: 'hash',
-        displayName: 'Root',
+        id: "root-account",
+        username: "root",
+        passwordHash: "hash",
+        displayName: "Root",
         role: AdminRole.ROOT,
         isActive: true,
         tokenVersion: 1,
       });
 
     deviceRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
-      id: 'old-root-device',
-      deviceId: 'old-root-device-id',
-      adminAccountId: 'root-account',
+      id: "old-root-device",
+      deviceId: "old-root-device-id",
+      adminAccountId: "root-account",
       roleScope: AdminDeviceScope.ROOT_DEVICE,
       status: AdminDeviceStatus.APPROVED,
     });
 
     deviceRepo.find.mockResolvedValue([
       {
-        id: 'old-root-device',
-        deviceId: 'old-root-device-id',
-        adminAccountId: 'root-account',
+        id: "old-root-device",
+        deviceId: "old-root-device-id",
+        adminAccountId: "root-account",
         roleScope: AdminDeviceScope.ROOT_DEVICE,
         status: AdminDeviceStatus.APPROVED,
       },
     ]);
 
     accountRepo.save.mockResolvedValue({
-      id: 'root-account',
-      username: 'root',
+      id: "root-account",
+      username: "root",
       role: AdminRole.ROOT,
       isActive: true,
       tokenVersion: 2,
@@ -599,23 +627,23 @@ describe('AdminAuthService', () => {
 
     deviceRepo.save
       .mockResolvedValueOnce({
-        id: 'old-root-device',
-        deviceId: 'old-root-device-id',
-        adminAccountId: 'root-account',
+        id: "old-root-device",
+        deviceId: "old-root-device-id",
+        adminAccountId: "root-account",
         roleScope: AdminDeviceScope.ROOT_DEVICE,
         status: AdminDeviceStatus.REVOKED,
       })
       .mockResolvedValueOnce({
-        id: 'new-root-device',
-        deviceId: 'new-root-device-id',
-        adminAccountId: 'root-account',
+        id: "new-root-device",
+        deviceId: "new-root-device-id",
+        adminAccountId: "root-account",
         roleScope: AdminDeviceScope.ROOT_DEVICE,
         status: AdminDeviceStatus.APPROVED,
       })
       .mockResolvedValueOnce({
-        id: 'new-root-device',
-        deviceId: 'new-root-device-id',
-        adminAccountId: 'root-account',
+        id: "new-root-device",
+        deviceId: "new-root-device-id",
+        adminAccountId: "root-account",
         roleScope: AdminDeviceScope.ROOT_DEVICE,
         status: AdminDeviceStatus.APPROVED,
       });
@@ -630,13 +658,13 @@ describe('AdminAuthService', () => {
 
     await service.recoverRootDevice(
       {
-        secret: 'recovery-secret',
-        username: 'root',
-        password: 'super-secret-password',
-        deviceId: 'new-root-device-id',
-        deviceName: 'Nuevo root',
-        platform: 'Windows',
-        browser: 'Chrome',
+        secret: "recovery-secret",
+        username: "root",
+        password: "super-secret-password",
+        deviceId: "new-root-device-id",
+        deviceName: "Nuevo root",
+        platform: "Windows",
+        browser: "Chrome",
       },
       {
         headers: {},
@@ -647,7 +675,7 @@ describe('AdminAuthService', () => {
     expect(transactionMock).toHaveBeenCalled();
     expect(sessionService.writeActiveSessionCookies).toHaveBeenCalled();
     expect(auditService.log).toHaveBeenCalledWith(
-      expect.objectContaining({ actionType: 'ROOT_DEVICE_RECOVERED' }),
+      expect.objectContaining({ actionType: "ROOT_DEVICE_RECOVERED" }),
       auditRepo,
     );
   });

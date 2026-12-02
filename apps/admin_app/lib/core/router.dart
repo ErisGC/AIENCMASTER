@@ -4,7 +4,6 @@ import 'package:go_router/go_router.dart';
 import '../features/auth/welcome_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/invite_screen.dart';
-import '../features/auth/lock_screen.dart';
 import '../features/auth/reauth_screen.dart';
 import '../features/auth/setup_lock_screen.dart';
 import '../features/churches/church_edit_screen.dart';
@@ -85,9 +84,11 @@ GoRouter buildRouter() {
         return '/welcome';
       }
 
-      // Locked: forzar /lock. Si se bloqueó por inactividad con todo abierto,
-      // la pantalla de bloqueo (/locked) va encima sin tocar lo de abajo:
-      // main.dart la abre y ella misma se quita al desbloquear.
+      // Locked: la pantalla de bloqueo va en la capa de main.dart, ENCIMA del
+      // navegador (nada que se abra después puede taparla). Si se bloqueó por
+      // inactividad con todo abierto, lo de abajo se queda como estaba (tapado
+      // y sin recibir toques). En un arranque, debajo solo va /lock, una
+      // pantalla vacía: el panel no se construye ni pide datos sin desbloquear.
       if (phase == AuthPhase.locked) {
         if (Locator.authState.lockedInPlace) return null;
         if (loc == '/lock') return null;
@@ -139,12 +140,7 @@ GoRouter buildRouter() {
       ),
       GoRoute(
         path: '/lock',
-        pageBuilder: (_, state) => _page(state, const LockScreen()),
-      ),
-      GoRoute(
-        path: '/locked',
-        pageBuilder: (_, state) =>
-            _page(state, const LockScreen(inPlace: true)),
+        pageBuilder: (_, state) => _page(state, const _FondoBloqueado()),
       ),
       GoRoute(
         path: '/reauth',
@@ -200,6 +196,17 @@ String? _redirectMember(String loc) {
       }
       return null;
   }
+}
+
+/// Lo que queda debajo de la pantalla de bloqueo en un arranque: solo fondo.
+class _FondoBloqueado extends StatelessWidget {
+  const _FondoBloqueado();
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    key: const ValueKey('fondo-bloqueado'),
+    color: GemPalette.background,
+  );
 }
 
 /// Splash con marca: logo "A" sobre gradiente de gemas + loader sutil.

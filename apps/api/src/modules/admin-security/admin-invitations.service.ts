@@ -201,9 +201,9 @@ export class AdminInvitationsService {
       churchPermissions:
         targetRole === AdminRole.ROOT
           ? []
-          : input.churchPermissions ?? [...ALL_CHURCH_PERMISSIONS],
+          : (input.churchPermissions ?? [...ALL_CHURCH_PERMISSIONS]),
       globalPermissions:
-        targetRole === AdminRole.ROOT ? [] : input.globalPermissions ?? [],
+        targetRole === AdminRole.ROOT ? [] : (input.globalPermissions ?? []),
       createdByAdminAccountId: input.createdByAdminAccountId,
       status: AdminInvitationStatus.PENDING,
       expiresAt,
@@ -245,7 +245,7 @@ export class AdminInvitationsService {
       targetRole: inv.targetRole,
       assignedChurchId: inv.assignedChurchId,
       assignedChurchName: inv.assignedChurchId
-        ? churchMap.get(inv.assignedChurchId) ?? null
+        ? (churchMap.get(inv.assignedChurchId) ?? null)
         : null,
       status: inv.status,
       expiresAt: inv.expiresAt,
@@ -411,7 +411,7 @@ export class AdminInvitationsService {
         globalPermissions:
           invitation.targetRole === AdminRole.ROOT
             ? []
-            : invitation.globalPermissions ?? [],
+            : (invitation.globalPermissions ?? []),
       });
       const saved = await accountRepo.save(account);
 

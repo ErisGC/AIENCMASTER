@@ -93,7 +93,7 @@ describe("Iglesias — las imágenes sólo las escribe el servidor", () => {
       public_id: "churches/nueva",
     });
 
-    const guardada = (await service.update(
+    const guardada = await service.update(
       "church-1",
       { name: "Nuevo nombre" } as UpdateChurchDto,
       {
@@ -103,7 +103,7 @@ describe("Iglesias — las imágenes sólo las escribe el servidor", () => {
           buffer: Buffer.alloc(8),
         },
       },
-    )) as Church;
+    );
 
     expect(guardada.mainImageUrl).toBe("https://cdn/nueva.png");
     expect(guardada.mainImagePublicId).toBe("churches/nueva");
@@ -119,7 +119,7 @@ describe("Iglesias — las imágenes sólo las escribe el servidor", () => {
       public_id: "churches/creada",
     });
 
-    const creada = (await service.create(
+    const creada = await service.create(
       { name: "Nueva", city: "Valledupar" } as CreateChurchDto,
       {
         mainImage: {
@@ -128,9 +128,84 @@ describe("Iglesias — las imágenes sólo las escribe el servidor", () => {
           buffer: Buffer.alloc(8),
         },
       },
-    )) as Church;
+    );
 
     expect(creada.mainImageUrl).toBe("https://cdn/creada.png");
     expect(creada.mainImagePublicId).toBe("churches/creada");
+  });
+
+  /* ── Limpieza en Cloudinary ── */
+
+  const foto = {
+    mainImage: {
+      filename: "f.png",
+      mimetype: "image/png",
+      buffer: Buffer.alloc(8),
+    },
+  };
+
+  it("si la subida de la nueva imagen falla, la iglesia conserva la anterior", async () => {
+    const iglesia = {
+      id: "church-1",
+      mainImageUrl: "https://cdn/vieja.png",
+      mainImagePublicId: "churches/vieja",
+    };
+    repo.findOne.mockResolvedValue(iglesia);
+    cloudinary.uploadToFolder.mockRejectedValue(new Error("caída"));
+    await expect(
+      service.update("church-1", {} as UpdateChurchDto, foto),
+    ).rejects.toThrow("caída");
+    // Antes se borraba la vieja antes de subir: quedaba apuntando a la nada.
+    expect(cloudinary.delete).not.toHaveBeenCalled();
+    expect(repo.save).not.toHaveBeenCalled();
+    expect(iglesia.mainImagePublicId).toBe("churches/vieja");
+  });
+
+  it("si falla el guardado al editar, se borra lo recién subido y no lo anterior", async () => {
+    repo.findOne.mockResolvedValue({
+      id: "church-1",
+      mainImagePublicId: "churches/vieja",
+    });
+    cloudinary.uploadToFolder.mockResolvedValue({
+      secure_url: "https://cdn/nueva.png",
+      public_id: "churches/nueva",
+    });
+    repo.save.mockImplementationOnce(() => Promise.reject(new Error("bd")));
+    await expect(
+      service.update("church-1", {} as UpdateChurchDto, foto),
+    ).rejects.toThrow("bd");
+    expect(cloudinary.delete).toHaveBeenCalledTimes(1);
+    expect(cloudinary.delete).toHaveBeenCalledWith("churches/nueva");
+  });
+
+  it("si falla el guardado al crear, se borran las imágenes subidas", async () => {
+    cloudinary.uploadToFolder.mockResolvedValue({
+      secure_url: "https://cdn/creada.png",
+      public_id: "churches/creada",
+    });
+    repo.save.mockImplementationOnce(() => Promise.reject(new Error("bd")));
+    await expect(
+      service.create(
+        { name: "Nueva", city: "Valledupar" } as CreateChurchDto,
+        foto,
+      ),
+    ).rejects.toThrow("bd");
+    expect(cloudinary.delete).toHaveBeenCalledWith("churches/creada");
+  });
+
+  it("las imágenes de iglesia se suben como imagen (sin metadatos)", async () => {
+    cloudinary.uploadToFolder.mockResolvedValue({
+      secure_url: "https://cdn/creada.png",
+      public_id: "churches/creada",
+    });
+    await service.create(
+      { name: "Nueva", city: "Valledupar" } as CreateChurchDto,
+      foto,
+    );
+    expect(cloudinary.uploadToFolder).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      "churches",
+      { tipo: "imagen" },
+    );
   });
 });

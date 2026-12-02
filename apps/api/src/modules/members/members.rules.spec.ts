@@ -14,6 +14,7 @@ import {
   decideDelivery,
   effectiveNotificationPrefs,
   effectivePrivacy,
+  fechaDeCursor,
   isMutedNow,
   isQuietNow,
   muteUntil,
@@ -368,5 +369,62 @@ describe("códigos, contraseñas y texto", () => {
       "Salud de mi madre",
     );
     expect(summaryOf("x".repeat(200), 10)).toBe("xxxxxxxxx…");
+  });
+});
+
+describe("texto sin tiempos cuadráticos (ReDoS)", () => {
+  /** La versión anterior, con la expresión que se demoraba (solo para comparar). */
+  const viejo = (t: string) =>
+    t
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
+  it("da exactamente lo mismo que antes en miles de textos al azar", () => {
+    const letras = [" ", "\t", "\n", "\r", "a", "b", " "];
+    let semilla = 7;
+    const azar = () => {
+      semilla = (semilla * 1103515245 + 12345) & 0x7fffffff;
+      return semilla;
+    };
+    for (let i = 0; i < 20_000; i++) {
+      const largo = azar() % 40;
+      let t = "";
+      for (let j = 0; j < largo; j++) t += letras[azar() % letras.length];
+      expect(cleanText(t)).toBe(viejo(t));
+    }
+  });
+
+  it("un texto hostil (miles de espacios sin salto) se limpia en milisegundos", () => {
+    const hostiles = [
+      "x" + " ".repeat(4998) + "x",
+      "x" + "\t".repeat(4998) + "x",
+      "x" + " \t".repeat(2499) + "x",
+      "x" + " ".repeat(19_998) + "x",
+      ("a" + " ".repeat(200) + "\r").repeat(24),
+    ];
+    for (const h of hostiles) {
+      const inicio = performance.now();
+      for (let i = 0; i < 50; i++) {
+        cleanText(h);
+        summaryOf(h);
+      }
+      // 50 vueltas: con la expresión vieja eran segundos; ahora, pocos ms.
+      expect(performance.now() - inicio).toBeLessThan(250);
+    }
+  });
+
+  it("el tope de largo también aplica si algo llega sin pasar por un DTO", () => {
+    expect(cleanText("a".repeat(100_000)).length).toBe(20_000);
+    expect(summaryOf(" ".repeat(50_000) + "motivo")).toBe("");
+  });
+
+  it("la fecha del cursor: válida o null (para responder 400 y no 500)", () => {
+    expect(fechaDeCursor("2026-11-30T10:00:00.000Z")?.toISOString()).toBe(
+      "2026-11-30T10:00:00.000Z",
+    );
+    expect(fechaDeCursor("basura")).toBeNull();
+    expect(fechaDeCursor("x".repeat(100))).toBeNull();
   });
 });

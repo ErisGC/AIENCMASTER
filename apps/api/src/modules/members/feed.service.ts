@@ -24,8 +24,8 @@ import {
   UrgentStatus,
 } from "./members.entities";
 import { esDuplicado, filas } from "./members.db";
-import { cleanText, summaryOf } from "./members.rules";
-import { MembersService, type Viewer } from "./members.service";
+import { cleanText, fechaDeCursor, summaryOf } from "./members.rules";
+import type { Viewer } from "./members.service";
 
 export const MAX_POST_IMAGES = 4;
 
@@ -68,17 +68,32 @@ const SELECT_POST = `
     JOIN churches c ON c.id = p."churchId"
     LEFT JOIN member_posts parent ON parent.id = p."parentId"`;
 
-/** Visibilidad para un hermano ($1 = yo, $2 = mi iglesia), en SQL. */
+/**
+ * Visibilidad para un hermano ($1 = yo, $2 = mi iglesia), en SQL. Necesita el
+ * alias `parent` de SELECT_POST: una actualización sigue a su petición. Si la
+ * petición se borró, sus actualizaciones desaparecen para todos; si un
+ * moderador la ocultó, solo su autora las sigue viendo. Antes seguían en el
+ * muro con el comienzo del motivo borrado u ocultado.
+ */
 const VISIBLE = `
-  p."deletedAt" IS NULL AND (
+  p."deletedAt" IS NULL
+  AND (p."parentId" IS NULL OR parent."deletedAt" IS NULL)
+  AND (
     p."authorId" = $1 OR (
       p."hiddenAt" IS NULL
+      AND (p."parentId" IS NULL OR parent."hiddenAt" IS NULL)
       AND (p.visibility = 'ASSOCIATION' OR (p.visibility = 'CHURCH' AND p."churchId" = $2))
       AND p."authorId" NOT IN (
         SELECT "blockedId" FROM member_blocks WHERE "blockerId" = $1
         UNION SELECT "blockerId" FROM member_blocks WHERE "blockedId" = $1)
     )
   )`;
+
+/** Actualizaciones por petición (y las que se muestran en su detalle). */
+export const MAX_ACTUALIZACIONES = 100;
+
+/** Un mismo "estoy orando" o "amén" avisa una sola vez en este tiempo. */
+const AVISO_REACCION_MS = 6 * 60 * 60 * 1000;
 
 function serializar(r: FilaPost, viewerId: string) {
   return {
@@ -130,6 +145,10 @@ const ID_EN_USO = "Ese identificador ya está en uso.";
 
 @Injectable()
 export class FeedService {
+  /** Avisos de reacciones ya enviados: "tipo:post:persona" → cuándo. */
+  private readonly avisados = new Map<string, number>();
+  private ultimaPodaAvisos = 0;
+
   constructor(
     @InjectRepository(MemberPost)
     private readonly posts: Repository<MemberPost>,
@@ -139,7 +158,6 @@ export class FeedService {
     private readonly reports: Repository<MemberReport>,
     @InjectDataSource() private readonly db: DataSource,
     private readonly cloudinary: CloudinaryService,
-    private readonly membersService: MembersService,
     private readonly notifications: MemberNotificationsService,
   ) {}
 
@@ -175,7 +193,9 @@ export class FeedService {
       where += ` AND p."authorId" = $${params.length}`;
     }
     if (opts.before) {
-      params.push(new Date(opts.before));
+      const antes = fechaDeCursor(opts.before);
+      if (!antes) throw new BadRequestException("Fecha no válida.");
+      params.push(antes);
       where += ` AND p."createdAt" < $${params.length}`;
     }
     params.push(limit + 1);
@@ -215,11 +235,13 @@ export class FeedService {
   async detail(viewer: Viewer, id: string) {
     const post = await this.visiblePost(viewer, id);
     const [updates, comments, prayers] = await Promise.all([
+      // Las más recientes, con tope (antes se traían todas, sin límite).
       filas<FilaPost>(
         this.db,
-        `${SELECT_POST} WHERE p."parentId" = $3 AND ${VISIBLE} ORDER BY p."createdAt" ASC`,
+        `${SELECT_POST} WHERE p."parentId" = $3 AND ${VISIBLE}
+          ORDER BY p."createdAt" DESC LIMIT ${MAX_ACTUALIZACIONES}`,
         [viewer.memberId, viewer.churchId, id],
-      ),
+      ).then((u) => u.reverse()),
       filas<{
         id: string;
         body: string;
@@ -238,13 +260,19 @@ export class FeedService {
           ORDER BY k."createdAt" ASC LIMIT 300`,
         [viewer.memberId, id],
       ),
-      // Quiénes están orando (los primeros, para "Ana, Luis y 12 más").
+      // Quiénes están orando (los primeros, para "Ana, Luis y 12 más"). Sin
+      // nadie con quien haya un bloqueo, en ningún sentido, y solo cuentas
+      // activas.
       filas<{ id: string; displayName: string; photoUrl: string | null }>(
         this.db,
         `SELECT m.id, m."displayName", m."photoUrl" FROM member_post_prayers x
            JOIN members m ON m.id = x."memberId"
-          WHERE x."postId" = $1 ORDER BY x."createdAt" DESC LIMIT 12`,
-        [id],
+          WHERE x."postId" = $1 AND m.status = 'ACTIVE'
+            AND m.id NOT IN (
+              SELECT "blockedId" FROM member_blocks WHERE "blockerId" = $2
+              UNION SELECT "blockerId" FROM member_blocks WHERE "blockedId" = $2)
+          ORDER BY x."createdAt" DESC LIMIT 12`,
+        [id, viewer.memberId],
       ),
     ]);
     return {
@@ -404,6 +432,18 @@ export class FeedService {
         "Solo las peticiones de oración tienen actualizaciones.",
       );
     }
+    // Lo ocultado por un moderador no se reabre por la puerta de las
+    // actualizaciones (antes cada una salía en el muro y avisaba a todos).
+    if (parent.hiddenAt) {
+      throw new ForbiddenException(
+        "Un moderador ocultó esta petición; no admite actualizaciones.",
+      );
+    }
+    if (parent.updateCount >= MAX_ACTUALIZACIONES) {
+      throw new BadRequestException(
+        "Esta petición ya tiene demasiadas actualizaciones. Puedes publicar una nueva.",
+      );
+    }
     const body = cleanText(bodyRaw);
     if (!body) throw new BadRequestException("Cuenta cómo sigue el motivo.");
 
@@ -430,11 +470,10 @@ export class FeedService {
       return this.detail(yo, id);
     }
 
-    // Avisa a quienes estaban orando por ese motivo.
-    const orando: Array<{ memberId: string }> = await this.db.query(
-      `SELECT "memberId" FROM member_post_prayers WHERE "postId" = $1`,
-      [parent.id],
-    );
+    // Avisa a quienes estaban orando por ese motivo y todavía lo pueden ver:
+    // sin bloqueos en ningún sentido con la autora y, si es de su iglesia,
+    // solo a los de esa iglesia.
+    const orando = await this.quienesOranYLoVen(parent);
     this.notifications.notify(
       { memberIds: orando.map((o) => o.memberId) },
       {
@@ -446,6 +485,46 @@ export class FeedService {
       author.id,
     );
     return this.detail(yo, id);
+  }
+
+  /** Quienes oran por una petición y hoy la pueden ver (para avisarles). */
+  private async quienesOranYLoVen(
+    parent: Pick<MemberPost, "id" | "authorId" | "churchId" | "visibility">,
+  ) {
+    if (parent.visibility === PostVisibility.PASTORS) return [];
+    const params: unknown[] = [parent.id, parent.authorId];
+    let iglesia = "";
+    if (parent.visibility === PostVisibility.CHURCH) {
+      params.push(parent.churchId);
+      iglesia = ` AND m."churchId" = $3`;
+    }
+    return filas<{ memberId: string }>(
+      this.db,
+      `SELECT x."memberId" FROM member_post_prayers x
+         JOIN members m ON m.id = x."memberId"
+        WHERE x."postId" = $1 AND m.status = 'ACTIVE'
+          AND x."memberId" NOT IN (
+            SELECT "blockedId" FROM member_blocks WHERE "blockerId" = $2
+            UNION SELECT "blockerId" FROM member_blocks WHERE "blockedId" = $2)${iglesia}`,
+      params,
+    );
+  }
+
+  /**
+   * ¿Se avisa este "estoy orando" o "amén"? Solo la primera vez en unas
+   * horas: antes, quitar y volver a poner mandaba un push nuevo cada vez.
+   */
+  private primerAviso(clave: string): boolean {
+    const ahora = Date.now();
+    if (ahora - this.ultimaPodaAvisos > 10 * 60 * 1000) {
+      this.ultimaPodaAvisos = ahora;
+      for (const [k, t] of this.avisados)
+        if (ahora - t >= AVISO_REACCION_MS) this.avisados.delete(k);
+    }
+    const antes = this.avisados.get(clave);
+    if (antes !== undefined && ahora - antes < AVISO_REACCION_MS) return false;
+    this.avisados.set(clave, ahora);
+    return true;
   }
 
   async edit(author: Member, id: string, bodyRaw: string) {
@@ -467,6 +546,14 @@ export class FeedService {
     if (post.authorId !== author.id)
       throw new ForbiddenException("Solo puedes borrar lo tuyo.");
     await this.posts.update(id, { deletedAt: new Date() });
+    // Borrar una petición borra también sus actualizaciones: antes quedaban
+    // en el muro de todos con el comienzo del motivo (a veces de salud).
+    if (post.kind === PostKind.PRAYER) {
+      await this.db.query(
+        `UPDATE member_posts SET "deletedAt" = now() WHERE "parentId" = $1 AND "deletedAt" IS NULL`,
+        [id],
+      );
+    }
     if (post.parentId)
       await this.posts.decrement({ id: post.parentId }, "updateCount", 1);
     for (const m of post.media) {
@@ -495,7 +582,11 @@ export class FeedService {
       me.id,
       on,
     );
-    if (cambio > 0 && post.authorId !== me.id) {
+    if (
+      cambio > 0 &&
+      post.authorId !== me.id &&
+      this.primerAviso(`orar:${objetivo}:${me.id}`)
+    ) {
       this.notifications.notify(
         { memberIds: [post.authorId] },
         {
@@ -521,7 +612,11 @@ export class FeedService {
       me.id,
       on,
     );
-    if (cambio > 0 && post.authorId !== me.id) {
+    if (
+      cambio > 0 &&
+      post.authorId !== me.id &&
+      this.primerAviso(`amen:${id}:${me.id}`)
+    ) {
       this.notifications.notify(
         { memberIds: [post.authorId] },
         {
@@ -697,12 +792,28 @@ export class FeedService {
       case ReportTarget.MESSAGE: {
         // En mensajes, targetId es el remitente: el contenido cifrado solo
         // lo conoce quien denuncia y decide mostrarlo en `evidence`.
-        const perfil = await this.membersService
-          .profile(viewer, input.targetId)
-          .catch(() => null);
-        if (!perfil)
+        //
+        // No se usa el perfil público: ese responde 404 con un bloqueo en
+        // cualquier sentido o con la cuenta suspendida, y así quien acosaba
+        // podía bloquear primero para que no lo denunciaran. Aquí basta con
+        // que la persona exista.
+        const objetivo = input.targetId.toLowerCase();
+        if (objetivo === me.id)
+          throw new BadRequestException("No puedes denunciarte a ti mismo.");
+        const [t] = await filas<{ churchId: string; compartenChat: boolean }>(
+          this.db,
+          `SELECT m."churchId",
+                  EXISTS (SELECT 1 FROM chat_members a
+                            JOIN chat_members b ON b."chatId" = a."chatId"
+                           WHERE a."memberId" = $2 AND b."memberId" = m.id) AS "compartenChat"
+             FROM members m WHERE m.id = $1`,
+          [objetivo, me.id],
+        );
+        if (!t) throw new NotFoundException("No encontramos a esa persona.");
+        // Un mensaje solo lo puede denunciar quien comparte (o compartió) un chat.
+        if (input.targetType === ReportTarget.MESSAGE && !t.compartenChat)
           throw new NotFoundException("No encontramos a esa persona.");
-        churchId = perfil.churchId;
+        churchId = t.churchId;
         break;
       }
     }

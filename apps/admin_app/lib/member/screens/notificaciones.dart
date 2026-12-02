@@ -45,6 +45,10 @@ void abrirNotificacion(BuildContext context, Map<String, String> data) {
       context.go('/m?tab=iglesia');
     case 'chat' when id != null:
       context.push('/m/chat/$id');
+    // Avisos de seguridad de la cuenta (teléfono nuevo, copia descargada,
+    // contraseña restablecida): llevan a las sesiones abiertas.
+    case 'sessions':
+      context.push('/m/ajustes/seguridad');
     default:
       break;
   }
