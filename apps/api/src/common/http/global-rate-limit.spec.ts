@@ -12,6 +12,7 @@ import {
   firmarIpDelProxy,
   registrarIpDelProxy,
 } from "./proxy-client-ip";
+import { confiarEnUnProxy } from './confianza-proxy';
 
 /**
  * Freno global por IP, probado con Fastify real (`trustProxy: 1`, como en
@@ -22,7 +23,7 @@ const SECRETO = "z".repeat(40);
 const TOPE = 5;
 
 async function servidor(): Promise<FastifyInstance> {
-  const app = Fastify({ trustProxy: 1 });
+  const app = Fastify({ trustProxy: confiarEnUnProxy });
   registrarIpDelProxy(app, SECRETO);
   registrarLimiteGlobal(app, {
     maxPorMinuto: TOPE,

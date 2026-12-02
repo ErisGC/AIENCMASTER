@@ -81,6 +81,9 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "moduleNameMapper": {
+      "^path-to-regexp$": "<rootDir>/../node_modules/path-to-regexp/dist/index.js"
+    }
   }
 }

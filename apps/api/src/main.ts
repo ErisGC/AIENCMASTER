@@ -16,6 +16,7 @@ import {
 import { registrarIpDelProxy } from "./common/http/proxy-client-ip";
 import { limitarCuerpoDeRutas } from "./common/http/route-body-limit";
 import { ampliarLimiteDelRespaldo } from "./modules/members/chat-backup-limit";
+import { confiarEnUnProxy } from './common/http/confianza-proxy';
 
 async function bootstrap() {
   const logger = new Logger("Bootstrap");
@@ -31,7 +32,10 @@ async function bootstrap() {
     // archivo gota a gota retenía memoria y una conexión indefinidamente. Cinco
     // minutos alcanzan para el video más grande (50 MB) en una conexión lenta.
     // No afecta a las respuestas largas (el canal en vivo del chat).
-    new FastifyAdapter({ trustProxy: 1, requestTimeout: 5 * 60 * 1000 }),
+    new FastifyAdapter({
+      trustProxy: confiarEnUnProxy,
+      requestTimeout: 5 * 60 * 1000,
+    }),
   );
 
   const fastify = app.getHttpAdapter().getInstance();

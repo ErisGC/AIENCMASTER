@@ -7,6 +7,7 @@ import {
   verificarIpDelProxy,
 } from "./proxy-client-ip";
 import { limitarCuerpoDeRutas } from "./route-body-limit";
+import { confiarEnUnProxy } from './confianza-proxy';
 
 /**
  * La web llama a la API desde el proxy de Vercel: sin esto, `request.ip` era
@@ -22,7 +23,7 @@ const CLIENTE = "203.0.113.9"; // quien navega de verdad
 const ahora = () => Math.floor(Date.now() / 1000);
 
 async function servidor(secreto: string | undefined, avisos: string[] = []) {
-  const app = Fastify({ trustProxy: 1 });
+  const app = Fastify({ trustProxy: confiarEnUnProxy });
   registrarIpDelProxy(app, secreto, (m) => avisos.push(m));
   app.get("/ip", (req) => ({
     ip: req.ip,
