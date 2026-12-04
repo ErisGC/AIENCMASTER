@@ -225,7 +225,26 @@ export default function QuienesSomosPage() {
 
         <div className={styles.credoGrid}>
           <article className={styles.credoCard}>
-            <span className={styles.credoIcon}>&#9775;</span>
+            <span className={styles.credoIcon}>
+              {/* Escudo de la Trinidad: Padre, Hijo y Espíritu Santo, un solo Dios */}
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M12 4 4.2 18.2h15.6Z" />
+                <path d="M12 4v9.4M4.2 18.2 12 13.4l7.8 4.8" />
+                <circle cx="12" cy="4" r="2.3" fill="currentColor" stroke="none" />
+                <circle cx="4.2" cy="18.2" r="2.3" fill="currentColor" stroke="none" />
+                <circle cx="19.8" cy="18.2" r="2.3" fill="currentColor" stroke="none" />
+                <circle cx="12" cy="13.4" r="2.6" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
             <h3 className={styles.credoCardTitle}>Dios trino</h3>
             <p className={styles.credoText}>
               Creemos en un solo Dios que se manifiesta en tres personas: Dios
