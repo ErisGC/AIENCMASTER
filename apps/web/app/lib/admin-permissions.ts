@@ -6,7 +6,8 @@ export type GlobalPermission =
   | 'MANAGE_CHURCHES'
   | 'MANAGE_ADMINS'
   | 'VIEW_ALL_REPORTS'
-  | 'MANAGE_GLOBAL_EVENTS';
+  | 'MANAGE_GLOBAL_EVENTS'
+  | 'INVITE_MEMBERS';
 
 export type ChurchPermission =
   | 'MANAGE_CHURCH_ANNOUNCEMENTS'

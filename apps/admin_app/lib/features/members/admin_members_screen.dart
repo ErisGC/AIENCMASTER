@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
@@ -16,17 +15,19 @@ import '../../core/widgets/theme_toggle.dart';
 import '../security/servidor_admin.dart';
 import '../../core/security/pantalla_segura.dart';
 
-/// Gestión de hermanos desde el teléfono (modo administrador): solicitudes,
-/// oración urgente, denuncias, el listado de hermanos, códigos y lo que se
+/// Gestión de hermanos desde el teléfono (modo administrador): invitaciones
+/// personales, el listado de hermanos, la etapa del área y, cuando la Junta
+/// abre las etapas que las traen, oración urgente, denuncias y lo que se
 /// comparte solo con los pastores. Es lo mismo que la página "Hermanos" del
 /// panel web, para los pastores que solo usan el celular.
 ///
 /// Las decisiones se ven enseguida (la fila sale de la cola) y el servidor las
 /// confirma por detrás; si no las acepta, la fila vuelve a su lugar con un
-/// aviso. Lo que trae un secreto (código nuevo, contraseña temporal) sí espera
-/// al servidor, porque solo él lo genera y se muestra una sola vez. Lo que
-/// corta un acceso (suspender a alguien, anular un código) también espera,
-/// diciendo qué pasa: nunca se muestra hecho sin que el servidor lo confirme.
+/// aviso. Lo que trae un secreto (invitación nueva, contraseña temporal) sí
+/// espera al servidor, porque solo él lo genera y se muestra una sola vez. Lo
+/// que corta un acceso (suspender a alguien, anular una invitación) también
+/// espera, diciendo qué pasa: nunca se muestra hecho sin que el servidor lo
+/// confirme.
 class AdminMembersScreen extends StatefulWidget {
   const AdminMembersScreen({super.key});
 
@@ -52,10 +53,11 @@ List<Map<String, dynamic>> _mapas(List<dynamic> l) => [
     if (e is Map) Map<String, dynamic>.from(e),
 ];
 
-class _AdminMembersScreenState extends State<AdminMembersScreen>
-    with SingleTickerProviderStateMixin {
-  late final _tabs = TabController(length: 6, vsync: this);
+class _AdminMembersScreenState extends State<AdminMembersScreen> {
   Map<String, dynamic>? _resumen;
+
+  /// Etapa vigente del área (GET /admin/members/area).
+  Map<String, dynamic>? _area;
 
   @override
   void initState() {
@@ -63,13 +65,36 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
     _cargarResumen();
   }
 
-  @override
-  void dispose() {
-    _tabs.dispose();
-    super.dispose();
+  /// Contadores y etapa, cada uno por su lado.
+  Future<void> _cargarResumen() =>
+      Future.wait([_cargarContadores(), _cargarArea()]);
+
+  Future<void> _cargarArea() async {
+    try {
+      final r = await ApiClient.I.getJson<Map<String, dynamic>>(
+        '/admin/members/area',
+        enCache: (g) {
+          if (mounted && _area == null) setState(() => _area = Map.of(g));
+        },
+      );
+      if (mounted) setState(() => _area = Map.of(r));
+    } catch (_) {
+      // Sin la etapa se muestra lo de la primera, que siempre está abierta.
+    }
   }
 
-  Future<void> _cargarResumen() async {
+  /// ¿La Junta ya abrió esta función del área?
+  bool _abierta(String funcion) =>
+      (_area?['funciones'] as Map?)?[funcion] == true;
+
+  /// Las invitaciones las envía la Secretaría General.
+  bool get _puedeInvitar =>
+      Locator.authState.account?.hasGlobalPermission(
+        GlobalPermission.INVITE_MEMBERS,
+      ) ??
+      false;
+
+  Future<void> _cargarContadores() async {
     try {
       final r = await ApiClient.I.getJson<Map<String, dynamic>>(
         '/admin/members/summary',
@@ -125,67 +150,23 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: GemAppBar(
-        title: const Text('Hermanos'),
-        bottom: TabBar(
-          controller: _tabs,
-          isScrollable: true,
-          tabAlignment: TabAlignment.start,
-          tabs: [
-            _tab('Solicitudes', 'pending'),
-            _tab('Oración urgente', 'urgent'),
-            _tab('Denuncias', 'reports'),
-            const Tab(text: 'Hermanos'),
-            const Tab(text: 'Códigos'),
-            const Tab(text: 'Confidenciales'),
-          ],
+    // Lo de las etapas que la Junta todavía no abrió no se muestra.
+    final pestanas = <(String, Tab, Widget)>[
+      if (_puedeInvitar)
+        (
+          'invitaciones',
+          const Tab(text: 'Invitaciones'),
+          const _Invitaciones(),
         ),
+      (
+        'hermanos',
+        const Tab(text: 'Hermanos'),
+        _Directorio(alCambiar: _cargarResumen),
       ),
-      body: TabBarView(
-        controller: _tabs,
-        children: [
-          _ListaJson(
-            ruta: '/admin/members',
-            query: const {'status': 'PENDING'},
-            vacio: 'No hay solicitudes pendientes.',
-            alCambiar: _cargarResumen,
-            item: (context, m, lista) => ListTile(
-              title: Text(m['displayName'] as String? ?? ''),
-              subtitle: Text(
-                '${m['email']} · ${m['churchName']}${m['phone'] != null ? ' · ${m['phone']}' : ''}',
-              ),
-              trailing: Wrap(
-                spacing: 4,
-                children: [
-                  IconButton(
-                    tooltip: 'Rechazar',
-                    icon: Icon(Icons.close_rounded, color: GemPalette.danger),
-                    onPressed: () => _decidir(
-                      lista,
-                      m,
-                      ruta: '/admin/members/${m['id']}/decision',
-                      cuerpo: const {'action': 'reject'},
-                      queFallo: 'No se pudo rechazar la solicitud de ${m['displayName']}',
-                      contador: 'pending',
-                    ),
-                  ),
-                  IconButton.filled(
-                    tooltip: 'Aprobar',
-                    icon: const Icon(Icons.check_rounded),
-                    onPressed: () => _decidir(
-                      lista,
-                      m,
-                      ruta: '/admin/members/${m['id']}/decision',
-                      cuerpo: const {'action': 'approve'},
-                      queFallo: 'No se pudo aprobar a ${m['displayName']}',
-                      contador: 'pending',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+      if (_abierta('muroYOracion'))
+        (
+          'urgentes',
+          _tab('Oración urgente', 'urgent'),
           _ListaJson(
             ruta: '/admin/members/urgent',
             vacio: 'Nadie está pidiendo urgencia ahora.',
@@ -239,6 +220,11 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
               ),
             ),
           ),
+        ),
+      if (_abierta('denunciasYBloqueos'))
+        (
+          'denuncias',
+          _tab('Denuncias', 'reports'),
           _ListaJson(
             ruta: '/admin/members/reports',
             vacio: 'No hay denuncias abiertas.',
@@ -248,15 +234,14 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
               final ocultable =
                   r['targetType'] == 'POST' || r['targetType'] == 'COMMENT';
               final espera = lista.enEspera(r['id']);
-              Future<void> resolver(String accion, String queFallo) =>
-                  _decidir(
-                    lista,
-                    r,
-                    ruta: '/admin/members/reports/${r['id']}/resolve',
-                    cuerpo: {'action': accion},
-                    queFallo: queFallo,
-                    contador: 'reports',
-                  );
+              Future<void> resolver(String accion, String queFallo) => _decidir(
+                lista,
+                r,
+                ruta: '/admin/members/reports/${r['id']}/resolve',
+                cuerpo: {'action': accion},
+                queFallo: queFallo,
+                contador: 'reports',
+              );
               // Suspender corta el acceso de alguien: la denuncia se queda,
               // diciendo "Suspendiendo…", hasta que el servidor lo confirma.
               Future<void> suspender() async {
@@ -276,6 +261,7 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
                   reintentable: true,
                 );
               }
+
               return Card(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Padding(
@@ -327,7 +313,8 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
                                 if (!await confirmarAccion(
                                   context,
                                   titulo: '¿Suspender a la persona denunciada?',
-                                  texto: 'No podrá entrar a la app hasta que la reactives.',
+                                  texto:
+                                      'No podrá entrar a la app hasta que la reactives.',
                                   boton: 'Suspender',
                                 )) {
                                   return;
@@ -354,14 +341,37 @@ class _AdminMembersScreenState extends State<AdminMembersScreen>
               );
             },
           ),
-          _Directorio(alCambiar: _cargarResumen),
-          const _Codigos(),
+        ),
+      if (_abierta('muroYOracion'))
+        (
+          'confidenciales',
+          const Tab(text: 'Confidenciales'),
           _ListaJson(
             ruta: '/admin/members/confidential',
             vacio: 'Nadie ha compartido motivos solo para los pastores.',
             item: _confidencial,
           ),
-        ],
+        ),
+      (
+        'etapa',
+        const Tab(text: 'Etapa'),
+        _EtapaArea(area: _area, alRecargar: _cargarArea),
+      ),
+    ];
+    return DefaultTabController(
+      // Si se abre o se cierra una etapa, cambian las pestañas.
+      key: ValueKey(pestanas.map((p) => p.$1).join('|')),
+      length: pestanas.length,
+      child: Scaffold(
+        appBar: GemAppBar(
+          title: const Text('Hermanos'),
+          bottom: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [for (final p in pestanas) p.$2],
+          ),
+        ),
+        body: TabBarView(children: [for (final p in pestanas) p.$3]),
       ),
     );
   }
@@ -614,7 +624,9 @@ class _ListaJsonState extends State<_ListaJson>
       if (sale) {
         _l = l.where((e) => e['id'] != id).toList();
       } else if (alConfirmar != null) {
-        _l = [for (final e in l) e['id'] == id ? {...e, ...alConfirmar} : e];
+        _l = [
+          for (final e in l) e['id'] == id ? {...e, ...alConfirmar} : e,
+        ];
       }
     });
     if (sale || alConfirmar != null) {
@@ -709,7 +721,8 @@ class _DirectorioState extends State<_Directorio>
     if (!await confirmarAccion(
       context,
       titulo: '¿Suspender a $nombre?',
-      texto: 'Se cierran sus sesiones y no podrá entrar a la app hasta que la reactives.',
+      texto:
+          'Se cierran sus sesiones y no podrá entrar a la app hasta que la reactives.',
       boton: 'Suspender',
     )) {
       return;
@@ -754,7 +767,8 @@ class _DirectorioState extends State<_Directorio>
     if (!await confirmarAccion(
       context,
       titulo: '¿Contraseña temporal para $nombre?',
-      texto: 'Se cerrarán sus sesiones. Al entrar con ella, la app le pedirá crear una nueva.',
+      texto:
+          'Se cerrarán sus sesiones. Al entrar con ella, la app le pedirá crear una nueva.',
       boton: 'Generar',
       peligro: false,
     )) {
@@ -782,7 +796,8 @@ class _DirectorioState extends State<_Directorio>
       builder: (d) => _DialogoSecreto(
         titulo: 'Contraseña temporal para $nombre',
         secreto: c,
-        nota: 'Entrégasela en persona. Al entrar, la app le pedirá crear una nueva. No se vuelve a mostrar.',
+        nota:
+            'Entrégasela en persona. Al entrar, la app le pedirá crear una nueva. No se vuelve a mostrar.',
       ),
     );
   }
@@ -984,7 +999,10 @@ Widget _confidencial(
           ),
           const SizedBox(height: 2),
           Text(
-            [_fecha(p['createdAt']), tipo].where((s) => s.isNotEmpty).join(' · '),
+            [
+              _fecha(p['createdAt']),
+              tipo,
+            ].where((s) => s.isNotEmpty).join(' · '),
             style: TextStyle(color: GemPalette.textMuted, fontSize: 12.5),
           ),
           const SizedBox(height: 8),
@@ -993,7 +1011,9 @@ Widget _confidencial(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
               icon: Icon(
-                oculta ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                oculta
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
                 size: 18,
               ),
               label: Text(oculta ? 'Volver a mostrar' : 'Ocultar'),
@@ -1024,29 +1044,61 @@ Widget _confidencial(
 
 /* ───────────────────────── Códigos ───────────────────────── */
 
-class _Codigos extends StatefulWidget {
-  const _Codigos();
+/* ───────────────────────── Invitaciones ───────────────────────── */
 
-  @override
-  State<_Codigos> createState() => _CodigosState();
+/// Estados de una invitación, como los dice el servidor.
+const _estadosInvitacion = {
+  'ACTIVA': 'vigente',
+  'USADA': 'ya entró',
+  'REVOCADA': 'anulada',
+  'VENCIDA': 'vencida',
+};
+
+/// Mensaje para enviar la invitación por correo (el mismo del panel web).
+String _mensajeDeInvitacion(Map<String, dynamic> i) {
+  final hasta = _fecha(i['expiresAt'], "d 'de' MMMM 'de' y");
+  return [
+    'Hola, ${i['displayName']}.',
+    '',
+    'La AIENC te invita al área de miembros, como miembro de ${i['churchName']}.',
+    'En la app AIENC elige «Soy hermano» y luego «Tengo una invitación».',
+    'Tu código es ${i['code']}. Sirve una sola vez, hasta el $hasta, y solo con este correo (${i['email']}).',
+    '',
+    'Al entrar se te pedirá autorizar el tratamiento de tus datos.',
+    'El área de miembros no es un canal formal: las solicitudes formales se envían a aienc.iglesias@gmail.com.',
+    '',
+    'Secretaría General – AIENC',
+  ].join('\n');
 }
 
-class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
-  /// Lo último elegido para el próximo código (no es nada sensible).
-  static const _prefUsos = 'aienc_hermanos_codigo_usos';
-  static const _prefDias = 'aienc_hermanos_codigo_dias';
-  static final _claveCodigos = CacheLocal.claveDe('/admin/members/codes');
+/// Invitaciones personales al área de miembros. Las envía la Secretaría
+/// General a partir de la lista de miembros activos de cada iglesia: una por
+/// persona, a su nombre y a su correo, y sirve una sola vez.
+class _Invitaciones extends StatefulWidget {
+  const _Invitaciones();
+
+  @override
+  State<_Invitaciones> createState() => _InvitacionesState();
+}
+
+class _InvitacionesState extends State<_Invitaciones>
+    with AutomaticKeepAliveClientMixin {
+  static const _ruta = '/admin/members/invitations';
+  static final _clave = CacheLocal.claveDe(_ruta);
+  static final _correoValido = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
   List<Church>? _iglesias;
   String? _iglesia;
-  int _usos = 30;
   int _dias = 14;
-  final _etiqueta = TextEditingController();
+  final _nombre = TextEditingController();
+  final _correo = TextEditingController();
+  String? _errNombre;
+  String? _errCorreo;
 
-  /// El código que se acaba de crear: se ve completo una sola vez.
-  Map<String, dynamic>? _nuevo;
+  /// La invitación que se acaba de crear: su código se ve una sola vez.
+  Map<String, dynamic>? _nueva;
   bool _creando = false;
-  List<Map<String, dynamic>>? _codigos;
+  List<Map<String, dynamic>>? _lista;
   final Set<String> _anulando = {};
   String? _error;
   bool _sinRed = false;
@@ -1057,39 +1109,14 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
   @override
   void initState() {
     super.initState();
-    _leerPreferencias();
     _cargar();
   }
 
   @override
   void dispose() {
-    _etiqueta.dispose();
+    _nombre.dispose();
+    _correo.dispose();
     super.dispose();
-  }
-
-  Future<void> _leerPreferencias() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      final u = p.getInt(_prefUsos);
-      final d = p.getInt(_prefDias);
-      if (!mounted) return;
-      setState(() {
-        if (u != null && u >= 1 && u <= 200) _usos = u;
-        if (d != null && d >= 1 && d <= 90) _dias = d;
-      });
-    } catch (_) {
-      // Sin almacenamiento: valen los de siempre.
-    }
-  }
-
-  Future<void> _guardarPreferencias() async {
-    try {
-      final p = await SharedPreferences.getInstance();
-      await p.setInt(_prefUsos, _usos);
-      await p.setInt(_prefDias, _dias);
-    } catch (_) {
-      // Sin almacenamiento: se recuerda mientras la pantalla siga abierta.
-    }
   }
 
   void _ponerIglesias(List<Church> l) {
@@ -1101,15 +1128,14 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     _iglesia ??= activas.isEmpty ? null : activas.first.id;
   }
 
-  /// Códigos e iglesias a la vez (antes, uno detrás del otro y sin ningún
-  /// aviso si fallaban).
+  /// Invitaciones e iglesias a la vez.
   Future<void> _cargar() async {
     try {
       final r = await Future.wait<Object>([
         ApiClient.I.getJson<List<dynamic>>(
-          '/admin/members/codes',
+          _ruta,
           enCache: (g) {
-            if (mounted && _codigos == null) setState(() => _codigos = _mapas(g));
+            if (mounted && _lista == null) setState(() => _lista = _mapas(g));
           },
         ),
         Locator.churches.list(
@@ -1120,25 +1146,23 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
       ]);
       if (!mounted) return;
       setState(() {
-        _codigos = _mapas(r[0] as List<dynamic>);
+        _lista = _mapas(r[0] as List<dynamic>);
         _ponerIglesias(r[1] as List<Church>);
         _error = null;
         _sinRed = false;
       });
     } catch (e) {
       if (!mounted) return;
-      if (_codigos == null || _iglesias == null) {
+      if (_lista == null || _iglesias == null) {
         setState(() => _error = userMessageFor(e));
       } else {
-        final red = refrescoFallido(e);
-        setState(() => _sinRed = red);
+        setState(() => _sinRed = refrescoFallido(e));
       }
     }
   }
 
   /// Cambia el estado aunque la pestaña ya no exista (se cerró la pantalla) y
-  /// solo repinta si se ve, para que el "Reintentar" del aviso sirva también
-  /// después de salir.
+  /// solo repinta si se ve.
   void _cambiar(VoidCallback f) {
     if (mounted) {
       setState(f);
@@ -1147,94 +1171,115 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     }
   }
 
-  /// Toma lo elegido en el formulario y pide el código.
+  bool _validar() {
+    final nombre = _nombre.text.trim();
+    final correo = _correo.text.trim();
+    setState(() {
+      _errNombre = nombre.length < 2
+          ? 'Escribe el nombre completo de la persona.'
+          : null;
+      _errCorreo = _correoValido.hasMatch(correo)
+          ? null
+          : 'El correo no es válido.';
+    });
+    return _errNombre == null && _errCorreo == null;
+  }
+
   Future<void> _crear() async {
     final iglesia = _iglesia;
-    if (iglesia == null || _creando) return;
-    _guardarPreferencias();
+    if (iglesia == null || _creando || !_validar()) return;
     await _generar(
       iglesia: iglesia,
-      nombre: _iglesias
+      nombreIglesia: _iglesias
           ?.where((c) => c.id == iglesia)
           .map((c) => c.name)
           .firstOrNull,
-      etiqueta: _etiqueta.text.trim(),
-      usos: _usos,
+      nombre: _nombre.text.trim(),
+      correo: _correo.text.trim().toLowerCase(),
       dias: _dias,
     );
   }
 
   /// El código lo genera el servidor y se muestra completo una sola vez: se
-  /// espera su respuesta con una tarjeta "Generando código…" en su lugar.
-  /// Nunca se repite solo (podría crear dos). El "Reintentar" del aviso pide
-  /// exactamente lo mismo y sirve aunque ya se haya salido de la pantalla: en
-  /// ese caso el código se muestra en un diálogo para que no se pierda.
+  /// espera su respuesta con una tarjeta en su lugar. Nunca se repite solo;
+  /// el "Reintentar" del aviso pide exactamente lo mismo (si la primera sí
+  /// llegó, el servidor deja viva solo la última de ese correo) y, si ya se
+  /// salió de la pantalla, el código sale en un diálogo para que no se pierda.
   Future<void> _generar({
     required String iglesia,
-    required String? nombre,
-    required String etiqueta,
-    required int usos,
+    required String? nombreIglesia,
+    required String nombre,
+    required String correo,
     required int dias,
   }) async {
     if (_creando) return;
     _cambiar(() {
       _creando = true;
-      _nuevo = null;
+      _nueva = null;
     });
     Map<String, dynamic>? r;
     final ok = await esperarServidor(
       tarea: () async {
         r = await ApiClient.I.postJson<Map<String, dynamic>>(
-          '/admin/members/codes',
+          _ruta,
           body: {
             'churchId': iglesia,
-            if (etiqueta.isNotEmpty) 'label': etiqueta,
-            'maxUses': usos,
+            'displayName': nombre,
+            'email': correo,
             'expiresInDays': dias,
           },
         );
       },
-      queFallo: 'No se pudo crear el código',
+      queFallo: 'No se pudo crear la invitación',
       reintentar: () => _generar(
         iglesia: iglesia,
+        nombreIglesia: nombreIglesia,
         nombre: nombre,
-        etiqueta: etiqueta,
-        usos: usos,
+        correo: correo,
         dias: dias,
       ),
     );
-    final nuevo = r;
-    final valor = nuevo?['code'];
+    final nueva = r;
+    final valor = nueva?['code'];
     final String? codigo = ok && valor is String ? valor : null;
     _cambiar(() {
       _creando = false;
-      if (nuevo != null && codigo != null) {
-        _nuevo = nuevo;
-        _codigos = [
+      if (nueva != null && codigo != null) {
+        _nueva = {
+          ...nueva,
+          'churchName': nueva['churchName'] ?? nombreIglesia ?? '',
+        };
+        // El servidor deja viva solo la última invitación de cada correo.
+        _lista = [
           {
-            'id': nuevo['id'],
+            'id': nueva['id'],
             'churchId': iglesia,
-            'churchName': nombre,
+            'churchName': nueva['churchName'] ?? nombreIglesia,
+            'displayName': nueva['displayName'] ?? nombre,
+            'email': nueva['email'] ?? correo,
             'hint': codigo.length > 4
                 ? codigo.substring(codigo.length - 4)
                 : codigo,
-            'label': etiqueta,
-            'maxUses': nuevo['maxUses'] ?? usos,
-            'uses': 0,
-            'expiresAt': nuevo['expiresAt'],
+            'expiresAt': nueva['expiresAt'],
             'revokedAt': null,
-            'active': true,
+            'estado': 'ACTIVA',
           },
-          ...?_codigos?.where((k) => k['id'] != nuevo['id']),
+          for (final x in _lista ?? const <Map<String, dynamic>>[])
+            if (x['id'] != nueva['id'])
+              x['email'] == correo && x['estado'] == 'ACTIVA'
+                  ? {...x, 'estado': 'REVOCADA'}
+                  : x,
         ];
       }
     });
     // Solo se borra lo escrito si sigue siendo lo que se pidió.
-    if (codigo != null && mounted && _etiqueta.text.trim() == etiqueta) {
-      _etiqueta.clear();
+    if (codigo != null &&
+        mounted &&
+        _nombre.text.trim() == nombre &&
+        _correo.text.trim().toLowerCase() == correo) {
+      _nombre.clear();
+      _correo.clear();
     }
-    // Queda en la memoria del teléfono y, si la respuesta se perdió pero sí
-    // se creó, aparece en la lista en vez de perderse.
     _cargar();
     if (codigo != null && !mounted) {
       final ctx = contextoRaiz();
@@ -1243,9 +1288,10 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
         context: ctx,
         barrierDismissible: false,
         builder: (_) => _DialogoSecreto(
-          titulo: nombre == null ? 'Código nuevo' : 'Código para $nombre',
+          titulo: 'Invitación para $nombre',
           secreto: codigo,
-          nota: 'Cópialo ahora: después solo se verán sus últimos caracteres.',
+          nota:
+              'Cópialo ahora y envíalo a $correo: después solo se verán sus últimos caracteres.',
         ),
       );
     }
@@ -1256,8 +1302,9 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     if (id == null || _anulando.contains(id)) return;
     if (!await confirmarAccion(
       context,
-      titulo: '¿Anular este código?',
-      texto: 'Quien lo tenga ya no podrá usarlo para registrarse.',
+      titulo: '¿Anular la invitación de ${k['displayName']}?',
+      texto:
+          'Ya no podrá entrar con ese código. Si hace falta, se le envía otra.',
       boton: 'Anular',
     )) {
       return;
@@ -1265,28 +1312,25 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
     await _anularYa(id);
   }
 
-  /// Anular corta un acceso: la fila dice "Anulando…" y el código cuenta
-  /// como vigente hasta que el servidor lo confirma. Antes se veía "ya no
-  /// sirve" de una vez y, si el servidor fallaba con la persona ya en otra
-  /// pantalla, el código seguía sirviendo sin que lo supiera. Nunca se
-  /// repite solo; el "Reintentar" del aviso no vuelve a preguntar.
+  /// Anular corta un acceso: la fila dice "Anulando…" y la invitación cuenta
+  /// como vigente hasta que el servidor lo confirma.
   Future<void> _anularYa(String id) async {
     if (_anulando.contains(id)) return;
     _cambiar(() => _anulando.add(id));
     final ok = await esperarServidor(
-      tarea: () => ApiClient.I.deleteVoid('/admin/members/codes/$id'),
-      queFallo: 'No se pudo anular el código',
+      tarea: () => ApiClient.I.deleteVoid('$_ruta/$id'),
+      queFallo: 'No se pudo anular la invitación',
       reintentar: () => _anularYa(id),
     );
     _cambiar(() {
       _anulando.remove(id);
       if (ok) {
-        _codigos = [
-          for (final x in _codigos ?? const <Map<String, dynamic>>[])
+        _lista = [
+          for (final x in _lista ?? const <Map<String, dynamic>>[])
             x['id'] == id
                 ? {
                     ...x,
-                    'active': false,
+                    'estado': 'REVOCADA',
                     'revokedAt': DateTime.now().toUtc().toIso8601String(),
                   }
                 : x,
@@ -1294,9 +1338,9 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
       }
     });
     if (!ok) return;
-    final l = _codigos;
-    if (l != null) CacheLocal.admin.guardar(_claveCodigos, l);
-    avisarListo('Código anulado. Ya no sirve para registrarse.');
+    final l = _lista;
+    if (l != null) CacheLocal.admin.guardar(_clave, l);
+    avisarListo('Invitación anulada. Ese código ya no sirve.');
   }
 
   String _pista(Map<String, dynamic> k) {
@@ -1308,8 +1352,9 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
   Widget build(BuildContext context) {
     super.build(context);
     final iglesias = _iglesias;
-    final codigos = _codigos;
-    if (iglesias == null && codigos == null && _error != null) {
+    final lista = _lista;
+    final nueva = _nueva;
+    if (iglesias == null && lista == null && _error != null) {
       return GemListMessage(message: _error!, isError: true, onRetry: _cargar);
     }
     return RefreshIndicator(
@@ -1324,8 +1369,10 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
               child: GemErrorBanner(message: _error!),
             ),
           Text(
-            'Quien se registra con el código entra de una vez a la iglesia. Entrégalo en persona y no lo publiques.',
-            style: TextStyle(color: GemPalette.textMuted),
+            'Al área de miembros se entra solo con una invitación personal: una por persona, '
+            'con su nombre y su correo, a partir de la lista de miembros activos que envía cada iglesia. '
+            'El código sirve una sola vez y solo con ese correo.',
+            style: TextStyle(color: GemPalette.textMuted, height: 1.4),
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
@@ -1341,108 +1388,149 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
           ),
           const SizedBox(height: 8),
           TextField(
-            controller: _etiqueta,
-            maxLength: 60,
+            controller: _nombre,
             enabled: !_creando,
-            decoration: const InputDecoration(
-              labelText: 'Para qué es (opcional)',
-              hintText: 'Ej. Culto del domingo',
+            maxLength: 80,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Nombre completo',
+              errorText: _errNombre,
+              counterText: '',
             ),
+            onChanged: (_) {
+              if (_errNombre != null) setState(() => _errNombre = null);
+            },
           ),
-          Text('Personas: $_usos'),
-          Slider(
-            value: _usos.toDouble(),
-            min: 1,
-            max: 200,
-            divisions: 199,
-            label: '$_usos',
-            onChanged: _creando ? null : (v) => setState(() => _usos = v.round()),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _correo,
+            enabled: !_creando,
+            maxLength: 150,
+            keyboardType: TextInputType.emailAddress,
+            decoration: InputDecoration(
+              labelText: 'Correo',
+              errorText: _errCorreo,
+              counterText: '',
+              helperText: 'Con este correo creará su cuenta.',
+            ),
+            onChanged: (_) {
+              if (_errCorreo != null) setState(() => _errCorreo = null);
+            },
           ),
+          const SizedBox(height: 10),
           Text('Vence en $_dias días'),
           Slider(
             value: _dias.toDouble(),
             min: 1,
-            max: 90,
-            divisions: 89,
+            max: 30,
+            divisions: 29,
             label: '$_dias',
-            onChanged: _creando ? null : (v) => setState(() => _dias = v.round()),
+            onChanged: _creando
+                ? null
+                : (v) => setState(() => _dias = v.round()),
           ),
           FilledButton.icon(
             onPressed: _creando || _iglesia == null ? null : _crear,
             icon: _creando
                 ? const RuedaBoton(color: Colors.white)
-                : const Icon(Icons.key_rounded),
-            label: Text(_creando ? 'Generando…' : 'Crear código'),
+                : const Icon(Icons.mail_outline_rounded),
+            label: Text(_creando ? 'Creando…' : 'Crear invitación'),
           ),
           if (_creando)
             const AparecerSuave(
               child: Card(
                 margin: EdgeInsets.only(top: 14),
                 child: ListTile(
-                  title: EtiquetaEnCurso('Generando código…'),
-                  subtitle: Text('Se mostrará completo una sola vez.'),
+                  title: EtiquetaEnCurso('Creando la invitación…'),
+                  subtitle: Text(
+                    'El código se mostrará completo una sola vez.',
+                  ),
                 ),
               ),
             )
-          else if (_nuevo != null)
+          else if (nueva != null)
             AparecerSuave(
               child: Card(
                 margin: const EdgeInsets.only(top: 14),
-                child: ListTile(
-                  title: SelectableText(
-                    _nuevo!['code'] as String,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 2,
-                    ),
-                  ),
-                  subtitle: const Text(
-                    'Cópialo ahora: después solo se verán sus últimos caracteres.',
-                  ),
-                  trailing: IconButton(
-                    tooltip: 'Copiar',
-                    icon: const Icon(Icons.copy_rounded),
-                    onPressed: () => PantallaSegura.copiarSensible(_nuevo!['code'] as String),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Invitación para ${nueva['displayName']} (${nueva['email']})',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 6),
+                      SelectableText(
+                        nueva['code'] as String,
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 2,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Cópialo ahora: después solo se verán sus últimos caracteres.',
+                        style: TextStyle(color: GemPalette.textMuted),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () => PantallaSegura.copiarSensible(
+                              _mensajeDeInvitacion(nueva),
+                            ),
+                            icon: const Icon(Icons.content_copy_rounded),
+                            label: const Text('Copiar el mensaje'),
+                          ),
+                          TextButton(
+                            onPressed: () => PantallaSegura.copiarSensible(
+                              nueva['code'] as String,
+                            ),
+                            child: const Text('Copiar solo el código'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           const SizedBox(height: 18),
-          if (codigos == null)
+          if (lista == null)
             const SizedBox(
               height: 3 * 64 + 24,
               child: Esqueleto(filas: 3, alto: 64, conAvatar: false),
             )
-          else if (codigos.isEmpty)
+          else if (lista.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(
-                'Todavía no se han creado códigos.',
+                'Todavía no se han enviado invitaciones.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: GemPalette.textMuted),
               ),
             )
           else
-            for (final k in codigos)
+            for (final k in lista)
               MarcaPendiente(
-                key: ValueKey('codigo-${k['id']}'),
+                key: ValueKey('invitacion-${k['id']}'),
                 pendiente: _anulando.contains(k['id']),
                 child: Builder(
                   builder: (context) {
-                    // Mientras se anula sigue contando como vigente: solo
-                    // el servidor dice cuándo deja de servir.
-                    final activo = k['active'] == true;
+                    final estado = k['estado'] as String? ?? 'ACTIVA';
+                    final activa = estado == 'ACTIVA';
                     final anulando = _anulando.contains(k['id']);
-                    final etiqueta = k['label'] as String? ?? '';
                     final detalle = Text(
-                      '${k['churchName'] ?? ''} · ${k['uses']} de ${k['maxUses']} · vence ${_fecha(k['expiresAt'], "d MMM")}'
-                      '${activo ? '' : ' · ya no sirve'}',
+                      '${k['email'] ?? ''} · ${k['churchName'] ?? ''} · ${_pista(k)}\n'
+                      '${activa ? 'vigente hasta el ${_fecha(k['expiresAt'], "d MMM")}' : _estadosInvitacion[estado] ?? estado}',
                     );
                     return ListTile(
-                      title: Text(
-                        etiqueta.isEmpty ? _pista(k) : '${_pista(k)} · $etiqueta',
-                      ),
+                      isThreeLine: true,
+                      title: Text(k['displayName'] as String? ?? ''),
                       subtitle: anulando
                           ? Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1453,7 +1541,7 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                               ],
                             )
                           : detalle,
-                      trailing: activo && !anulando
+                      trailing: activa && !anulando
                           ? IconButton(
                               tooltip: 'Anular',
                               icon: Icon(
@@ -1467,6 +1555,98 @@ class _CodigosState extends State<_Codigos> with AutomaticKeepAliveClientMixin {
                   },
                 ),
               ),
+        ],
+      ),
+    );
+  }
+}
+
+/* ───────────────────────── Etapa del área ───────────────────────── */
+
+/// Qué trae cada función del área, como lo dice el panel web.
+const _funcionesArea = {
+  'directorio': 'Perfil básico y directorio voluntario',
+  'denunciasYBloqueos': 'Denunciar y bloquear',
+  'muroYOracion':
+      'Muro de la iglesia y de la Asociación, con peticiones de oración',
+  'gruposDelChat': 'Grupos y canales del chat',
+  'mensajesPrivados': 'Mensajes privados entre miembros',
+};
+
+/// La etapa vigente del área de miembros. Aquí solo se consulta: la Junta la
+/// decide y la cuenta principal la registra desde el panel web.
+class _EtapaArea extends StatelessWidget {
+  const _EtapaArea({required this.area, required this.alRecargar});
+
+  final Map<String, dynamic>? area;
+  final Future<void> Function() alRecargar;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = area;
+    if (a == null) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Esqueleto(filas: 4, alto: 64, conAvatar: false),
+      );
+    }
+    final vigente = (a['etapa'] as num?)?.toInt() ?? 1;
+    final nota = (a['nota'] as String? ?? '').trim();
+    final cambiada = _fecha(a['cambiadaEn']);
+    final etapas = _mapas(a['etapas'] as List? ?? const []);
+    return RefreshIndicator(
+      onRefresh: alRecargar,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            'Etapa $vigente de 4',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: GemPalette.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Cada etapa se abre cuando la anterior se usa de verdad y la Junta lo decide. '
+            'Lo que todavía no se abrió no aparece en la app de los hermanos. '
+            'La etapa se cambia desde el panel web, con la cuenta principal.'
+            '${cambiada.isEmpty ? '' : ' Último cambio: $cambiada${nota.isEmpty ? '' : ' · $nota'}.'}',
+            style: TextStyle(color: GemPalette.textMuted, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          for (final e in etapas)
+            Builder(
+              builder: (context) {
+                final n = (e['etapa'] as num?)?.toInt() ?? 0;
+                final abierta = n <= vigente;
+                final funciones = [
+                  for (final f in (e['funciones'] as List? ?? const []))
+                    _funcionesArea[f] ?? '$f',
+                ];
+                final detalle = [
+                  if (funciones.isNotEmpty) funciones.join(' · '),
+                  if (funciones.isEmpty && n == 2)
+                    'Comentarios y reacciones en anuncios y materiales (por construir)',
+                  if (n == 1)
+                    'Materiales, documentos internos, inscripción a eventos y credencial: se agregan cuando la Junta los defina.',
+                ].join(' · ');
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    abierta
+                        ? Icons.check_circle_rounded
+                        : Icons.lock_outline_rounded,
+                    color: abierta ? GemPalette.emerald : GemPalette.textMuted,
+                  ),
+                  title: Text(
+                    '$n. ${e['nombre'] ?? ''} · ${abierta ? 'abierta' : 'cerrada'}',
+                  ),
+                  subtitle: detalle.isEmpty ? null : Text(detalle),
+                );
+              },
+            ),
         ],
       ),
     );

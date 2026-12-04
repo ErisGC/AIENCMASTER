@@ -6,15 +6,18 @@ import { adminFetch } from '@/app/lib/api';
 import {
   type AdminMember,
   type AdminPost,
-  type JoinCode,
+  type EstadoAreaPanel,
+  type FuncionArea,
+  type MemberInvitation,
   type MemberReportRow,
   type MembersSummary,
+  type NewInvitation,
   membersApi,
 } from '@/app/lib/admin-members';
 
 import styles from './hermanos.module.css';
 
-type Pestana = 'solicitudes' | 'urgentes' | 'denuncias' | 'hermanos' | 'codigos' | 'confidenciales';
+type Pestana = 'area' | 'invitaciones' | 'hermanos' | 'urgentes' | 'denuncias' | 'confidenciales';
 
 const MOTIVOS: Record<string, string> = {
   OFENSIVO: 'Ofensivo o irrespetuoso',
@@ -36,19 +39,36 @@ const ESTADOS: Record<string, string> = {
 const fecha = (s: string) =>
   new Date(s).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
 
+/** Qué se ve de cada función del área, para la tabla de etapas. */
+const FUNCIONES: Record<FuncionArea, string> = {
+  directorio: 'Perfil básico y directorio voluntario',
+  denunciasYBloqueos: 'Denunciar y bloquear',
+  muroYOracion: 'Muro de la iglesia y de la Asociación, con peticiones de oración',
+  gruposDelChat: 'Grupos y canales del chat',
+  mensajesPrivados: 'Mensajes privados entre miembros',
+};
+
 export function HermanosClient({
   iglesiasPermitidas,
+  puedeInvitar,
+  puedeCambiarEtapa,
 }: {
   /** null = la cuenta principal: todas las iglesias. */
   iglesiasPermitidas: Array<{ id: string; name: string }> | null;
+  /** La Secretaría General (o la cuenta principal) envía las invitaciones. */
+  puedeInvitar: boolean;
+  /** Solo la cuenta principal, desde su dispositivo principal, cambia la etapa. */
+  puedeCambiarEtapa: boolean;
 }) {
-  const [pestana, setPestana] = useState<Pestana>('solicitudes');
+  const [pestana, setPestana] = useState<Pestana>('area');
   const [resumen, setResumen] = useState<MembersSummary | null>(null);
+  const [area, setArea] = useState<EstadoAreaPanel | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const cargarResumen = useCallback(() => {
     membersApi.summary().then(setResumen).catch(() => undefined);
+    membersApi.area().then(setArea).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -63,14 +83,18 @@ export function HermanosClient({
   };
   const fallo = (e: unknown) => setError(e instanceof Error ? e.message : 'No se pudo completar.');
 
-  const pestanas: Array<[Pestana, string, number | undefined]> = [
-    ['solicitudes', 'Solicitudes', resumen?.pending],
-    ['urgentes', 'Oración urgente', resumen?.urgent],
-    ['denuncias', 'Denuncias', resumen?.reports],
-    ['hermanos', 'Hermanos', resumen?.active],
-    ['codigos', 'Códigos', undefined],
-    ['confidenciales', 'Confidenciales', undefined],
+  // Lo de las etapas que la Junta todavía no abrió no se muestra.
+  const f = area?.funciones;
+  type Fila = [Pestana, string, number | undefined, boolean];
+  const todas: Fila[] = [
+    ['area', 'Etapa del área', undefined, true],
+    ['invitaciones', 'Invitaciones', undefined, puedeInvitar],
+    ['hermanos', 'Hermanos', resumen?.active, true],
+    ['urgentes', 'Oración urgente', resumen?.urgent, Boolean(f?.muroYOracion)],
+    ['denuncias', 'Denuncias', resumen?.reports, Boolean(f?.denunciasYBloqueos)],
+    ['confidenciales', 'Confidenciales', undefined, Boolean(f?.muroYOracion)],
   ];
+  const pestanas = todas.filter(([, , , ver]) => ver);
 
   return (
     <div className={styles.page}>
@@ -78,8 +102,9 @@ export function HermanosClient({
         <div>
           <h1 className={styles.title}>Hermanos</h1>
           <p className={styles.subtitle}>
-            Quiénes entran a la app, la oración urgente y lo que se denuncia. Cada pastor gestiona su
-            iglesia; la cuenta principal, todas.
+            El área de miembros se abre por etapas, según lo decida la Junta. Se entra solo por
+            invitación personal de la Secretaría General. Cada pastor ve los hermanos de su
+            iglesia; la cuenta principal, todos.
           </p>
         </div>
       </header>
@@ -110,13 +135,23 @@ export function HermanosClient({
         </p>
       )}
 
-      {pestana === 'solicitudes' && <Solicitudes onHecho={hecho} onFallo={fallo} />}
+      {pestana === 'area' && (
+        <Area
+          estado={area}
+          puedeCambiar={puedeCambiarEtapa}
+          onCambio={(e) => {
+            setArea(e);
+            hecho(`El área de miembros quedó en la etapa ${e.etapa}.`);
+          }}
+          onFallo={fallo}
+        />
+      )}
+      {pestana === 'invitaciones' && puedeInvitar && (
+        <Invitaciones iglesiasPermitidas={iglesiasPermitidas} onHecho={hecho} onFallo={fallo} />
+      )}
+      {pestana === 'hermanos' && <Lista onHecho={hecho} onFallo={fallo} />}
       {pestana === 'urgentes' && <Urgentes onHecho={hecho} onFallo={fallo} />}
       {pestana === 'denuncias' && <Denuncias onHecho={hecho} onFallo={fallo} />}
-      {pestana === 'hermanos' && <Lista onHecho={hecho} onFallo={fallo} />}
-      {pestana === 'codigos' && (
-        <Codigos iglesiasPermitidas={iglesiasPermitidas} onHecho={hecho} onFallo={fallo} />
-      )}
       {pestana === 'confidenciales' && <Confidenciales onFallo={fallo} />}
     </div>
   );
@@ -153,47 +188,6 @@ function Persona({ m }: { m: Pick<AdminMember, 'displayName' | 'photoUrl'> }) {
     <span className={styles.avatar} aria-hidden>
       {iniciales}
     </span>
-  );
-}
-
-/* ───────────────────────── Solicitudes ───────────────────────── */
-
-function Solicitudes({ onHecho, onFallo }: Acciones) {
-  const [l, recargar] = useCarga(() => membersApi.list('PENDING'), onFallo);
-  const decidir = async (m: AdminMember, accion: 'approve' | 'reject') => {
-    try {
-      await membersApi.decide(m.id, accion);
-      onHecho(accion === 'approve' ? `${m.displayName} ya puede entrar.` : 'Solicitud rechazada.');
-      recargar();
-    } catch (e) {
-      onFallo(e);
-    }
-  };
-  if (!l) return <p className={styles.muted}>Cargando…</p>;
-  if (l.length === 0) return <p className={styles.empty}>No hay solicitudes pendientes.</p>;
-  return (
-    <ul className={styles.list}>
-      {l.map((m) => (
-        <li key={m.id} className={styles.row}>
-          <Persona m={m} />
-          <div className={styles.rowMain}>
-            <strong>{m.displayName}</strong>
-            <span className={styles.muted}>
-              {m.email}
-              {m.phone ? ` · ${m.phone}` : ''} · {m.churchName} · pidió entrar el {fecha(m.createdAt)}
-            </span>
-          </div>
-          <div className={styles.actions}>
-            <button type="button" className={styles.primaryBtn} onClick={() => decidir(m, 'approve')}>
-              Aprobar
-            </button>
-            <button type="button" className={styles.ghostBtn} onClick={() => decidir(m, 'reject')}>
-              Rechazar
-            </button>
-          </div>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -396,65 +390,243 @@ function Lista({ onHecho, onFallo }: Acciones) {
   );
 }
 
-/* ───────────────────────── Códigos ───────────────────────── */
+/* ───────────────────────── Etapa del área ───────────────────────── */
 
-function Codigos({
-  iglesiasPermitidas,
-  onHecho,
+function Area({
+  estado,
+  puedeCambiar,
+  onCambio,
   onFallo,
-}: Acciones & { iglesiasPermitidas: Array<{ id: string; name: string }> | null }) {
-  const [l, recargar] = useCarga(() => membersApi.codes(), onFallo);
-  const [iglesias, setIglesias] = useState(iglesiasPermitidas ?? []);
-  const [churchId, setChurchId] = useState(iglesiasPermitidas?.[0]?.id ?? '');
-  const [label, setLabel] = useState('');
-  const [usos, setUsos] = useState(30);
-  const [dias, setDias] = useState(14);
-  const [nuevo, setNuevo] = useState<string | null>(null);
+}: {
+  estado: EstadoAreaPanel | null;
+  puedeCambiar: boolean;
+  onCambio: (e: EstadoAreaPanel) => void;
+  onFallo: (e: unknown) => void;
+}) {
+  const [etapa, setEtapa] = useState<number>(estado?.etapa ?? 1);
+  const [nota, setNota] = useState('');
+  const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
-    if (iglesiasPermitidas) return;
-    // Cuenta principal: todas las iglesias.
-    adminFetch('/admin/churches', { credentials: 'include', cache: 'no-store' })
-      .then((r) => r.json() as Promise<Array<{ id: string; name: string; isActive: boolean }>>)
-      .then((todas) => {
-        const activas = todas.filter((c) => c.isActive);
-        setIglesias(activas);
-        setChurchId((actual) => actual || activas[0]?.id || '');
-      })
-      .catch(onFallo);
-  }, [iglesiasPermitidas, onFallo]);
+    if (estado) setEtapa(estado.etapa);
+  }, [estado]);
 
-  const crear = async () => {
-    if (!churchId) return;
+  if (!estado) return <p className={styles.muted}>Cargando…</p>;
+
+  const guardar = async () => {
+    if (etapa === estado.etapa) return;
+    const texto =
+      etapa > estado.etapa
+        ? `¿Abrir el área de miembros hasta la etapa ${etapa}? Los hermanos verán enseguida las funciones nuevas.`
+        : `¿Volver a la etapa ${etapa}? Lo de las etapas siguientes deja de funcionar para todos.`;
+    if (!window.confirm(texto)) return;
+    setGuardando(true);
     try {
-      const r = await membersApi.createCode({ churchId, label: label.trim() || undefined, maxUses: usos, expiresInDays: dias });
-      setNuevo(r.code);
-      setLabel('');
-      onHecho('Código creado.');
-      recargar();
+      const r = await membersApi.setArea(etapa, nota.trim());
+      setNota('');
+      onCambio(r);
     } catch (e) {
       onFallo(e);
-    }
-  };
-
-  const revocar = async (k: JoinCode) => {
-    if (!window.confirm('¿Anular este código? Quien no lo haya usado ya no podrá entrar con él.')) return;
-    try {
-      await membersApi.revokeCode(k.id);
-      onHecho('Código anulado.');
-      recargar();
-    } catch (e) {
-      onFallo(e);
+    } finally {
+      setGuardando(false);
     }
   };
 
   return (
     <>
       <section className={styles.card}>
-        <h2 className={styles.h2}>Nuevo código</h2>
+        <h2 className={styles.h2}>Etapa {estado.etapa} de 4</h2>
         <p className={styles.muted}>
-          Quien se registra con el código entra de una vez a la iglesia, sin esperar aprobación.
-          Entrégalo en persona (en el culto, por ejemplo) y no lo publiques.
+          Cada etapa se abre solo cuando la anterior se usa de verdad y la Junta lo decide. Lo que
+          todavía no se abrió no aparece en la app de los hermanos y el servidor no lo deja usar.
+          {estado.cambiadaEn && (
+            <>
+              {' '}
+              Último cambio: {fecha(estado.cambiadaEn)}
+              {estado.nota ? ` · ${estado.nota}` : ''}.
+            </>
+          )}
+        </p>
+        <ul className={styles.list}>
+          {estado.etapas.map((e) => (
+            <li key={e.etapa} className={styles.row}>
+              <div className={styles.rowMain}>
+                <strong>
+                  {e.etapa}. {e.nombre}{' '}
+                  <span className={styles.muted}>
+                    · {e.etapa <= estado.etapa ? 'abierta' : 'cerrada'}
+                  </span>
+                </strong>
+                <span className={styles.muted}>
+                  {e.funciones.length > 0
+                    ? e.funciones.map((k) => FUNCIONES[k]).join(' · ')
+                    : e.etapa === 2
+                      ? 'Comentarios y reacciones en anuncios y materiales (por construir)'
+                      : ''}
+                  {e.etapa === 1 &&
+                    ' · Materiales, documentos internos, inscripción a eventos y credencial: se agregan cuando la Junta los defina.'}
+                </span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      {puedeCambiar ? (
+        <section className={styles.card}>
+          <h2 className={styles.h2}>Cambiar la etapa</h2>
+          <p className={styles.muted}>
+            Solo con una decisión de la Junta. Anota el acta o la sesión que la respalda: queda en
+            el registro de auditoría.
+          </p>
+          <div className={styles.form}>
+            <label>
+              Etapa
+              <select value={etapa} onChange={(e) => setEtapa(Number(e.target.value))}>
+                {estado.etapas.map((e) => (
+                  <option key={e.etapa} value={e.etapa}>
+                    {e.etapa}. {e.nombre}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Decisión de la Junta
+              <input
+                value={nota}
+                maxLength={500}
+                placeholder="Ej.: Acta 3 de la sesión del 10 de febrero de 2027"
+                onChange={(e) => setNota(e.target.value)}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            className={styles.primaryBtn}
+            onClick={guardar}
+            disabled={guardando || etapa === estado.etapa || nota.trim().length < 5}
+          >
+            Guardar
+          </button>
+        </section>
+      ) : (
+        <p className={styles.muted}>
+          La etapa la cambia la cuenta principal desde su dispositivo principal, cuando la Junta lo
+          decide.
+        </p>
+      )}
+    </>
+  );
+}
+
+/* ───────────────────────── Invitaciones ───────────────────────── */
+
+const ESTADO_INVITACION: Record<MemberInvitation['estado'], string> = {
+  ACTIVA: 'sin usar',
+  USADA: 'ya entró',
+  VENCIDA: 'vencida',
+  REVOCADA: 'anulada',
+};
+
+/** El mensaje que la Secretaría envía desde el correo oficial. */
+function mensajeDeInvitacion(i: NewInvitation) {
+  const hasta = new Date(i.expiresAt).toLocaleDateString('es-CO', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  return [
+    `Hola, ${i.displayName}.`,
+    '',
+    `La AIENC te invita al área de miembros, como miembro de ${i.churchName}.`,
+    'En la app AIENC elige «Soy hermano» y luego «Tengo una invitación».',
+    `Tu código es ${i.code}. Sirve una sola vez, hasta el ${hasta}, y solo con este correo (${i.email}).`,
+    '',
+    'Al entrar se te pedirá autorizar el tratamiento de tus datos.',
+    'El área de miembros no es un canal formal: las solicitudes formales se envían a aienc.iglesias@gmail.com.',
+    '',
+    'Secretaría General – AIENC',
+  ].join('\n');
+}
+
+function Invitaciones({
+  iglesiasPermitidas,
+  onHecho,
+  onFallo,
+}: Acciones & { iglesiasPermitidas: Array<{ id: string; name: string }> | null }) {
+  const [l, recargar] = useCarga(() => membersApi.invitations(), onFallo);
+  const [iglesias, setIglesias] = useState(iglesiasPermitidas ?? []);
+  const [churchId, setChurchId] = useState(iglesiasPermitidas?.[0]?.id ?? '');
+  const [nombre, setNombre] = useState('');
+  const [correo, setCorreo] = useState('');
+  const [dias, setDias] = useState(14);
+  const [nueva, setNueva] = useState<NewInvitation | null>(null);
+  const [copiado, setCopiado] = useState(false);
+
+  useEffect(() => {
+    // La Secretaría invita a miembros de cualquier iglesia activa.
+    adminFetch('/admin/churches', { credentials: 'include', cache: 'no-store' })
+      .then((r) => r.json() as Promise<Array<{ id: string; name: string; isActive: boolean }>>)
+      .then((todas) => {
+        const activas = todas.filter((c) => c.isActive);
+        if (activas.length) setIglesias(activas);
+        setChurchId((actual) => actual || activas[0]?.id || '');
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const crear = async () => {
+    if (!churchId) return;
+    try {
+      const r = await membersApi.createInvitation({
+        churchId,
+        displayName: nombre.trim(),
+        email: correo.trim(),
+        expiresInDays: dias,
+      });
+      setNueva(r);
+      setCopiado(false);
+      setNombre('');
+      setCorreo('');
+      onHecho(`Invitación lista para ${r.displayName}.`);
+      recargar();
+    } catch (e) {
+      onFallo(e);
+    }
+  };
+
+  const copiar = async () => {
+    if (!nueva) return;
+    try {
+      await navigator.clipboard.writeText(mensajeDeInvitacion(nueva));
+      setCopiado(true);
+    } catch {
+      setCopiado(false);
+    }
+  };
+
+  const revocar = async (k: MemberInvitation) => {
+    if (!window.confirm(`¿Anular la invitación de ${k.displayName}? Ya no podrá entrar con ese código.`))
+      return;
+    try {
+      await membersApi.revokeInvitation(k.id);
+      onHecho('Invitación anulada.');
+      recargar();
+    } catch (e) {
+      onFallo(e);
+    }
+  };
+
+  const listo = churchId && nombre.trim().length >= 2 && /\S+@\S+\.\S+/.test(correo.trim());
+
+  return (
+    <>
+      <section className={styles.card}>
+        <h2 className={styles.h2}>Nueva invitación</h2>
+        <p className={styles.muted}>
+          Una por persona. La iglesia envía la lista de miembros activos con nombre y correo; la
+          Secretaría la contrasta con los informes trimestrales y envía cada invitación desde el
+          correo oficial. Solo entran mayores de 18 años.
         </p>
         <div className={styles.form}>
           <label>
@@ -468,25 +640,39 @@ function Codigos({
             </select>
           </label>
           <label>
-            Nota (opcional)
-            <input value={label} maxLength={60} placeholder="Ej: Culto del domingo" onChange={(e) => setLabel(e.target.value)} />
+            Nombre completo
+            <input value={nombre} maxLength={80} onChange={(e) => setNombre(e.target.value)} />
           </label>
           <label>
-            Cuántas personas
-            <input type="number" min={1} max={500} value={usos} onChange={(e) => setUsos(Number(e.target.value))} />
+            Correo
+            <input
+              type="email"
+              value={correo}
+              maxLength={150}
+              autoComplete="off"
+              onChange={(e) => setCorreo(e.target.value)}
+            />
           </label>
           <label>
             Vence en (días)
-            <input type="number" min={1} max={90} value={dias} onChange={(e) => setDias(Number(e.target.value))} />
+            <input type="number" min={1} max={30} value={dias} onChange={(e) => setDias(Number(e.target.value))} />
           </label>
         </div>
-        <button type="button" className={styles.primaryBtn} onClick={crear} disabled={!churchId}>
-          Crear código
+        <button type="button" className={styles.primaryBtn} onClick={crear} disabled={!listo}>
+          Crear invitación
         </button>
-        {nuevo && (
+        {nueva && (
           <div className={styles.temporal} role="status">
-            <p>Código nuevo (cópialo ahora; después solo se verán sus últimos caracteres):</p>
-            <code className={styles.code}>{nuevo}</code>
+            <p>
+              Código para {nueva.displayName} ({nueva.email}). Cópialo ahora: después solo se verán
+              sus últimos caracteres.
+            </p>
+            <code className={styles.code}>{nueva.code}</code>
+            <p>Mensaje para enviar desde el correo oficial:</p>
+            <pre className={styles.body}>{mensajeDeInvitacion(nueva)}</pre>
+            <button type="button" className={styles.ghostBtn} onClick={copiar}>
+              {copiado ? 'Mensaje copiado' : 'Copiar mensaje'}
+            </button>
           </div>
         )}
       </section>
@@ -494,21 +680,21 @@ function Codigos({
       {!l ? (
         <p className={styles.muted}>Cargando…</p>
       ) : l.length === 0 ? (
-        <p className={styles.empty}>Todavía no hay códigos.</p>
+        <p className={styles.empty}>Todavía no hay invitaciones.</p>
       ) : (
         <ul className={styles.list}>
           {l.map((k) => (
             <li key={k.id} className={styles.row}>
               <div className={styles.rowMain}>
                 <strong>
-                  ····-····-·{k.hint.slice(-3)} {k.label && <span className={styles.muted}>· {k.label}</span>}
+                  {k.displayName} <span className={styles.muted}>· {k.email}</span>
                 </strong>
                 <span className={styles.muted}>
-                  {k.churchName} · {k.uses} de {k.maxUses} usos · vence el {fecha(k.expiresAt)} ·{' '}
-                  {k.revokedAt ? 'anulado' : k.active ? 'activo' : 'ya no sirve'}
+                  {k.churchName} · código ····-·{k.hint.slice(-3)} · vence el {fecha(k.expiresAt)} ·{' '}
+                  {ESTADO_INVITACION[k.estado]}
                 </span>
               </div>
-              {k.active && (
+              {k.estado === 'ACTIVA' && (
                 <div className={styles.actions}>
                   <button type="button" className={styles.dangerBtn} onClick={() => revocar(k)}>
                     Anular

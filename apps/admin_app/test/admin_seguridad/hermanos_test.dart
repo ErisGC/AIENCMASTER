@@ -1,8 +1,8 @@
 // Hermanos en el modo administración: las decisiones sacan la fila al
 // instante y la devuelven a su lugar si el servidor no las acepta; lo que
-// trae un secreto (código, contraseña temporal) espera diciendo qué pasa.
+// trae un secreto (invitación, contraseña temporal) espera diciendo qué pasa.
+// Las pestañas siguen la etapa del área que abrió la Junta.
 import 'package:admin_app/core/sync/sincronia.dart';
-import 'package:admin_app/core/widgets/fluidez.dart';
 import 'package:admin_app/features/members/admin_members_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,7 +33,22 @@ void main() {
         'lastSeenAt': null,
       };
 
-  void servidor({Duration demora = const Duration(milliseconds: 10)}) {
+  /// La etapa del área como la da GET /admin/members/area.
+  Map<String, dynamic> areaPanel(int etapa) => {
+        'etapa': etapa,
+        'nota': etapa > 1 ? 'Acta 12 de la Junta' : '',
+        'cambiadaEn': etapa > 1 ? hace(60) : null,
+        'funciones': areaEnEtapa(etapa)['funciones'],
+        'etapas': [
+          {'etapa': 1, 'nombre': 'Área de miembros', 'funciones': ['directorio']},
+          {'etapa': 2, 'nombre': 'Interacción sobre lo oficial', 'funciones': ['denunciasYBloqueos']},
+          {'etapa': 3, 'nombre': 'Grupos', 'funciones': ['muroYOracion', 'gruposDelChat']},
+          {'etapa': 4, 'nombre': 'Mensajes privados', 'funciones': ['mensajesPrivados']},
+        ],
+      };
+
+  void servidor({Duration demora = const Duration(milliseconds: 10), int etapa = 4}) {
+    admin.al('GET', '/admin/members/area', (_) => areaPanel(etapa));
     hermanos = [
       hermano('h1', 'Ana', 'PENDING'),
       hermano('h2', 'Bruno', 'PENDING'),
@@ -63,73 +78,77 @@ void main() {
     await avanzar(t, const Duration(milliseconds: 600));
   }
 
-  group('Solicitudes', () {
-    testWidgets('abren desde la memoria la segunda vez', (t) async {
+  group('Etapas', () {
+    testWidgets('en la etapa 1 solo se ven Hermanos y Etapa, sin solicitudes ni moderación', (t) async {
       pantallaAlta(t);
       await entrarNueva(role: 'ADMIN', principal: false);
-      servidor(demora: const Duration(seconds: 1));
+      servidor(etapa: 1);
       await t.pumpWidget(envolver(const AdminMembersScreen()));
-      await t.pump();
-      expect(find.byType(Esqueleto), findsOneWidget);
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(tab('Hermanos'), findsOneWidget);
+      expect(tab('Etapa'), findsOneWidget);
+      for (final no in ['Solicitudes', 'Oración urgente', 'Denuncias', 'Confidenciales', 'Invitaciones', 'Códigos']) {
+        expect(find.widgetWithText(Tab, no), findsNothing, reason: '$no no está abierta o no le toca');
+      }
+      await irA(t, 'Etapa');
+      expect(find.text('Etapa 1 de 4'), findsOneWidget);
+      expect(find.text('2. Interacción sobre lo oficial · cerrada'), findsOneWidget);
+      await cerrar(t);
+    });
+
+    testWidgets('al abrir la etapa 3 aparecen oración urgente, denuncias y confidenciales', (t) async {
+      pantallaAlta(t);
+      await entrarNueva(role: 'ADMIN', principal: false);
+      servidor(etapa: 3);
+      await t.pumpWidget(envolver(const AdminMembersScreen()));
+      await avanzar(t, const Duration(milliseconds: 300));
+      for (final si in ['Hermanos', 'Oración urgente', 'Denuncias', 'Confidenciales', 'Etapa']) {
+        expect(find.widgetWithText(Tab, si), findsOneWidget, reason: si);
+      }
+      await cerrar(t);
+    });
+
+    testWidgets('las invitaciones solo las ve quien tiene el permiso de la Secretaría', (t) async {
+      pantallaAlta(t);
+      await entrarNueva(role: 'ROOT', principal: false);
+      servidor(etapa: 1);
+      admin.al('GET', '/admin/members/invitations', (_) => <Object>[]);
+      admin.al('GET', '/admin/churches', (_) => [iglesiaJson('c1', 'Betania')]);
+      await t.pumpWidget(envolver(const AdminMembersScreen()));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(tab('Invitaciones'), findsOneWidget);
+      await cerrar(t);
+    });
+
+    testWidgets('una lista abre desde la memoria la segunda vez', (t) async {
+      pantallaAlta(t);
+      await entrarNueva(role: 'ADMIN', principal: false);
+      servidor();
+      admin.al('GET', '/admin/members/confidential', (_) => [
+            {
+              'id': 'p1',
+              'kind': 'PRAYER',
+              'body': 'Oren por mi familia',
+              'visibility': 'PASTORS',
+              'createdAt': hace(),
+              'hiddenAt': null,
+              'churchName': 'Betania',
+              'authorName': 'Ana',
+            },
+          ], demora: const Duration(seconds: 1));
+      await t.pumpWidget(envolver(const AdminMembersScreen()));
+      await avanzar(t, const Duration(milliseconds: 200));
+      await irA(t, 'Confidenciales');
       await avanzar(t, const Duration(milliseconds: 1100));
-      expect(find.text('Ana'), findsOneWidget);
+      expect(find.text('Oren por mi familia'), findsOneWidget);
 
       await t.pumpWidget(const SizedBox());
       await t.pumpWidget(envolver(const AdminMembersScreen()));
-      await t.pump();
-      await t.pump();
-      expect(find.text('Ana'), findsOneWidget);
-      expect(find.byType(Esqueleto), findsNothing);
+      await avanzar(t, const Duration(milliseconds: 200));
+      await irA(t, 'Confidenciales');
+      expect(find.text('Oren por mi familia'), findsOneWidget, reason: 'de la memoria, sin esperar');
       expect(indicadorGirando(), isTrue);
       await avanzar(t, const Duration(milliseconds: 1100));
-      await cerrar(t);
-    });
-
-    testWidgets('aprobar saca la fila al instante, baja el contador y no se manda dos veces', (t) async {
-      pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
-      servidor();
-      admin.al('POST', '/admin/members/h1/decision', (_) {
-        hermanos = [for (final h in hermanos) h['id'] == 'h1' ? {...h, 'status': 'ACTIVE'} : h];
-        return {'id': 'h1', 'status': 'ACTIVE'};
-      }, demora: const Duration(seconds: 2));
-      await t.pumpWidget(envolver(const AdminMembersScreen()));
-      await avanzar(t, const Duration(milliseconds: 200));
-      expect(find.text('2'), findsOneWidget, reason: 'contador de solicitudes');
-
-      await t.tap(find.byTooltip('Aprobar').first);
-      await avanzar(t, const Duration(milliseconds: 400));
-      expect(find.text('Ana'), findsNothing, reason: 'sale de la cola sin esperar');
-      expect(find.text('1'), findsOneWidget, reason: 'el contador baja enseguida');
-      expect(indicadorGirando(), isTrue);
-
-      await avanzar(t, const Duration(seconds: 2));
-      expect(find.text('Ana'), findsNothing);
-      expect(find.text('Bruno'), findsOneWidget);
-      expect(admin.de('POST', '/admin/members/h1/decision'), hasLength(1));
-      await cerrar(t);
-    });
-
-    testWidgets('si el servidor la rechaza, la fila vuelve a su mismo lugar con el motivo', (t) async {
-      pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
-      servidor();
-      admin.falla('POST', '/admin/members/h1/decision',
-          mensaje: 'Esa acción no aplica al estado actual del hermano.', demora: const Duration(milliseconds: 500));
-      await t.pumpWidget(envolver(const AdminMembersScreen()));
-      await avanzar(t, const Duration(milliseconds: 200));
-
-      await t.tap(find.byTooltip('Aprobar').first);
-      await avanzar(t, const Duration(milliseconds: 300));
-      expect(find.text('Ana'), findsNothing);
-      await avanzar(t, const Duration(milliseconds: 600));
-      expect(find.text('Ana'), findsOneWidget);
-      expect(t.getTopLeft(find.text('Ana')).dy, lessThan(t.getTopLeft(find.text('Bruno')).dy),
-          reason: 'en el mismo lugar de antes');
-      expect(find.text('2'), findsOneWidget, reason: 'el contador vuelve');
-      expect(find.text('No se pudo aprobar a Ana. Esa acción no aplica al estado actual del hermano.'),
-          findsOneWidget);
-      expect(find.text('Reintentar'), findsOneWidget);
       await cerrar(t);
     });
   });
@@ -304,62 +323,97 @@ void main() {
     });
   });
 
-  group('Códigos', () {
+  group('Invitaciones', () {
     late List<Map<String, dynamic>> lista;
 
-    Map<String, dynamic> codigo(String id, String pista) => {
+    Map<String, dynamic> invitacion(String id, String nombre, String pista, {String estado = 'ACTIVA'}) => {
           'id': id,
           'churchId': 'c1',
           'churchName': 'Betania',
+          'displayName': nombre,
+          'email': '${nombre.toLowerCase()}@correo.co',
           'hint': pista,
-          'label': '',
-          'maxUses': 30,
-          'uses': 2,
           'expiresAt': enDias(5),
           'revokedAt': null,
           'createdAt': hace(),
-          'active': true,
+          'estado': estado,
         };
 
-    void codigos() {
-      lista = [codigo('k1', 'WXYZ')];
-      admin.al('GET', '/admin/members/codes', (_) => lista);
+    void invitaciones() {
+      lista = [invitacion('k1', 'Carla', 'WXYZ')];
+      admin.al('GET', '/admin/members/invitations', (_) => lista);
       admin.al('GET', '/admin/churches', (_) => [iglesiaJson('c1', 'Betania')]);
     }
 
-    testWidgets('crear espera con "Generando código…" y muestra el código al llegar', (t) async {
-      pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
-      servidor();
-      codigos();
-      admin.al('POST', '/admin/members/codes', (_) {
-        lista = [codigo('k2', 'JKLM'), ...lista];
-        return {
+    Future<void> llenar(WidgetTester t, {String nombre = 'Elena Ruiz', String correo = 'Elena@Correo.co'}) async {
+      await t.enterText(find.widgetWithText(TextField, 'Nombre completo'), nombre);
+      await t.enterText(find.widgetWithText(TextField, 'Correo'), correo);
+    }
+
+    Map<String, dynamic> respuesta() => {
           'id': 'k2',
           'code': 'ABCD-EFGH-JKLM',
           'expiresAt': enDias(14),
-          'maxUses': 30,
+          'displayName': 'Elena Ruiz',
+          'email': 'elena@correo.co',
+          'churchName': 'Betania',
         };
+
+    testWidgets('crear espera con "Creando la invitación…" y muestra el código al llegar', (t) async {
+      pantallaAlta(t);
+      await entrarNueva(role: 'ROOT', principal: false);
+      servidor();
+      invitaciones();
+      admin.al('POST', '/admin/members/invitations', (_) {
+        lista = [invitacion('k2', 'Elena Ruiz', 'JKLM'), ...lista];
+        return respuesta();
       }, demora: const Duration(seconds: 2));
       await t.pumpWidget(envolver(const AdminMembersScreen()));
       await avanzar(t, const Duration(milliseconds: 200));
-      await irA(t, 'Códigos');
-      expect(find.text('····-····-·XYZ'), findsOneWidget);
+      await irA(t, 'Invitaciones');
+      expect(find.text('Carla'), findsOneWidget);
+      expect(find.textContaining('vigente hasta el'), findsOneWidget);
 
-      await t.tap(find.text('Crear código'));
+      await llenar(t);
+      await t.tap(find.text('Crear invitación'));
       await avanzar(t, const Duration(milliseconds: 300));
-      expect(find.text('Generando código…'), findsOneWidget);
-      expect(find.text('Generando…'), findsOneWidget, reason: 'el botón no se puede volver a tocar');
+      expect(find.text('Creando la invitación…'), findsOneWidget);
+      expect(find.text('Creando…'), findsOneWidget, reason: 'el botón no se puede volver a tocar');
       expect(indicadorGirando(), isTrue);
 
       await avanzar(t, const Duration(seconds: 2));
       expect(find.text('ABCD-EFGH-JKLM'), findsOneWidget);
-      expect(find.text('····-····-·KLM'), findsOneWidget, reason: 'la fila nueva, sin recargar todo');
-      expect(admin.de('POST', '/admin/members/codes'), hasLength(1));
+      expect(find.text('Copiar el mensaje'), findsOneWidget);
+      expect(find.text('Elena Ruiz'), findsOneWidget, reason: 'la fila nueva, sin recargar todo');
+      final pedidos = admin.de('POST', '/admin/members/invitations');
+      expect(pedidos, hasLength(1));
+      expect(pedidos.single.data, {
+        'churchId': 'c1',
+        'displayName': 'Elena Ruiz',
+        'email': 'elena@correo.co',
+        'expiresInDays': 14,
+      });
       await cerrar(t);
     });
 
-    Future<void> anularElCodigo(WidgetTester t) async {
+    testWidgets('sin nombre o con un correo mal escrito no se pide nada', (t) async {
+      pantallaAlta(t);
+      await entrarNueva(role: 'ROOT', principal: false);
+      servidor();
+      invitaciones();
+      await t.pumpWidget(envolver(const AdminMembersScreen()));
+      await avanzar(t, const Duration(milliseconds: 200));
+      await irA(t, 'Invitaciones');
+      await llenar(t, nombre: 'E', correo: 'elena-correo.co');
+      await t.tap(find.text('Crear invitación'));
+      await avanzar(t, const Duration(milliseconds: 300));
+      expect(find.text('Escribe el nombre completo de la persona.'), findsOneWidget);
+      expect(find.text('El correo no es válido.'), findsOneWidget);
+      expect(admin.de('POST', '/admin/members/invitations'), isEmpty);
+      await cerrar(t);
+    });
+
+    Future<void> anularLaInvitacion(WidgetTester t) async {
       await t.tap(find.byTooltip('Anular'));
       await avanzar(t, const Duration(milliseconds: 400));
       await t.tap(find.text('Anular'));
@@ -368,82 +422,80 @@ void main() {
 
     testWidgets('anular espera al servidor con "Anulando…" y solo entonces deja de servir', (t) async {
       pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
+      await entrarNueva(role: 'ROOT', principal: false);
       servidor();
-      codigos();
-      admin.al('DELETE', '/admin/members/codes/k1', (_) => null,
+      invitaciones();
+      admin.al('DELETE', '/admin/members/invitations/k1', (_) => null,
           status: 204, demora: const Duration(seconds: 1));
       await t.pumpWidget(envolver(const AdminMembersScreen()));
       await avanzar(t, const Duration(milliseconds: 200));
-      await irA(t, 'Códigos');
+      await irA(t, 'Invitaciones');
 
-      await anularElCodigo(t);
+      await anularLaInvitacion(t);
       expect(find.text('Anulando…'), findsOneWidget);
-      expect(find.textContaining('· ya no sirve'), findsNothing,
-          reason: 'sigue sirviendo hasta que el servidor lo confirme');
+      expect(find.textContaining('\nanulada'), findsNothing, reason: 'sigue sirviendo hasta que el servidor lo confirme');
       expect(find.byTooltip('Anular'), findsNothing, reason: 'no se puede tocar dos veces');
       expect(indicadorGirando(), isTrue);
 
       await avanzar(t, const Duration(milliseconds: 900));
       expect(find.text('Anulando…'), findsNothing);
-      expect(find.textContaining('· ya no sirve'), findsOneWidget);
-      expect(find.text('Código anulado. Ya no sirve para registrarse.'), findsOneWidget);
-      expect(admin.de('DELETE', '/admin/members/codes/k1'), hasLength(1));
+      expect(find.textContaining('\nanulada'), findsOneWidget);
+      expect(find.text('Invitación anulada. Ese código ya no sirve.'), findsOneWidget);
+      expect(admin.de('DELETE', '/admin/members/invitations/k1'), hasLength(1));
       await cerrar(t);
     });
 
-    testWidgets('si anular falla, el código sigue vigente con su botón y el aviso', (t) async {
+    testWidgets('si anular falla, la invitación sigue vigente con su botón y el aviso', (t) async {
       pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
+      await entrarNueva(role: 'ROOT', principal: false);
       servidor();
-      codigos();
-      admin.falla('DELETE', '/admin/members/codes/k1',
-          status: 404, mensaje: 'Ese código no existe.', demora: const Duration(seconds: 1));
+      invitaciones();
+      admin.falla('DELETE', '/admin/members/invitations/k1',
+          status: 404, mensaje: 'Esa invitación no existe.', demora: const Duration(seconds: 1));
       await t.pumpWidget(envolver(const AdminMembersScreen()));
       await avanzar(t, const Duration(milliseconds: 200));
-      await irA(t, 'Códigos');
+      await irA(t, 'Invitaciones');
 
-      await anularElCodigo(t);
+      await anularLaInvitacion(t);
       expect(find.text('Anulando…'), findsOneWidget);
-      expect(find.textContaining('· ya no sirve'), findsNothing);
 
       await avanzar(t, const Duration(milliseconds: 900));
       expect(find.text('Anulando…'), findsNothing);
-      expect(find.textContaining('· ya no sirve'), findsNothing);
+      expect(find.textContaining('\nanulada'), findsNothing);
       expect(find.byTooltip('Anular'), findsOneWidget);
-      expect(find.text('No se pudo anular el código. Ese código no existe.'), findsOneWidget);
+      expect(find.text('No se pudo anular la invitación. Esa invitación no existe.'), findsOneWidget);
       expect(find.text('Reintentar'), findsOneWidget);
-      expect(admin.de('DELETE', '/admin/members/codes/k1'), hasLength(1), reason: 'no se repite solo');
+      expect(admin.de('DELETE', '/admin/members/invitations/k1'), hasLength(1), reason: 'no se repite solo');
       await cerrar(t);
     });
 
-    testWidgets('el "Reintentar" de crear un código sirve aunque ya se haya salido y lo muestra', (t) async {
+    testWidgets('el "Reintentar" de crear sirve aunque ya se haya salido y muestra el código', (t) async {
       pantallaAlta(t);
-      await entrarNueva(role: 'ADMIN', principal: false);
+      await entrarNueva(role: 'ROOT', principal: false);
       servidor();
-      codigos();
-      admin.al('POST', '/admin/members/codes', (_) {
-        lista = [codigo('k2', 'JKLM'), ...lista];
-        return {'id': 'k2', 'code': 'ABCD-EFGH-JKLM', 'expiresAt': enDias(14), 'maxUses': 30};
+      invitaciones();
+      admin.al('POST', '/admin/members/invitations', (_) {
+        lista = [invitacion('k2', 'Elena Ruiz', 'JKLM'), ...lista];
+        return respuesta();
       }, demora: const Duration(milliseconds: 300));
-      admin.falla('POST', '/admin/members/codes',
+      admin.falla('POST', '/admin/members/invitations',
           status: 500, mensaje: 'Error interno', veces: 1, demora: const Duration(seconds: 1));
       await t.pumpWidget(envolverConRaiz(const AdminMembersScreen()));
       await abrirPantalla(t);
-      await irA(t, 'Códigos');
+      await irA(t, 'Invitaciones');
 
-      await t.enterText(find.widgetWithText(TextField, 'Para qué es (opcional)'), 'Culto del domingo');
-      await t.tap(find.text('Crear código'));
+      await llenar(t);
+      await t.tap(find.text('Crear invitación'));
       await avanzar(t, const Duration(milliseconds: 200));
-      expect(find.text('Generando código…'), findsOneWidget);
+      expect(find.text('Creando la invitación…'), findsOneWidget);
       await cerrarPantalla(t);
       await avanzar(t, const Duration(milliseconds: 600));
-      expect(find.textContaining('No se pudo crear el código'), findsOneWidget);
+      expect(find.textContaining('No se pudo crear la invitación'), findsOneWidget);
 
       await t.tap(find.text('Reintentar'));
       await avanzar(t, const Duration(milliseconds: 600));
-      final pedidos = admin.de('POST', '/admin/members/codes');
-      expect(pedidos, hasLength(2), reason: 'antes el botón no hacía nada con la pantalla cerrada');
+      final pedidos = admin.de('POST', '/admin/members/invitations');
+      expect(pedidos, hasLength(2));
       expect(pedidos[1].data, pedidos[0].data, reason: 'pide exactamente lo mismo');
       expect(find.text('ABCD-EFGH-JKLM'), findsOneWidget, reason: 'el código no se pierde: sale en un diálogo');
       await t.tap(find.text('Listo'));

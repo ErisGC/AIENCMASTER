@@ -17,9 +17,7 @@ import {
   UnauthorizedException,
   UseGuards,
 } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
 import type { FastifyReply } from "fastify";
-import { Repository } from "typeorm";
 
 import { validateDto } from "../../common/validation/validate-dto";
 import { validateMemberImage } from "../../common/validation/file-validation";
@@ -31,8 +29,10 @@ import type {
 import { AdminAuth } from "../admin-security/decorators/admin-auth.decorator";
 import { AdminAuthGuard } from "../admin-security/guards/admin-auth.guard";
 import { AdminOriginGuard } from "../admin-security/guards/admin-origin.guard";
-import { Church } from "../churches/church.entity";
+import { RootDeviceGuard } from "../admin-security/guards/root-device.guard";
+import { RootRoleGuard } from "../admin-security/guards/root-role.guard";
 import { AdminMembersService } from "./admin-members.service";
+import { AreaMiembrosService, EtapaGuard, RequiereFuncion } from "./area-miembros";
 import { FeedService, MAX_POST_IMAGES, type FeedFilter } from "./feed.service";
 import {
   AllowMustChangePassword,
@@ -46,7 +46,7 @@ import {
 import { MemberNotificationsService } from "./member-notifications.service";
 import { lanzarRechazo, MemberRateLimitService } from "./member-rate-limit";
 import { LIMITES } from "./members.limits";
-import { normalizeEmail } from "./members.rules";
+import { correoOculto, normalizeEmail } from "./members.rules";
 import {
   AdminDecideDto,
   AdminListMembersQuery,
@@ -54,7 +54,8 @@ import {
   ChangePasswordDto,
   CheckCodeDto,
   CommentDto,
-  CreateJoinCodeDto,
+  AreaStageDto,
+  CreateInvitationDto,
   CreatePostDto,
   HidePostDto,
   LoginMemberDto,
@@ -86,21 +87,13 @@ export class MemberAuthController {
     private readonly auth: MemberAuthService,
     private readonly members: MembersService,
     private readonly limites: MemberRateLimitService,
-    @InjectRepository(Church) private readonly churches: Repository<Church>,
   ) {}
 
-  /** Iglesias para elegir al registrarse. */
-  @Get("churches")
-  async churchesList() {
-    const rows = await this.churches.find({
-      where: { isActive: true },
-      select: ["id", "name", "city"],
-      order: { name: "ASC" },
-    });
-    return rows;
-  }
-
-  /** Revisa un código antes de llenar el registro (dice de qué iglesia es). */
+  /**
+   * Revisa una invitación antes de llenar el registro: de qué iglesia es, a
+   * nombre de quién y una pista del correo al que se envió. Ya no hay lista
+   * de iglesias para elegir: la entrada es solo por invitación personal.
+   */
   @Post("check-code")
   @HttpCode(200)
   async checkCode(
@@ -115,6 +108,8 @@ export class MemberAuthController {
     return {
       churchId: code.churchId,
       churchName: await this.members.churchName(code.churchId),
+      displayName: code.displayName ?? "",
+      emailHint: code.email ? correoOculto(code.email) : null,
     };
   }
 
@@ -146,7 +141,6 @@ export class MemberAuthController {
         email: dto.email,
         password: dto.password,
         phone: dto.phone,
-        churchId: dto.churchId,
         code: dto.code,
         device: { deviceName: dto.deviceName, platform: dto.platform },
       });
@@ -218,6 +212,7 @@ export class MemberMeController {
     private readonly members: MembersService,
     private readonly notifications: MemberNotificationsService,
     private readonly limites: MemberRateLimitService,
+    private readonly area: AreaMiembrosService,
   ) {}
 
   /**
@@ -243,6 +238,13 @@ export class MemberMeController {
   @AllowMustChangePassword()
   me(@CurrentMember() ctx: MemberContext) {
     return this.members.me(ctx.member);
+  }
+
+  /** La etapa vigente del área y lo que habilita (la app se adapta a esto). */
+  @Get("area")
+  @AllowMustChangePassword()
+  estadoArea() {
+    return this.area.estado();
   }
 
   @Patch()
@@ -395,7 +397,7 @@ export class MemberMeController {
 /* ───────────────────────── Hermanos y muro ───────────────────────── */
 
 @Controller("m")
-@UseGuards(MemberAuthGuard)
+@UseGuards(MemberAuthGuard, EtapaGuard)
 export class MemberCommunityController {
   constructor(
     private readonly members: MembersService,
@@ -404,6 +406,7 @@ export class MemberCommunityController {
   ) {}
 
   @Get("directory")
+  @RequiereFuncion("directorio")
   directory(
     @CurrentMember() ctx: MemberContext,
     @Query("q") q?: string,
@@ -418,20 +421,14 @@ export class MemberCommunityController {
     });
   }
 
-  @Get("birthdays")
-  birthdays(@CurrentMember() ctx: MemberContext, @Query("days") days?: string) {
-    return this.members.upcomingBirthdays(
-      viewerOf(ctx),
-      Math.min(Math.max(Number(days) || 30, 1), 120),
-    );
-  }
-
   @Get("members/:id")
+  @RequiereFuncion("directorio")
   profile(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
     return this.members.profile(viewerOf(ctx), id);
   }
 
   @Get("members/:id/posts")
+  @RequiereFuncion("muroYOracion")
   memberPosts(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -441,6 +438,7 @@ export class MemberCommunityController {
   }
 
   @Put("members/:id/block")
+  @RequiereFuncion("denunciasYBloqueos")
   @HttpCode(204)
   async block(
     @CurrentMember() ctx: MemberContext,
@@ -450,6 +448,7 @@ export class MemberCommunityController {
   }
 
   @Delete("members/:id/block")
+  @RequiereFuncion("denunciasYBloqueos")
   @HttpCode(204)
   async unblock(
     @CurrentMember() ctx: MemberContext,
@@ -459,27 +458,32 @@ export class MemberCommunityController {
   }
 
   @Get("blocks")
+  @RequiereFuncion("denunciasYBloqueos")
   blocks(@CurrentMember() ctx: MemberContext) {
     return this.members.listBlocked(viewerOf(ctx));
   }
 
   /** Silenciar en el muro (no es bloquear: el chat y el perfil siguen). */
   @Put("members/:id/mute")
+  @RequiereFuncion("denunciasYBloqueos")
   mute(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
     return this.members.mute(ctx.member.id, id);
   }
 
   @Delete("members/:id/mute")
+  @RequiereFuncion("denunciasYBloqueos")
   unmute(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
     return this.members.unmute(ctx.member.id, id);
   }
 
   @Get("mutes")
+  @RequiereFuncion("denunciasYBloqueos")
   mutes(@CurrentMember() ctx: MemberContext) {
     return this.members.listMuted(viewerOf(ctx));
   }
 
   @Get("feed")
+  @RequiereFuncion("muroYOracion")
   feedList(
     @CurrentMember() ctx: MemberContext,
     @Query("filter") filter?: string,
@@ -492,11 +496,13 @@ export class MemberCommunityController {
   }
 
   @Get("prayers/urgent")
+  @RequiereFuncion("muroYOracion")
   urgent(@CurrentMember() ctx: MemberContext) {
     return this.feed.urgent(viewerOf(ctx));
   }
 
   @Post("posts")
+  @RequiereFuncion("muroYOracion")
   async create(@CurrentMember() ctx: MemberContext, @Req() req: MemberRequest) {
     // Antes de leer el formulario (fotos incluidas).
     await this.limites.consumir(LIMITES.publicar(ctx.member.id));
@@ -539,11 +545,13 @@ export class MemberCommunityController {
   }
 
   @Get("posts/:id")
+  @RequiereFuncion("muroYOracion")
   detail(@CurrentMember() ctx: MemberContext, @Param("id", uuid) id: string) {
     return this.feed.detail(viewerOf(ctx), id);
   }
 
   @Patch("posts/:id")
+  @RequiereFuncion("muroYOracion")
   edit(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -553,6 +561,7 @@ export class MemberCommunityController {
   }
 
   @Delete("posts/:id")
+  @RequiereFuncion("muroYOracion")
   @HttpCode(204)
   async remove(
     @CurrentMember() ctx: MemberContext,
@@ -563,6 +572,7 @@ export class MemberCommunityController {
 
   /** "Actualización de: (motivo)". */
   @Post("posts/:id/updates")
+  @RequiereFuncion("muroYOracion")
   async addUpdate(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -573,6 +583,7 @@ export class MemberCommunityController {
   }
 
   @Put("posts/:id/pray")
+  @RequiereFuncion("muroYOracion")
   async pray(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -582,6 +593,7 @@ export class MemberCommunityController {
   }
 
   @Delete("posts/:id/pray")
+  @RequiereFuncion("muroYOracion")
   async unpray(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -591,6 +603,7 @@ export class MemberCommunityController {
   }
 
   @Put("posts/:id/amen")
+  @RequiereFuncion("muroYOracion")
   async amen(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -600,6 +613,7 @@ export class MemberCommunityController {
   }
 
   @Delete("posts/:id/amen")
+  @RequiereFuncion("muroYOracion")
   async unamen(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -609,6 +623,7 @@ export class MemberCommunityController {
   }
 
   @Post("posts/:id/comments")
+  @RequiereFuncion("muroYOracion")
   async comment(
     @CurrentMember() ctx: MemberContext,
     @Param("id", uuid) id: string,
@@ -619,6 +634,7 @@ export class MemberCommunityController {
   }
 
   @Delete("comments/:id")
+  @RequiereFuncion("muroYOracion")
   @HttpCode(204)
   async removeComment(
     @CurrentMember() ctx: MemberContext,
@@ -628,6 +644,7 @@ export class MemberCommunityController {
   }
 
   @Post("reports")
+  @RequiereFuncion("denunciasYBloqueos")
   @HttpCode(204)
   async report(@CurrentMember() ctx: MemberContext, @Body() dto: ReportDto) {
     await this.limites.consumir(LIMITES.denunciar(ctx.member.id));
@@ -643,6 +660,7 @@ export class AdminMembersController {
   constructor(
     private readonly service: AdminMembersService,
     private readonly audit: AdminAuditService,
+    private readonly area: AreaMiembrosService,
   ) {}
 
   private log(
@@ -717,49 +735,87 @@ export class AdminMembersController {
     return r;
   }
 
-  @Get("codes")
-  codes(
+  /* ─────────── Invitaciones personales (Secretaría General) ─────────── */
+
+  @Get("invitations")
+  invitations(
     @AdminAuth() actor: AuthenticatedAdminContext,
     @Query("churchId") churchId?: string,
   ) {
-    return this.service.listCodes(
+    return this.service.listInvitations(
       actor,
       churchId && /^[0-9a-f-]{36}$/i.test(churchId) ? churchId : undefined,
     );
   }
 
-  @Post("codes")
-  async createCode(
+  @Post("invitations")
+  async createInvitation(
     @AdminAuth() actor: AuthenticatedAdminContext,
-    @Body() dto: CreateJoinCodeDto,
+    @Body() dto: CreateInvitationDto,
     @Req() req: AdminRequest,
   ) {
-    const r = await this.service.createCode(actor, dto);
+    const r = await this.service.createInvitation(actor, dto);
     await this.log(
       req,
       actor,
-      "MEMBER_CODE_CREATED",
+      "MEMBER_INVITATION_CREATED",
       r.id,
-      `Código para unirse (${dto.maxUses} usos)`,
+      `Invitación al área de miembros para ${r.displayName} (${r.churchName})`,
     );
     return r;
   }
 
-  @Delete("codes/:id")
+  @Delete("invitations/:id")
   @HttpCode(204)
-  async revokeCode(
+  async revokeInvitation(
     @AdminAuth() actor: AuthenticatedAdminContext,
     @Param("id", uuid) id: string,
     @Req() req: AdminRequest,
   ) {
-    await this.service.revokeCode(actor, id);
+    await this.service.revokeInvitation(actor, id);
     await this.log(
       req,
       actor,
-      "MEMBER_CODE_REVOKED",
+      "MEMBER_INVITATION_REVOKED",
       id,
-      "Código para unirse revocado",
+      "Invitación al área de miembros revocada",
     );
+  }
+
+  /* ─────────────────── Etapa del área de miembros ─────────────────── */
+
+  /** La etapa vigente: la ve cualquier administrador de hermanos. */
+  @Get("area")
+  verArea() {
+    return this.area.paraElPanel();
+  }
+
+  /**
+   * Abrir (o cerrar) una etapa. Lo decide la Junta y lo registra la cuenta
+   * principal desde su dispositivo principal, con la nota de la decisión.
+   */
+  @Put("area")
+  @UseGuards(RootRoleGuard, RootDeviceGuard)
+  async setArea(
+    @AdminAuth() actor: AuthenticatedAdminContext,
+    @Body() dto: AreaStageDto,
+    @Req() req: AdminRequest,
+  ) {
+    const r = await this.area.cambiar(dto.stage, dto.note, actor.account.id);
+    await this.audit.log({
+      actorAdminAccountId: actor.account.id,
+      actorDeviceId: actor.device.id,
+      actionType: "MEMBER_AREA_STAGE_CHANGED",
+      targetType: "MEMBER_AREA",
+      targetId: null,
+      description: `Área de miembros en etapa ${r.etapa}: ${dto.note.trim().slice(0, 200)}`,
+      ip: req.ip ?? null,
+      userAgent:
+        typeof req.headers["user-agent"] === "string"
+          ? req.headers["user-agent"]
+          : "",
+    });
+    return r;
   }
 
   @Get("urgent")

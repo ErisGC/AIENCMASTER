@@ -19,10 +19,8 @@ void main() {
     List<Map<String, dynamic>> Function(Map<String, dynamic> q) items, {
     Duration? demora,
     bool hasMore = false,
-    List<Map<String, dynamic>> cumples = const [],
   }) {
     hermano.al('GET', '/m/directory', (o) => pagina(items(o.queryParameters), hasMore: hasMore), demora: demora);
-    hermano.al('GET', '/m/birthdays', (_) => cumples, demora: demora);
   }
 
   Future<void> abrirDirectorio(WidgetTester t) async {
@@ -39,14 +37,14 @@ void main() {
       directorioCon(
         (_) => [hermanoJson('h1', 'Ana López v$version')],
         demora: const Duration(seconds: 1),
-        cumples: [hermanoJson('h9', 'Marta Díaz', birthday: '12-01', daysUntil: 0)],
       );
       await abrirDirectorio(t);
       expect(enDirectorio(find.byType(Esqueleto)), findsOneWidget);
       expect(enDirectorio(find.byType(CircularProgressIndicator)), findsNothing);
       await avanzar(t, const Duration(seconds: 1));
       expect(find.text('Ana López v1'), findsOneWidget);
-      expect(find.text('Hoy'), findsOneWidget, reason: 'sin signos de admiración');
+      expect(find.textContaining('Cumpleaños'), findsNothing, reason: 'el área ya no pide cumpleaños');
+      expect(hermano.de('GET', '/m/birthdays'), isEmpty);
       await dejarTerminar(t);
 
       version = 2;
@@ -55,7 +53,6 @@ void main() {
       await t.pump();
       await t.pump();
       expect(find.text('Ana López v1'), findsOneWidget, reason: 'lo guardado se ve al instante');
-      expect(find.text('Marta'), findsOneWidget, reason: 'también los cumpleaños');
       expect(indicadorGirando(), isTrue);
       await avanzar(t, const Duration(milliseconds: 1100));
       expect(find.text('Ana López v2'), findsOneWidget);

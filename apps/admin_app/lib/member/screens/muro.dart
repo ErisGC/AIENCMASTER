@@ -1180,6 +1180,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
               border: InputBorder.none,
             ),
           ),
+          const AvisoNoEsCanalFormal(relleno: EdgeInsets.only(bottom: 10)),
           if (_fotos.isNotEmpty)
             SizedBox(
               height: 96,

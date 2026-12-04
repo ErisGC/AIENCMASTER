@@ -27,6 +27,7 @@ import {
   type MemberJoinCode,
   type MemberSession,
 } from "./members.entities";
+import { VERSION_AUTORIZACION } from "./members.rules";
 
 const CLAVE = "Hermano2026clave";
 const HASH = bcrypt.hashSync(CLAVE, 4);
@@ -48,6 +49,8 @@ function servicio(
   opts: {
     existente?: Member | null;
     codigoUsado?: boolean;
+    /** Correo de la invitación (null = código de iglesia de antes, sin correo). */
+    correoInvitado?: string | null;
     guardar?: () => unknown;
     sesion?: Partial<MemberSession> | null;
   } = {},
@@ -74,8 +77,10 @@ function servicio(
       Promise.resolve({
         id: "k1",
         churchId: "iglesia-1",
+        displayName: "Ana Pérez",
+        email: opts.correoInvitado === undefined ? "ana@prueba.co" : opts.correoInvitado,
         uses: 0,
-        maxUses: 5,
+        maxUses: 1,
         revokedAt: null,
         expiresAt: new Date(Date.now() + DIA),
       }),
@@ -133,7 +138,7 @@ const registro = (extra: Record<string, unknown> = {}) => ({
   displayName: "Otra Ana",
   email: "ANA@prueba.co",
   password: CLAVE,
-  churchId: "iglesia-1",
+  code: "ABCD-EFGH-JKMN",
   device: { deviceName: "Teléfono" },
   ...extra,
 });
@@ -144,13 +149,29 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-describe("registro sin delatar qué correos existen", () => {
-  it("sin iglesia ni código no se mira el correo (antes era una consulta gratis)", async () => {
+describe("registro solo por invitación, sin delatar qué correos existen", () => {
+  it("sin invitación no se entra ni se mira el correo (antes era una consulta gratis)", async () => {
     const s = servicio({ existente: cuenta() });
     await expect(
-      s.auth.register(registro({ churchId: undefined })),
+      s.auth.register(registro({ code: undefined })),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(s.members.findOne).not.toHaveBeenCalled();
+  });
+
+  it("una invitación para otro correo no sirve y tampoco mira el correo", async () => {
+    const s = servicio({ existente: cuenta(), correoInvitado: "otra@prueba.co" });
+    const e = await s.auth.register(registro()).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ForbiddenException);
+    expect((e as ForbiddenException).message).toContain("otro correo");
+    expect(s.members.findOne).not.toHaveBeenCalled();
+  });
+
+  it("un código de iglesia de antes (sin correo) ya no sirve", async () => {
+    const s = servicio({ existente: null, correoInvitado: null });
+    await expect(s.auth.register(registro())).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(s.save).not.toHaveBeenCalled();
   });
 
   it("correo existente con otra contraseña: 409 neutro y nada se crea", async () => {
@@ -160,7 +181,7 @@ describe("registro sin delatar qué correos existen", () => {
       .catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ConflictException);
     expect((e as ConflictException).message).toBe(
-      "No pudimos crear la cuenta con esos datos. Si ya tienes una cuenta, entra con tu contraseña o pide a tu pastor que la restablezca.",
+      "No pudimos crear la cuenta con esos datos. Si ya tienes una cuenta, entra con tu contraseña o pide que la restablezcan.",
     );
     expect(s.transaction).not.toHaveBeenCalled();
     expect(s.sessions.save).not.toHaveBeenCalled();
@@ -176,18 +197,20 @@ describe("registro sin delatar qué correos existen", () => {
     expect(s.sessions.save).toHaveBeenCalledTimes(1);
   });
 
-  it("correo nuevo con código: el cupo y la cuenta van en la misma transacción", async () => {
+  it("correo nuevo con su invitación: el cupo y la cuenta van en la misma transacción", async () => {
     const s = servicio({ existente: null });
-    const r = await s.auth.register(
-      registro({ churchId: undefined, code: "ABCD-EFGH-JKMN" }),
-    );
+    const r = await s.auth.register(registro());
     expect(r).toMatchObject({ reingreso: false, joinedWithCode: true });
     expect(s.transaction).toHaveBeenCalledTimes(1);
     expect(s.save).toHaveBeenCalledTimes(1);
     expect(s.save.mock.calls[0][1]).toMatchObject({
       email: "ana@prueba.co",
+      churchId: "iglesia-1",
       status: MemberStatus.ACTIVE,
+      joinCodeId: "k1",
+      dataConsentVersion: VERSION_AUTORIZACION,
     });
+    expect((s.save.mock.calls[0][1] as { dataConsentAt: Date }).dataConsentAt).toBeInstanceOf(Date);
   });
 
   it("dos registros del mismo correo a la vez: el segundo recibe el mismo 409 (no 500)", async () => {
@@ -202,13 +225,11 @@ describe("registro sin delatar qué correos existen", () => {
     );
   });
 
-  it("un código agotado responde 403 y la cuenta no se guarda", async () => {
+  it("una invitación ya usada responde 403 y la cuenta no se guarda", async () => {
     const s = servicio({ existente: null, codigoUsado: true });
-    await expect(
-      s.auth.register(
-        registro({ churchId: undefined, code: "ABCD-EFGH-JKMN" }),
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(s.auth.register(registro())).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
     expect(s.save).not.toHaveBeenCalled();
   });
 });

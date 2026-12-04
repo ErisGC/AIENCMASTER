@@ -6,6 +6,72 @@ import { createHash, randomBytes, randomInt } from "crypto";
  * poder probarlas a fondo.
  */
 
+/* ─────────────────────── Etapas del área de miembros ─────────────────────── */
+
+/**
+ * El área de miembros se abre por etapas, y cada una la habilita la Junta
+ * cuando la anterior se usa de verdad («Área de miembros de aienc.org –
+ * propuesta por etapas», 3 de diciembre de 2026). La cuenta principal anota
+ * la etapa vigente; el servidor no deja usar lo que todavía no se abrió.
+ *
+ * 1. Área de miembros: perfil básico y directorio voluntario (los materiales,
+ *    documentos, inscripciones y la credencial se agregan aquí cuando la
+ *    Junta los defina).
+ * 2. Interacción sobre lo oficial, con denuncias y bloqueos.
+ * 3. Grupos: el muro de la iglesia y de la Asociación con sus peticiones de
+ *    oración, y los grupos y canales del chat.
+ * 4. Mensajes privados entre miembros (opcional).
+ */
+export const ETAPAS = [1, 2, 3, 4] as const;
+export type EtapaArea = (typeof ETAPAS)[number];
+
+export const NOMBRE_ETAPA: Record<EtapaArea, string> = {
+  1: "Área de miembros",
+  2: "Interacción sobre lo oficial",
+  3: "Grupos",
+  4: "Mensajes privados",
+};
+
+/** Desde qué etapa está disponible cada función. */
+export const ETAPA_DE = {
+  directorio: 1,
+  denunciasYBloqueos: 2,
+  muroYOracion: 3,
+  gruposDelChat: 3,
+  mensajesPrivados: 4,
+} as const satisfies Record<string, EtapaArea>;
+
+export type FuncionArea = keyof typeof ETAPA_DE;
+export type FuncionesArea = Record<FuncionArea, boolean>;
+
+export function esEtapa(valor: unknown): valor is EtapaArea {
+  return ETAPAS.includes(valor as EtapaArea);
+}
+
+export function funcionesDeEtapa(etapa: EtapaArea): FuncionesArea {
+  const out = {} as FuncionesArea;
+  for (const k of Object.keys(ETAPA_DE) as FuncionArea[]) {
+    out[k] = etapa >= ETAPA_DE[k];
+  }
+  return out;
+}
+
+/* ─────────────────────── Invitaciones y autorización ─────────────────────── */
+
+/**
+ * Versión del texto de autorización de datos que acepta cada persona al
+ * entrar. Si el texto cambia, se sube la versión y queda constancia de cuál
+ * aceptó cada quien.
+ */
+export const VERSION_AUTORIZACION = "2026-12-04";
+
+/** "juana.perez@gmail.com" → "ju•••@gmail.com", para reconocer la invitación. */
+export function correoOculto(email: string): string {
+  const [usuario, dominio] = email.split("@");
+  if (!dominio) return "•••";
+  return `${usuario.slice(0, Math.min(2, usuario.length))}•••@${dominio}`;
+}
+
 /* ───────────────────────── Privacidad ───────────────────────── */
 
 export type Audience = "NOBODY" | "CHURCH" | "EVERYONE";
@@ -15,26 +81,27 @@ export interface MemberPrivacy {
   phone: Audience;
   /** Quién ve mi correo. */
   email: Audience;
-  /** Mostrar día y mes de mi cumpleaños. */
-  birthday: boolean;
   /** Confirmaciones de lectura en el chat (si las apago, no veo las de otros). */
   readReceipts: boolean;
   /** Quién puede abrirme un chat directo NUEVO (los que ya existen siguen). */
   messages: Audience;
   /** Quién puede meterme en un grupo o canal. */
   groupAdd: Audience;
-  /** Aparecer en el directorio y en los cumpleaños (mi perfil sigue abriendo). */
+  /**
+   * Aparecer en el directorio con foto y presentación. El directorio es
+   * voluntario: por defecto no se muestra nada y cada quien decide qué ven
+   * los demás (propuesta del área de miembros, 3 de diciembre de 2026).
+   */
   directory: boolean;
 }
 
 export const DEFAULT_PRIVACY: MemberPrivacy = {
-  phone: "CHURCH",
+  phone: "NOBODY",
   email: "NOBODY",
-  birthday: true,
   readReceipts: true,
   messages: "EVERYONE",
   groupAdd: "EVERYONE",
-  directory: true,
+  directory: false,
 };
 
 const AUDIENCES: Audience[] = ["NOBODY", "CHURCH", "EVERYONE"];
@@ -61,7 +128,6 @@ export function effectivePrivacy(raw: unknown): MemberPrivacy {
   return {
     phone: audienciaO(p.phone, d.phone),
     email: audienciaO(p.email, d.email),
-    birthday: booleanoO(p.birthday, d.birthday),
     readReceipts: booleanoO(p.readReceipts, d.readReceipts),
     messages: audienciaO(p.messages, d.messages),
     groupAdd: audienciaO(p.groupAdd, d.groupAdd),
@@ -171,13 +237,6 @@ export function isMutedNow(
 }
 
 export const MAX_PINNED_CHATS = 3;
-
-/** "1990-03-14" → "03-14" (el año nunca sale). */
-export function birthdayDayMonth(birthday: string | null): string | null {
-  if (!birthday) return null;
-  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(birthday);
-  return m ? `${m[1]}-${m[2]}` : null;
-}
 
 /* ─────────────────── Preferencias de notificación ─────────────────── */
 

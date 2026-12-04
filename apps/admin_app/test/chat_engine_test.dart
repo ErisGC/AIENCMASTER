@@ -1,7 +1,10 @@
 // Chat cifrado de punta a punta entre "teléfonos" simulados contra la API
-// local. Necesita la API en marcha y un código de ingreso:
+// local. Necesita la API en marcha, el área de miembros en la etapa 4 y una
+// invitación personal por teléfono (siete en total), como "correo|código"
+// separadas por comas:
 //   flutter test test/chat_engine_test.dart --dart-define=AIENC_API_BASE_URL=http://localhost:3001 \
-//     --dart-define=CODIGO_PRUEBA=XXXX-XXXX-XXXX
+//     --dart-define=INVITACIONES_PRUEBA=ana@prueba.co|XXXX-XXXX-XXXX,beto@prueba.co|YYYY-YYYY-YYYY,...
+// Sin las siete invitaciones, las pruebas se saltan.
 @Tags(['api'])
 library;
 
@@ -12,7 +15,16 @@ import 'package:admin_app/member/chat/chat_storage.dart';
 import 'package:admin_app/member/member_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const codigo = String.fromEnvironment('CODIGO_PRUEBA');
+const _invitaciones = String.fromEnvironment('INVITACIONES_PRUEBA');
+
+/// Las invitaciones que quedan por usar, en orden: cada teléfono toma una.
+final _pendientes = [
+  for (final par in _invitaciones.split(','))
+    if (par.contains('|')) (correo: par.split('|').first.trim(), codigo: par.split('|').last.trim()),
+];
+
+/// Sin las siete invitaciones no hay con qué registrar los teléfonos.
+final _saltar = _pendientes.length < 7 ? 'Necesita la API local e INVITACIONES_PRUEBA (ver arriba).' : null;
 
 class Telefono {
   Telefono(this.nombre, this.api, this.id, this.motor);
@@ -24,13 +36,14 @@ class Telefono {
   static Future<Telefono> nuevo(String nombre, Directory base) async {
     final api = await MemberApi.create();
     final sufijo = DateTime.now().microsecondsSinceEpoch;
+    final inv = _pendientes.removeAt(0);
     final r = await api.post<Map<String, dynamic>>('/m/auth/register', {
       'displayName': nombre,
-      'email': '${nombre.toLowerCase()}$sufijo@prueba.co',
+      'email': inv.correo,
       'password': 'Clave2026segura',
       'adult': true,
       'acceptTerms': true,
-      'code': codigo,
+      'code': inv.codigo,
     });
     await api.setToken(r['token'] as String);
     final id = (r['member'] as Map)['id'] as String;
@@ -104,7 +117,7 @@ void main() {
     expect(n1, n2);
     ana.motor.detener();
     beto.motor.detener();
-  }, timeout: const Timeout(Duration(minutes: 3)));
+  }, skip: _saltar, timeout: const Timeout(Duration(minutes: 3)));
 
   test('si los dos escriben por primera vez al mismo tiempo, igual se entienden', () async {
     final dani = await Telefono.nuevo('Dani', base);
@@ -126,7 +139,7 @@ void main() {
     expect(eva.motor.mensajesCargados(chat).where((m) => m.tipo == 'error'), isEmpty);
     dani.motor.detener();
     eva.motor.detener();
-  }, timeout: const Timeout(Duration(minutes: 3)));
+  }, skip: _saltar, timeout: const Timeout(Duration(minutes: 3)));
 
   test('grupo de tres, mensajes desconectado y respaldo con PIN', () async {
     final fer = await Telefono.nuevo('Fer', base);
@@ -166,5 +179,5 @@ void main() {
     fer.motor.detener();
     gabi.motor.detener();
     motorHugo2.detener();
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, skip: _saltar, timeout: const Timeout(Duration(minutes: 4)));
 }

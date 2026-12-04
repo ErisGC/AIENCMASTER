@@ -4,7 +4,9 @@ import {
   MAX_PINNED_CHATS,
   MUTE_DURATIONS,
   audienceAllows,
-  birthdayDayMonth,
+  correoOculto,
+  esEtapa,
+  funcionesDeEtapa,
   canAddToGroup,
   canMemberSeePost,
   canStartChat,
@@ -32,20 +34,23 @@ describe("privacidad", () => {
     expect(effectivePrivacy({ phone: "EVERYONE", email: "x" })).toEqual({
       phone: "EVERYONE",
       email: "NOBODY",
-      birthday: true,
       readReceipts: true,
       messages: "EVERYONE",
       groupAdd: "EVERYONE",
-      directory: true,
+      directory: false,
     });
   });
 
-  it("sin nada guardado da los valores por defecto (todos abiertos)", () => {
+  it("sin nada guardado no se muestra nada en el directorio", () => {
     expect(effectivePrivacy(null)).toEqual(DEFAULT_PRIVACY);
     expect(effectivePrivacy("basura")).toEqual(DEFAULT_PRIVACY);
-    expect(DEFAULT_PRIVACY.messages).toBe("EVERYONE");
-    expect(DEFAULT_PRIVACY.groupAdd).toBe("EVERYONE");
-    expect(DEFAULT_PRIVACY.directory).toBe(true);
+    expect(DEFAULT_PRIVACY.directory).toBe(false);
+    expect(DEFAULT_PRIVACY.phone).toBe("NOBODY");
+    expect(DEFAULT_PRIVACY.email).toBe("NOBODY");
+  });
+
+  it("el cumpleaños ya no se guarda (no hace falta para el área)", () => {
+    expect(effectivePrivacy({ birthday: true })).not.toHaveProperty("birthday");
   });
 
   it("guarda mensajes, grupos y directorio y descarta valores inválidos", () => {
@@ -69,7 +74,7 @@ describe("privacidad", () => {
     expect(raro).toMatchObject({
       messages: "EVERYONE",
       groupAdd: "EVERYONE",
-      directory: true,
+      directory: false,
     });
     expect(raro).not.toHaveProperty("otraCosa");
   });
@@ -82,9 +87,39 @@ describe("privacidad", () => {
     expect(audienceAllows("EVERYONE", false, false)).toBe(true);
   });
 
-  it("el cumpleaños nunca muestra el año", () => {
-    expect(birthdayDayMonth("1988-03-14")).toBe("03-14");
-    expect(birthdayDayMonth(null)).toBeNull();
+});
+
+describe("etapas del área de miembros", () => {
+  it("la etapa 1 solo abre el área básica y el directorio voluntario", () => {
+    expect(funcionesDeEtapa(1)).toEqual({
+      directorio: true,
+      denunciasYBloqueos: false,
+      muroYOracion: false,
+      gruposDelChat: false,
+      mensajesPrivados: false,
+    });
+  });
+
+  it("cada etapa suma lo suyo a lo anterior", () => {
+    expect(funcionesDeEtapa(2)).toMatchObject({ denunciasYBloqueos: true, muroYOracion: false });
+    expect(funcionesDeEtapa(3)).toMatchObject({
+      denunciasYBloqueos: true,
+      muroYOracion: true,
+      gruposDelChat: true,
+      mensajesPrivados: false,
+    });
+    expect(Object.values(funcionesDeEtapa(4)).every(Boolean)).toBe(true);
+  });
+
+  it("solo hay cuatro etapas", () => {
+    expect([0, 1, 2, 3, 4, 5, "3", null].map(esEtapa)).toEqual([
+      false, true, true, true, true, false, false, false,
+    ]);
+  });
+
+  it("la invitación muestra solo una pista del correo", () => {
+    expect(correoOculto("juana.perez@gmail.com")).toBe("ju•••@gmail.com");
+    expect(correoOculto("a@x.co")).toBe("a•••@x.co");
   });
 });
 

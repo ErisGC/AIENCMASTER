@@ -5,6 +5,7 @@ import { AdminSecurityModule } from "../admin-security/admin-security.module";
 import { Church } from "../churches/church.entity";
 import { CloudinaryModule } from "../cloudinary/cloudinary.module";
 import { AdminMembersService } from "./admin-members.service";
+import { AreaMiembrosService, EtapaGuard } from "./area-miembros";
 import { ChatController } from "./chat.controller";
 import { ChatHub, ChatService } from "./chat.service";
 import { FeedService } from "./feed.service";
@@ -22,6 +23,7 @@ import {
 } from "./members.controllers";
 import {
   Member,
+  MemberAreaSettings,
   MemberBlock,
   MemberComment,
   MemberJoinCode,
@@ -54,6 +56,7 @@ import { MembersService } from "./members.service";
       MemberComment,
       MemberReport,
       MemberBlock,
+      MemberAreaSettings,
       Church,
     ]),
     AdminSecurityModule,
@@ -77,6 +80,8 @@ import { MembersService } from "./members.service";
     AdminMembersService,
     ChatHub,
     ChatService,
+    AreaMiembrosService,
+    EtapaGuard,
   ],
   exports: [
     MemberNotificationsService,
@@ -84,6 +89,7 @@ import { MembersService } from "./members.service";
     MemberAuthGuard,
     MemberRateLimitService,
     MembersService,
+    AreaMiembrosService,
   ],
 })
 export class MembersModule {}

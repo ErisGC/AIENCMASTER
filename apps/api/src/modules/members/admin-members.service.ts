@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -8,7 +9,10 @@ import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
 import { DataSource, Repository } from "typeorm";
 
 import type { AuthenticatedAdminContext } from "../admin-security/admin-security.types";
-import { ChurchPermission } from "../admin-security/permissions/permission.enums";
+import {
+  ChurchPermission,
+  GlobalPermission,
+} from "../admin-security/permissions/permission.enums";
 import { PermissionsService } from "../admin-security/permissions/permissions.service";
 import { DURACION_CLAVE_TEMPORAL_MS, MemberAuthService } from "./member-auth";
 import { MemberNotificationsService } from "./member-notifications.service";
@@ -29,6 +33,7 @@ import { filas } from "./members.db";
 import {
   newJoinCode,
   newTemporaryPassword,
+  normalizeEmail,
   sha256,
   summaryOf,
 } from "./members.rules";
@@ -36,8 +41,9 @@ import {
 type Fila = Record<string, unknown>;
 
 /**
- * Lo que hacen los administradores con los hermanos: aprobar solicitudes,
- * entregar códigos, aprobar oraciones urgentes y moderar. Cada quien solo
+ * Lo que hacen los administradores con los hermanos: invitar (solo la
+ * Secretaría General), suspender y reactivar, restablecer contraseñas,
+ * aprobar oraciones urgentes y moderar. Cada quien solo
  * sobre las iglesias en las que tiene el permiso "Gestionar hermanos" (la
  * cuenta principal, sobre todas).
  */
@@ -228,53 +234,95 @@ export class AdminMembersService {
     return { temporaryPassword: temporal };
   }
 
-  private async nombreDeIglesia(churchId: string) {
+  private async nombreDeIglesia(churchId: string, soloActiva = false) {
     const [c] = await filas<{ name: string }>(
       this.db,
-      `SELECT name FROM churches WHERE id = $1`,
+      soloActiva
+        ? `SELECT name FROM churches WHERE id = $1 AND "isActive"`
+        : `SELECT name FROM churches WHERE id = $1`,
       [churchId],
     );
     return c?.name ?? null;
   }
 
-  /* ───────────────────────── Códigos ───────────────────────── */
+  /* ───────────────────────── Invitaciones ───────────────────────── */
 
-  async listCodes(actor: AuthenticatedAdminContext, churchId?: string) {
+  /**
+   * Las invitaciones las envía la Secretaría General: la cuenta principal o
+   * quien tenga el permiso «Invitar al área de miembros». Las iglesias mandan
+   * su lista de miembros activos; aquí no se crean cuentas por iglesia.
+   */
+  private assertPuedeInvitar(actor: AuthenticatedAdminContext) {
+    if (
+      !this.permissions.hasGlobalPermission(
+        actor.account,
+        GlobalPermission.INVITE_MEMBERS,
+      )
+    ) {
+      throw new ForbiddenException(
+        "Las invitaciones las envía la Secretaría General (permiso «Invitar al área de miembros»).",
+      );
+    }
+  }
+
+  async listInvitations(actor: AuthenticatedAdminContext, churchId?: string) {
+    this.assertPuedeInvitar(actor);
     const p: unknown[] = [];
-    let where = await this.scopeSql(actor, `k."churchId"`, p);
+    let where = `k.email IS NOT NULL`;
     if (churchId) {
       p.push(churchId);
       where += ` AND k."churchId" = $${p.length}`;
     }
     return filas<Fila>(
       this.db,
-      `SELECT k.id, k."churchId", c.name AS "churchName", k.hint, k.label, k."maxUses", k.uses,
+      `SELECT k.id, k."churchId", c.name AS "churchName", k."displayName", k.email, k.hint,
               k."expiresAt", k."revokedAt", k."createdAt",
-              (k."revokedAt" IS NULL AND k."expiresAt" > now() AND k.uses < k."maxUses") AS active
+              CASE WHEN k.uses >= k."maxUses" THEN 'USADA'
+                   WHEN k."revokedAt" IS NOT NULL THEN 'REVOCADA'
+                   WHEN k."expiresAt" <= now() THEN 'VENCIDA'
+                   ELSE 'ACTIVA' END AS estado
          FROM member_join_codes k JOIN churches c ON c.id = k."churchId"
-        WHERE ${where} ORDER BY k."createdAt" DESC LIMIT 200`,
+        WHERE ${where} ORDER BY k."createdAt" DESC LIMIT 300`,
       p,
     );
   }
 
-  async createCode(
+  async createInvitation(
     actor: AuthenticatedAdminContext,
     input: {
       churchId: string;
-      label?: string;
-      maxUses: number;
+      displayName: string;
+      email: string;
       expiresInDays: number;
     },
   ) {
-    await this.assertChurch(actor, input.churchId);
+    this.assertPuedeInvitar(actor);
+    const iglesia = await this.nombreDeIglesia(input.churchId, true);
+    if (!iglesia) {
+      throw new BadRequestException("Esa iglesia no existe o no está activa.");
+    }
+    const email = normalizeEmail(input.email);
+    if (await this.members.exist({ where: { email } })) {
+      throw new ConflictException(
+        "Ya hay una cuenta con ese correo. Si olvidó la contraseña, restablézcala desde la lista de hermanos.",
+      );
+    }
+    // Una sola invitación viva por correo: la nueva reemplaza a la anterior.
+    await this.db.query(
+      `UPDATE member_join_codes SET "revokedAt" = now()
+        WHERE email = $1 AND "revokedAt" IS NULL AND uses < "maxUses"`,
+      [email],
+    );
     const code = newJoinCode();
     const saved = await this.codes.save(
       this.codes.create({
         churchId: input.churchId,
         codeHash: sha256(code),
         hint: code.slice(-4),
-        label: input.label?.trim() ?? "",
-        maxUses: input.maxUses,
+        label: "",
+        displayName: input.displayName.trim(),
+        email,
+        maxUses: 1,
         expiresAt: new Date(
           Date.now() + input.expiresInDays * 24 * 60 * 60 * 1000,
         ),
@@ -287,14 +335,16 @@ export class AdminMembersService {
       id: saved.id,
       code,
       expiresAt: saved.expiresAt,
-      maxUses: saved.maxUses,
+      displayName: saved.displayName,
+      email,
+      churchName: iglesia,
     };
   }
 
-  async revokeCode(actor: AuthenticatedAdminContext, id: string) {
+  async revokeInvitation(actor: AuthenticatedAdminContext, id: string) {
+    this.assertPuedeInvitar(actor);
     const k = await this.codes.findOne({ where: { id } });
-    if (!k) throw new NotFoundException("Ese código no existe.");
-    await this.assertChurch(actor, k.churchId);
+    if (!k) throw new NotFoundException("Esa invitación no existe.");
     await this.codes.update(id, { revokedAt: new Date() });
   }
 

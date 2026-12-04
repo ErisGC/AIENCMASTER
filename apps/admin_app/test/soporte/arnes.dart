@@ -210,6 +210,32 @@ Future<void> prepararApp({
   Sincronia.reintentosRed = const [Duration(milliseconds: 50), Duration(milliseconds: 50)];
 }
 
+/// La etapa del área de miembros con todo abierto (como llega en /m/me). Las
+/// pruebas de funciones de las etapas 2 a 4 la usan; las de etapas piden la
+/// suya con [areaEnEtapa].
+const areaAbierta = {
+  'etapa': 4,
+  'funciones': {
+    'directorio': true,
+    'denunciasYBloqueos': true,
+    'muroYOracion': true,
+    'gruposDelChat': true,
+    'mensajesPrivados': true,
+  },
+};
+
+/// La etapa [n] con lo que habilita (la misma tabla del servidor).
+Map<String, dynamic> areaEnEtapa(int n) => {
+      'etapa': n,
+      'funciones': {
+        'directorio': n >= 1,
+        'denunciasYBloqueos': n >= 2,
+        'muroYOracion': n >= 3,
+        'gruposDelChat': n >= 3,
+        'mensajesPrivados': n >= 4,
+      },
+    };
+
 /// Entra al modo administración con [cuenta] (sin pasar por el servidor).
 Future<void> entrarComoAdmin([AdminAccount? cuenta]) async {
   final c = cuenta ?? cuentaDePrueba();

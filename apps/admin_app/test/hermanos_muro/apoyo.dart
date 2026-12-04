@@ -40,6 +40,7 @@ Future<void> prepararHermano(ServidorFalso admin, ServidorFalso hermano) async {
     'churchId': miIglesia,
     'churchName': 'Betania',
     'status': 'ACTIVE',
+    'area': areaAbierta,
   });
   await CacheLocal.hermano.olvidar();
 }
@@ -168,8 +169,6 @@ Map<String, dynamic> hermanoJson(
   bool canMessage = true,
   bool mutedByMe = false,
   String? telefono,
-  String? birthday,
-  int? daysUntil,
 }) =>
     {
       'id': id,
@@ -180,12 +179,10 @@ Map<String, dynamic> hermanoJson(
       'churchName': iglesia,
       'phone': telefono,
       'email': null,
-      'birthday': birthday,
       'blockedByMe': false,
       'mutedByMe': mutedByMe,
       'canMessage': canMessage,
       'canAddToGroup': true,
-      'daysUntil': ?daysUntil,
     };
 
 Map<String, dynamic> pagina(List<Map<String, dynamic>> items, {bool hasMore = false}) => {'items': items, 'hasMore': hasMore};

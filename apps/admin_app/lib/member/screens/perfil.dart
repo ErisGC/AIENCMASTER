@@ -22,7 +22,6 @@ import '../member_session.dart';
 import '../member_widgets.dart';
 import 'ajustes_comunes.dart';
 import 'entrada.dart' show problemaDeClave;
-import 'hermanos.dart';
 
 /* ───────────────────────── Pestaña "Yo" ───────────────────────── */
 
@@ -58,6 +57,7 @@ class MeTab extends StatelessWidget {
       builder: (context, _) {
         final yo = Locator.member.yo;
         if (yo == null) return const SizedBox.shrink();
+        final area = yo.area;
         return ListView(
           padding: const EdgeInsets.only(bottom: 90),
           children: [
@@ -102,33 +102,42 @@ class MeTab extends StatelessWidget {
                 child: Text(yo.bio!, textAlign: TextAlign.center, style: TextStyle(color: GemPalette.textPrimary, height: 1.4)),
               ),
             const SizedBox(height: 14),
-            Center(
-              child: OutlinedButton.icon(
-                onPressed: () => context.push('/m/hermano/${yo.id}'),
-                icon: const Icon(Icons.grid_view_rounded),
-                label: const Text('Ver mis publicaciones'),
+            if (area.muroYOracion)
+              Center(
+                child: OutlinedButton.icon(
+                  onPressed: () => context.push('/m/hermano/${yo.id}'),
+                  icon: const Icon(Icons.grid_view_rounded),
+                  label: const Text('Ver mis publicaciones'),
+                ),
               ),
-            ),
             const SizedBox(height: 12),
             _Grupo('Ajustes', [
               _Fila(Icons.palette_outlined, 'Apariencia', 'Tema, colores, letra y con qué pestaña abre', '/m/ajustes/apariencia'),
               _Fila(Icons.notifications_none_rounded, 'Notificaciones', 'Qué te avisamos y en qué horario', '/m/ajustes/notificaciones'),
-              _Fila(Icons.forum_outlined, 'Chats', 'Enter, sonidos, fotos, notas de voz y fondo', '/m/ajustes/chats'),
+              if (area.chat)
+                _Fila(Icons.forum_outlined, 'Chats', 'Enter, sonidos, fotos, notas de voz y fondo', '/m/ajustes/chats'),
               _Fila(Icons.data_usage_rounded, 'Datos y almacenamiento', 'Ahorro de datos y espacio usado', '/m/ajustes/datos'),
             ]),
             _Grupo('Privacidad y seguridad', [
-              _Fila(Icons.shield_outlined, 'Privacidad', 'Quién ve tus datos, quién te escribe y te añade a grupos', '/m/ajustes/privacidad'),
+              _Fila(
+                Icons.shield_outlined,
+                'Privacidad',
+                area.chat ? 'Quién ve tus datos, quién te escribe y te añade a grupos' : 'Si apareces en el directorio y quién ve tus datos',
+                '/m/ajustes/privacidad',
+              ),
               _Fila(
                 Icons.lock_outline_rounded,
                 'Seguridad',
                 Ajustes.I.bloqueoHermanos ? 'Bloqueo activado y sesiones abiertas' : 'Bloqueo de la app y sesiones abiertas',
                 '/m/ajustes/seguridad',
               ),
-              _Fila(Icons.block_rounded, 'Personas bloqueadas', null, '/m/ajustes/bloqueados'),
-              _Fila(Icons.volume_off_outlined, 'Personas silenciadas', 'No ves sus publicaciones en el muro', '/m/ajustes/silenciados'),
+              if (area.denunciasYBloqueos) _Fila(Icons.block_rounded, 'Personas bloqueadas', null, '/m/ajustes/bloqueados'),
+              if (area.muroYOracion)
+                _Fila(Icons.volume_off_outlined, 'Personas silenciadas', 'No ves sus publicaciones en el muro', '/m/ajustes/silenciados'),
             ]),
             _Grupo('Tu cuenta', [
-              _Fila(Icons.cloud_sync_outlined, 'Copia de seguridad del chat', 'Cifrada con una clave que solo tú sabes', '/m/ajustes/respaldo'),
+              if (area.chat)
+                _Fila(Icons.cloud_sync_outlined, 'Copia de seguridad del chat', 'Cifrada con una clave que solo tú sabes', '/m/ajustes/respaldo'),
               _Fila(Icons.manage_accounts_outlined, 'Cuenta', 'Contraseña, cerrar sesión, borrar la cuenta', '/m/ajustes/cuenta'),
               ListTile(
                 leading: const Icon(Icons.restart_alt_rounded),
@@ -329,12 +338,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         'displayName': _yo?.displayName ?? '',
         'bio': _yo?.bio,
         'phone': _yo?.phone,
-        'birthday': _yo?.birthday,
       };
   late final _nombre = TextEditingController(text: _inicial['displayName'] as String? ?? '');
   late final _bio = TextEditingController(text: _inicial['bio'] as String? ?? '');
   late final _tel = TextEditingController(text: _inicial['phone'] as String? ?? '');
-  late String? _cumple = _inicial['birthday'] as String?;
   String? _errNombre;
   String? _errTel;
 
@@ -382,20 +389,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     unawaited(subirFotoPerfil(f));
   }
 
-  Future<void> _elegirCumple() async {
-    final inicial = DateTime.tryParse(_cumple ?? '') ?? DateTime(1990, 1, 1);
-    final d = await showDatePicker(
-      context: context,
-      initialDate: inicial,
-      firstDate: DateTime(1920),
-      lastDate: DateTime.now(),
-      helpText: 'Tu cumpleaños (el año no se muestra)',
-    );
-    if (d != null && mounted) {
-      setState(() => _cumple = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}');
-    }
-  }
-
   /// Validación local (la misma que hace el servidor), para no cerrar el
   /// editor con algo que de seguro va a rechazar.
   bool _validar() {
@@ -418,7 +411,6 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       'displayName': _nombre.text.trim(),
       'bio': _bio.text.trim().isEmpty ? null : _bio.text.trim(),
       'phone': _tel.text.trim().isEmpty ? null : _tel.text.trim(),
-      'birthday': _cumple,
     };
     final actual = Locator.member.yoJson ?? const <String, dynamic>{};
     final cambios = <String, dynamic>{
@@ -484,21 +476,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           TextField(
             controller: _tel,
             keyboardType: TextInputType.phone,
-            decoration: InputDecoration(labelText: 'Celular', errorText: _errTel),
+            decoration: InputDecoration(
+              labelText: 'Celular (opcional)',
+              errorText: _errTel,
+              helperText: 'Nadie lo ve hasta que tú lo decidas en Privacidad.',
+            ),
             onChanged: (_) {
               if (_errTel != null) setState(() => _errTel = null);
             },
-          ),
-          const SizedBox(height: 14),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.cake_outlined),
-            title: const Text('Cumpleaños'),
-            subtitle: Text(_cumple == null || _cumple!.length < 10 ? 'Sin fecha' : cumpleTexto(_cumple!.substring(5))),
-            trailing: _cumple == null
-                ? null
-                : IconButton(tooltip: 'Quitar', icon: const Icon(Icons.close_rounded), onPressed: () => setState(() => _cumple = null)),
-            onTap: _elegirCumple,
           ),
         ],
       ),
@@ -666,6 +651,7 @@ class PrivacyScreen extends StatelessWidget {
       listenable: Locator.member,
       builder: (context, _) {
         final p = Locator.member.yo?.privacy;
+        final area = Locator.member.yo?.area ?? const AreaMiembros.cerrada();
         return Scaffold(
           appBar: AppBar(title: const Text('Privacidad')),
           body: p == null
@@ -677,41 +663,39 @@ class PrivacyScreen extends StatelessWidget {
                     SwitchListTile(
                       title: const Text('Aparecer en el directorio'),
                       subtitle: const Text(
-                        'Si lo apagas, no sales en la lista de hermanos ni en los cumpleaños. '
-                        'Quien ya habla contigo puede seguir viendo tu perfil.',
+                        'Es voluntario y viene apagado: mientras no lo prendas, los demás no ven nada tuyo. '
+                        'Si lo prendes, ven tu nombre, tu iglesia, tu foto y tu presentación.',
                       ),
                       value: p.directory,
                       onChanged: (v) => f.cambiar(['directory'], v, queFallo: 'No se cambió si apareces en el directorio'),
                     ),
                     _audiencia('Mi celular', p.phone, 'phone', queFallo: 'No se cambió quién ve tu celular'),
                     _audiencia('Mi correo', p.email, 'email', queFallo: 'No se cambió quién ve tu correo'),
-                    SwitchListTile(
-                      title: const Text('Mostrar mi cumpleaños'),
-                      subtitle: const Text('Solo día y mes, nunca el año.'),
-                      value: p.birthday,
-                      onChanged: (v) => f.cambiar(['birthday'], v, queFallo: 'No se cambió si se ve tu cumpleaños'),
-                    ),
-                    const SeccionAjustes('Mensajes y grupos'),
-                    _audiencia(
-                      'Quién puede escribirme',
-                      p.messages,
-                      'messages',
-                      textos: _escribir,
-                      ayuda: 'Las conversaciones que ya tienes siguen igual.',
-                      queFallo: 'No se cambió quién puede escribirte',
-                    ),
-                    _audiencia(
-                      'Quién puede añadirme a grupos',
-                      p.groupAdd,
-                      'groupAdd',
-                      queFallo: 'No se cambió quién puede añadirte a grupos',
-                    ),
-                    SwitchListTile(
-                      title: const Text('Confirmaciones de lectura'),
-                      subtitle: const Text('Si las apagas, los demás no ven cuándo lees y tú tampoco ves cuándo leen lo tuyo.'),
-                      value: p.readReceipts,
-                      onChanged: (v) => f.cambiar(['readReceipts'], v, queFallo: 'No se cambiaron las confirmaciones de lectura'),
-                    ),
+                    if (area.chat) ...[
+                      const SeccionAjustes('Mensajes y grupos'),
+                      if (area.mensajesPrivados)
+                        _audiencia(
+                          'Quién puede escribirme',
+                          p.messages,
+                          'messages',
+                          textos: _escribir,
+                          ayuda: 'Las conversaciones que ya tienes siguen igual.',
+                          queFallo: 'No se cambió quién puede escribirte',
+                        ),
+                      if (area.gruposDelChat)
+                        _audiencia(
+                          'Quién puede añadirme a grupos',
+                          p.groupAdd,
+                          'groupAdd',
+                          queFallo: 'No se cambió quién puede añadirte a grupos',
+                        ),
+                      SwitchListTile(
+                        title: const Text('Confirmaciones de lectura'),
+                        subtitle: const Text('Si las apagas, los demás no ven cuándo lees y tú tampoco ves cuándo leen lo tuyo.'),
+                        value: p.readReceipts,
+                        onChanged: (v) => f.cambiar(['readReceipts'], v, queFallo: 'No se cambiaron las confirmaciones de lectura'),
+                      ),
+                    ],
                   ],
                 ),
         );

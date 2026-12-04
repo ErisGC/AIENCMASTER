@@ -11,6 +11,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from "@nestjs/common";
 import { InjectDataSource } from "@nestjs/typeorm";
 import { Observable, Subject } from "rxjs";
@@ -27,6 +28,7 @@ import {
   publicIdDeArchivo,
   urlFirmadaDelChat,
 } from "./chat-media";
+import { AreaMiembrosService } from "./area-miembros";
 import { MemberNotificationsService } from "./member-notifications.service";
 import { Member } from "./members.entities";
 import { esDuplicado, filas, filasEn } from "./members.db";
@@ -164,6 +166,7 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     private readonly hub: ChatHub,
     private readonly notifications: MemberNotificationsService,
     private readonly cloudinary: CloudinaryService,
+    @Optional() private readonly area?: AreaMiembrosService,
   ) {}
 
   onModuleInit() {
@@ -849,6 +852,9 @@ export class ChatService implements OnModuleInit, OnModuleDestroy {
     // revisaba al abrirlo, y quien fue bloqueado seguía escribiendo (con push
     // y todo). Se revisa antes de guardar nada.
     if (yo.kind === "DIRECT") {
+      // Los mensajes privados son de la etapa 4: si la Junta los vuelve a
+      // cerrar, los chats directos que ya existían tampoco reciben más.
+      await this.area?.exigir("mensajesPrivados");
       const otro = await this.otroDelDirecto(chatId, me.id);
       if (otro && (await this.hayBloqueo(me.id, otro)))
         throw new ForbiddenException("No puedes escribirle a esa persona.");

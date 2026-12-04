@@ -9,6 +9,7 @@ enum GlobalPermission {
   MANAGE_ADMINS,
   VIEW_ALL_REPORTS,
   MANAGE_GLOBAL_EVENTS,
+  INVITE_MEMBERS,
 }
 
 enum ChurchPermission {

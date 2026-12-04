@@ -523,28 +523,33 @@ void avisarOmitidos(int n) {
 /* ───────────────────────── Nuevo chat / grupo ───────────────────────── */
 
 Future<void> nuevoChat(BuildContext context) async {
+  final area = Locator.member.yo?.area ?? const AreaMiembros.cerrada();
   final r = await showModalBottomSheet<String>(
     context: context,
     showDragHandle: true,
     builder: (c) => SafeArea(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(
-          leading: const CircleAvatar(child: Icon(Icons.person_rounded)),
-          title: const Text('Mensaje a un hermano'),
-          onTap: () => Navigator.pop(c, 'directo'),
-        ),
-        ListTile(
-          leading: const CircleAvatar(child: Icon(Icons.groups_rounded)),
-          title: const Text('Nuevo grupo'),
-          subtitle: const Text('Todos escriben'),
-          onTap: () => Navigator.pop(c, 'grupo'),
-        ),
-        ListTile(
-          leading: const CircleAvatar(child: Icon(Icons.campaign_rounded)),
-          title: const Text('Nuevo canal'),
-          subtitle: const Text('Solo los administradores publican; los demás leen'),
-          onTap: () => Navigator.pop(c, 'canal'),
-        ),
+        if (area.mensajesPrivados)
+          ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.person_rounded)),
+            title: const Text('Mensaje a un hermano'),
+            onTap: () => Navigator.pop(c, 'directo'),
+          ),
+        if (area.gruposDelChat) ...[
+          ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.groups_rounded)),
+            title: const Text('Nuevo grupo'),
+            subtitle: const Text('Todos escriben'),
+            onTap: () => Navigator.pop(c, 'grupo'),
+          ),
+          ListTile(
+            leading: const CircleAvatar(child: Icon(Icons.campaign_rounded)),
+            title: const Text('Nuevo canal'),
+            subtitle: const Text('Solo los administradores publican; los demás leen'),
+            onTap: () => Navigator.pop(c, 'canal'),
+          ),
+        ],
+        const AvisoNoEsCanalFormal(),
       ]),
     ),
   );

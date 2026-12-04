@@ -123,15 +123,14 @@ class MemberService {
 
   /* ───────────── Entrada ───────────── */
 
-  Future<List<IglesiaBreve>> churches() async {
-    final l = await api.get<List<dynamic>>('/m/auth/churches');
-    return l.map((e) => IglesiaBreve.fromJson((e as Map).cast<String, dynamic>())).toList();
-  }
+  /// Revisa una invitación personal: de qué iglesia es y a nombre de quién.
+  Future<Invitacion> checkCode(String code) async => Invitacion.fromJson(
+        await api.post<Map<String, dynamic>>('/m/auth/check-code', {'code': code}),
+      );
 
-  Future<({String churchId, String churchName})> checkCode(String code) async {
-    final r = await api.post<Map<String, dynamic>>('/m/auth/check-code', {'code': code});
-    return (churchId: r['churchId'] as String, churchName: r['churchName'] as String? ?? '');
-  }
+  /// Etapa vigente del área (también llega con la cuenta en /m/me).
+  Future<AreaMiembros> area() async =>
+      AreaMiembros.fromJson(await api.get<Map<String, dynamic>>('/m/me/area'));
 
   /* ───────────── Memoria local (lecturas compuestas) ───────────── */
 
@@ -312,14 +311,6 @@ class MemberService {
     );
     return _hermanos(r);
   }
-
-  Future<List<Hermano>> birthdays({int days = 30, void Function(List<Hermano>)? enCache}) async => _lista(
-        await api.get<List<dynamic>>(
-          '/m/birthdays',
-          query: {'days': days},
-          enCache: enCache == null ? null : (g) => enCache(_lista(g)),
-        ),
-      );
 
   Future<Hermano> profile(String id, {void Function(Hermano)? enCache}) async => Hermano.fromJson(
         await api.get<Map<String, dynamic>>(

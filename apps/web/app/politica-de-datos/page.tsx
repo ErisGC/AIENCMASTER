@@ -90,6 +90,40 @@ export default function PoliticaDeDatosPage() {
             comunicarse con ellos.
           </li>
         </ul>
+
+        <h3 id="area-de-miembros">Área de miembros</h3>
+        <ul>
+          <li>
+            Se entra solo por invitación personal de la Secretaría General, a
+            partir de la lista de miembros activos que envía cada iglesia. Al
+            aceptarla, la persona crea su contraseña y autoriza el tratamiento
+            de sus datos; queda constancia de la fecha y del texto que aceptó.
+            Por ahora solo entran mayores de 18 años.
+          </li>
+          <li>
+            Se piden solo el nombre, el correo y la iglesia y, si la persona
+            quiere, su teléfono. No se piden cédula, dirección ni datos de
+            salud. Sirven para dar acceso al área y a sus contenidos.
+          </li>
+          <li>
+            El directorio es voluntario: por defecto no se muestra nada, y cada
+            miembro elige si aparece y qué datos suyos ven los demás.
+          </li>
+          <li>
+            Para corregir o borrar sus datos, o cambiar el correo de la cuenta,
+            escriba al correo oficial; la Secretaría lo verifica con la iglesia
+            antes de hacerlo.
+          </li>
+          <li>
+            Si la persona se retira o su iglesia deja de pertenecer a la AIENC,
+            la cuenta se desactiva. Desactivarla no borra lo que haya publicado;
+            la Junta decide qué se conserva.
+          </li>
+          <li>
+            Los comentarios y mensajes del área no son un canal formal: las
+            solicitudes formales se envían al correo oficial.
+          </li>
+        </ul>
       </section>
 
       <section className={styles.card}>

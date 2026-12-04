@@ -86,12 +86,10 @@ extension CopiaHermano on Hermano {
         churchName: churchName,
         phone: phone,
         email: email,
-        birthday: birthday,
         blockedByMe: blockedByMe ?? this.blockedByMe,
         mutedByMe: mutedByMe ?? this.mutedByMe,
         canMessage: canMessage,
         canAddToGroup: canAddToGroup,
-        daysUntil: daysUntil,
       );
 }
 

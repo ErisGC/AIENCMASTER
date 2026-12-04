@@ -26,18 +26,42 @@ export interface MembersSummary {
   active: number;
 }
 
-export interface JoinCode {
+/** Invitación personal al área de miembros (la emite la Secretaría General). */
+export interface MemberInvitation {
   id: string;
   churchId: string;
   churchName: string;
+  displayName: string;
+  email: string;
   hint: string;
-  label: string;
-  maxUses: number;
-  uses: number;
   expiresAt: string;
   revokedAt: string | null;
   createdAt: string;
-  active: boolean;
+  estado: 'ACTIVA' | 'USADA' | 'VENCIDA' | 'REVOCADA';
+}
+
+export interface NewInvitation {
+  id: string;
+  code: string;
+  expiresAt: string;
+  displayName: string;
+  email: string;
+  churchName: string;
+}
+
+export type FuncionArea =
+  | 'directorio'
+  | 'denunciasYBloqueos'
+  | 'muroYOracion'
+  | 'gruposDelChat'
+  | 'mensajesPrivados';
+
+export interface EstadoAreaPanel {
+  etapa: 1 | 2 | 3 | 4;
+  nota: string;
+  cambiadaEn: string | null;
+  funciones: Record<FuncionArea, boolean>;
+  etapas: Array<{ etapa: number; nombre: string; funciones: FuncionArea[] }>;
 }
 
 export interface AdminPost {
@@ -112,13 +136,25 @@ export const membersApi = {
     }),
   resetPassword: (id: string) =>
     req<{ temporaryPassword: string }>(`/admin/members/${id}/reset-password`, { method: 'POST' }),
-  codes: () => req<JoinCode[]>('/admin/members/codes'),
-  createCode: (input: { churchId: string; label?: string; maxUses: number; expiresInDays: number }) =>
-    req<{ id: string; code: string; expiresAt: string; maxUses: number }>('/admin/members/codes', {
+  invitations: () => req<MemberInvitation[]>('/admin/members/invitations'),
+  createInvitation: (input: {
+    churchId: string;
+    displayName: string;
+    email: string;
+    expiresInDays: number;
+  }) =>
+    req<NewInvitation>('/admin/members/invitations', {
       method: 'POST',
       body: JSON.stringify(input),
     }),
-  revokeCode: (id: string) => req<void>(`/admin/members/codes/${id}`, { method: 'DELETE' }),
+  revokeInvitation: (id: string) =>
+    req<void>(`/admin/members/invitations/${id}`, { method: 'DELETE' }),
+  area: () => req<EstadoAreaPanel>('/admin/members/area'),
+  setArea: (stage: number, note: string) =>
+    req<EstadoAreaPanel>('/admin/members/area', {
+      method: 'PUT',
+      body: JSON.stringify({ stage, note }),
+    }),
   urgent: () => req<AdminPost[]>('/admin/members/urgent'),
   decideUrgent: (id: string, approve: boolean) =>
     req<unknown>(`/admin/members/posts/${id}/urgent`, { method: 'POST', body: JSON.stringify({ approve }) }),

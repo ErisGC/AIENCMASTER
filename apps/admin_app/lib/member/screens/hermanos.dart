@@ -14,16 +14,6 @@ import '../member_widgets.dart';
 import '../muro_almacen.dart';
 import 'muro.dart';
 
-const _meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-
-/// "03-14" → "14 de mar".
-String cumpleTexto(String mmdd) {
-  final p = mmdd.split('-');
-  if (p.length != 2) return mmdd;
-  final mes = int.tryParse(p[0]) ?? 1;
-  return '${int.tryParse(p[1]) ?? p[1]} de ${_meses[(mes - 1).clamp(0, 11)]}';
-}
-
 /// Para buscar sin importar tildes ni mayúsculas, como lo hace el servidor.
 String _sinTildes(String s) {
   const de = 'áàäâãéèëêíìïîóòöôõúùüûñç';
@@ -49,7 +39,6 @@ class _DirectoryTabState extends State<DirectoryTab> {
   final _buscar = TextEditingController();
   Timer? _espera;
   final List<Hermano> _items = [];
-  List<Hermano> _cumples = const [];
   bool _soloMiIglesia = false;
   bool _cargando = true;
   bool _cargandoMas = false;
@@ -72,7 +61,6 @@ class _DirectoryTabState extends State<DirectoryTab> {
     super.initState();
     _a.addListener(_alCambiarAlmacen);
     _cargar();
-    _cargarCumples();
   }
 
   @override
@@ -90,21 +78,6 @@ class _DirectoryTabState extends State<DirectoryTab> {
 
   String? get _iglesia => _soloMiIglesia ? Locator.member.yo?.churchId : null;
   String get _clave => '${_buscar.text.trim()}|${_iglesia ?? ''}';
-
-  Future<void> _cargarCumples() async {
-    try {
-      final l = await Locator.m.birthdays(days: 14, enCache: (g) {
-        if (mounted && _cumples.isEmpty) setState(() => _cumples = g);
-      });
-      // Si la pantalla ya se cerró (por ejemplo, al cerrar la sesión), lo que
-      // llegó tarde no se guarda en la memoria del muro.
-      if (!mounted) return;
-      _a.recordarHermanos(l);
-      setState(() => _cumples = l);
-    } catch (_) {
-      // La franja de cumpleaños es un extra: si falla, queda lo último.
-    }
-  }
 
   Future<void> _cargar() async {
     final mio = ++_pedido;
@@ -180,7 +153,7 @@ class _DirectoryTabState extends State<DirectoryTab> {
     }
   }
 
-  Future<void> _refrescar() => Future.wait([_cargar(), _cargarCumples()]);
+  Future<void> _refrescar() => _cargar();
 
   void _alEscribir(String _) {
     // Lo que ya está cargado se filtra al instante; el servidor completa.
@@ -212,10 +185,6 @@ class _DirectoryTabState extends State<DirectoryTab> {
   @override
   Widget build(BuildContext context) {
     final lista = _visibles();
-    final cumples = [
-      for (final h in _cumples)
-        if (!_a.bloqueado(h.id)) h,
-    ];
     final buscando = _buscar.text.trim().isNotEmpty;
     return RefreshIndicator(
       onRefresh: _refrescar,
@@ -265,59 +234,13 @@ class _DirectoryTabState extends State<DirectoryTab> {
               ],
             ),
           ),
-          if (cumples.isNotEmpty && !buscando) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-              child: Row(
-                children: [
-                  Icon(Icons.cake_rounded, size: 18, color: GemPalette.topazText),
-                  const SizedBox(width: 6),
-                  Text('Cumpleaños de estos días',
-                      style: TextStyle(fontWeight: FontWeight.w800, color: GemPalette.textPrimary)),
-                ],
-              ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Text(
+              'Aquí aparece solo quien eligió estar en el directorio. Tú decides si apareces desde Yo, en Privacidad.',
+              style: TextStyle(color: GemPalette.textMuted, fontSize: 12.5, height: 1.4),
             ),
-            SizedBox(
-              height: 104,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                itemCount: cumples.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 12),
-                itemBuilder: (_, i) {
-                  final h = cumples[i];
-                  return InkWell(
-                    key: ValueKey(h.id),
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () => context.push('/m/hermano/${h.id}'),
-                    child: SizedBox(
-                      width: 76,
-                      child: Column(
-                        children: [
-                          Avatar(name: h.displayName, url: h.photoUrl, size: 54),
-                          const SizedBox(height: 6),
-                          Text(
-                            h.displayName.split(' ').first,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontWeight: FontWeight.w700, color: GemPalette.textPrimary),
-                          ),
-                          Text(
-                            h.daysUntil == 0 ? 'Hoy' : cumpleTexto(h.birthday ?? ''),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: h.daysUntil == 0 ? GemPalette.ruby : GemPalette.textMuted,
-                              fontWeight: h.daysUntil == 0 ? FontWeight.w800 : FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
+          ),
           const SizedBox(height: 6),
           if (_cargando && lista.isEmpty)
             const SizedBox(height: 420, child: Esqueleto(filas: 6))
@@ -417,6 +340,10 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
 
   bool get _soyYo => widget.id == Locator.member.yo?.id;
 
+  /// Etapa vigente: el muro, los mensajes privados y las denuncias llegan
+  /// después del directorio.
+  AreaMiembros get _area => Locator.member.yo?.area ?? const AreaMiembros.cerrada();
+
   @override
   void initState() {
     super.initState();
@@ -438,7 +365,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
 
   /// Perfil y publicaciones por separado: una lista lenta no detiene la
   /// cabecera.
-  Future<void> _cargar() => Future.wait([_cargarPerfil(), _cargarPosts()]);
+  Future<void> _cargar() => Future.wait([_cargarPerfil(), if (_area.muroYOracion) _cargarPosts()]);
 
   Future<void> _cargarPerfil() async {
     try {
@@ -612,7 +539,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
             else
               ..._detalles(h),
             const SizedBox(height: 18),
-            ..._publicaciones(),
+            if (_area.muroYOracion) ..._publicaciones(),
           ],
         ),
       );
@@ -622,7 +549,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       appBar: AppBar(
         title: Text(nombre ?? 'Hermano'),
         actions: [
-          if (h != null && !_soyYo && !_noEsta)
+          if (h != null && !_soyYo && !_noEsta && (_area.muroYOracion || _area.denunciasYBloqueos))
             PopupMenuButton<String>(
               tooltip: 'Opciones',
               onSelected: (v) {
@@ -631,12 +558,15 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                 if (v == 'denunciar') denunciar(context, tipo: 'MEMBER', id: h.id);
               },
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'silenciar',
-                  child: Text(_silenciado(h) ? 'Volver a ver en el muro' : 'Silenciar en el muro'),
-                ),
-                PopupMenuItem(value: 'bloquear', child: Text(_bloqueado(h) ? 'Desbloquear' : 'Bloquear')),
-                const PopupMenuItem(value: 'denunciar', child: Text('Denunciar')),
+                if (_area.muroYOracion)
+                  PopupMenuItem(
+                    value: 'silenciar',
+                    child: Text(_silenciado(h) ? 'Volver a ver en el muro' : 'Silenciar en el muro'),
+                  ),
+                if (_area.denunciasYBloqueos) ...[
+                  PopupMenuItem(value: 'bloquear', child: Text(_bloqueado(h) ? 'Desbloquear' : 'Bloquear')),
+                  const PopupMenuItem(value: 'denunciar', child: Text('Denunciar')),
+                ],
               ],
             ),
         ],
@@ -646,24 +576,13 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   }
 
   List<Widget> _detalles(Hermano h) {
-    final noMensaje = _soyYo ? null : _porQueNoMensaje(h);
+    final escribir = !_soyYo && _area.mensajesPrivados;
+    final noMensaje = escribir ? _porQueNoMensaje(h) : null;
     return [
       if (h.bio != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 12, 32, 0),
           child: Text(h.bio!, textAlign: TextAlign.center, style: TextStyle(height: 1.45, color: GemPalette.textPrimary)),
-        ),
-      if (h.birthday != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.cake_outlined, size: 16, color: GemPalette.topazText),
-              const SizedBox(width: 4),
-              Text('Cumple el ${cumpleTexto(h.birthday!)}', style: TextStyle(color: GemPalette.textMuted)),
-            ],
-          ),
         ),
       if (!_soyYo && _silenciado(h))
         Padding(
@@ -683,7 +602,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         spacing: 10,
         runSpacing: 10,
         children: [
-          if (!_soyYo)
+          if (escribir)
             FilledButton.icon(
               onPressed: noMensaje == null ? () => context.push('/m/escribir/${h.id}') : null,
               icon: const Icon(Icons.chat_bubble_rounded),

@@ -2,17 +2,18 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectDataSource, InjectRepository } from "@nestjs/typeorm";
 import { DataSource, Repository } from "typeorm";
 
 import { CloudinaryService } from "../cloudinary/cloudinary.service";
 import { Church } from "../churches/church.entity";
+import { AreaMiembrosService } from "./area-miembros";
 import { Member, MemberBlock, MemberStatus } from "./members.entities";
 import { filas, filasEn } from "./members.db";
 import {
   audienceAllows,
-  birthdayDayMonth,
   contactFlags,
   effectiveNotificationPrefs,
   effectivePrivacy,
@@ -51,7 +52,6 @@ export function publicProfileOf(
     | "churchId"
     | "phone"
     | "email"
-    | "birthday"
     | "privacy"
   >,
   churchName: string | null,
@@ -69,16 +69,18 @@ export function publicProfileOf(
     directChat: rel.directChat,
     privacy: p,
   });
+  // El directorio es voluntario: quien no eligió aparecer solo deja ver su
+  // nombre y su iglesia (por ejemplo, junto a lo que publica en un grupo).
+  const visible = self || p.directory;
   return {
     id: m.id,
     displayName: m.displayName,
-    photoUrl: m.photoUrl,
-    bio: m.bio,
+    photoUrl: visible ? m.photoUrl : null,
+    bio: visible ? m.bio : null,
     churchId: m.churchId,
     churchName,
-    phone: audienceAllows(p.phone, same, self) ? m.phone : null,
-    email: audienceAllows(p.email, same, self) ? m.email : null,
-    birthday: p.birthday || self ? birthdayDayMonth(m.birthday) : null,
+    phone: visible && audienceAllows(p.phone, same, self) ? m.phone : null,
+    email: visible && audienceAllows(p.email, same, self) ? m.email : null,
     canMessage: flags.canMessage,
     canAddToGroup: flags.canAddToGroup,
     mutedByMe: rel.mutedByMe,
@@ -97,7 +99,7 @@ const HAY_BLOQUEO = `EXISTS (SELECT 1 FROM member_blocks x
  */
 const PERFIL = `
   m.id, m."displayName", m."photoUrl", m.bio, m."churchId", m.phone, m.email,
-  m.birthday::text AS birthday, m.privacy, m.status, c.name AS "churchName",
+  m.privacy, m.status, c.name AS "churchName",
   EXISTS (SELECT 1 FROM member_mutes x WHERE x."muterId" = $1 AND x."mutedId" = m.id) AS "mutedByMe",
   ${HAY_BLOQUEO} AS blocked,
   EXISTS (SELECT 1 FROM chat_members yo_cm
@@ -107,8 +109,11 @@ const PERFIL = `
 
 type FilaPerfil = Member & Relacion & { churchName: string };
 
-/** Quien apagó "aparecer en el directorio" no sale en listas ajenas. */
-const EN_DIRECTORIO = `(m.id = $1 OR COALESCE(m.privacy->'directory', 'true'::jsonb) <> 'false'::jsonb)`;
+/**
+ * Solo sale en el directorio quien eligió aparecer: por defecto no se
+ * muestra nada (propuesta del área de miembros, 3 de diciembre de 2026).
+ */
+const EN_DIRECTORIO = `(m.id = $1 OR m.privacy->'directory' = 'true'::jsonb)`;
 
 /** Hasta dónde se puede paginar el directorio. */
 export const MAX_OFFSET_DIRECTORIO = 10_000;
@@ -125,6 +130,7 @@ export class MembersService {
     @InjectRepository(Church) private readonly churches: Repository<Church>,
     @InjectDataSource() private readonly db: DataSource,
     private readonly cloudinary: CloudinaryService,
+    @Optional() private readonly area?: AreaMiembrosService,
   ) {}
 
   async churchName(churchId: string): Promise<string | null> {
@@ -144,14 +150,18 @@ export class MembersService {
       phone: member.phone,
       bio: member.bio,
       photoUrl: member.photoUrl,
-      birthday: member.birthday,
       churchId: member.churchId,
       churchName: await this.churchName(member.churchId),
       status: member.status,
       mustChangePassword: member.mustChangePassword,
       privacy: effectivePrivacy(member.privacy),
       notificationPrefs: effectiveNotificationPrefs(member.notificationPrefs),
+      dataConsentAt: member.dataConsentAt ?? null,
+      dataConsentVersion: member.dataConsentVersion ?? null,
       createdAt: member.createdAt,
+      // La etapa del área viaja con la cuenta: la app se adapta desde que
+      // entra (registro, ingreso o al abrir).
+      area: this.area ? await this.area.estado() : null,
     };
   }
 
@@ -161,7 +171,6 @@ export class MembersService {
       displayName?: string;
       bio?: string | null;
       phone?: string | null;
-      birthday?: string | null;
     },
   ) {
     const cambios: Partial<Member> = {};
@@ -169,15 +178,6 @@ export class MembersService {
       cambios.displayName = input.displayName.trim();
     if (input.bio !== undefined) cambios.bio = input.bio?.trim() || null;
     if (input.phone !== undefined) cambios.phone = input.phone?.trim() || null;
-    if (input.birthday !== undefined) {
-      if (input.birthday) {
-        const d = new Date(`${input.birthday}T12:00:00Z`);
-        if (Number.isNaN(d.getTime()) || d.getTime() > Date.now()) {
-          throw new BadRequestException("La fecha de cumpleaños no es válida.");
-        }
-      }
-      cambios.birthday = input.birthday || null;
-    }
     if (Object.keys(cambios).length)
       await this.members.update(member.id, cambios);
     return this.me({ ...member, ...cambios } as Member);
@@ -298,34 +298,6 @@ export class MembersService {
         .map((r) => publicProfileOf(r, r.churchName, viewer, r)),
       hasMore: rows.length > limit,
     };
-  }
-
-  /** Cumpleaños de los próximos días (de quienes lo muestran). */
-  async upcomingBirthdays(viewer: Viewer, days = 30) {
-    const rows: Array<FilaPerfil & { faltan: number }> = await this.db.query(
-      `WITH base AS (
-         SELECT ${PERFIL},
-                (make_date(EXTRACT(YEAR FROM (now() AT TIME ZONE 'America/Bogota'))::int,
-                           EXTRACT(MONTH FROM m.birthday)::int,
-                           LEAST(EXTRACT(DAY FROM m.birthday)::int, 28 + (EXTRACT(MONTH FROM m.birthday)::int <> 2)::int * 3))
-                  - (now() AT TIME ZONE 'America/Bogota')::date) AS dif
-           FROM members m JOIN churches c ON c.id = m."churchId"
-          WHERE m.status = 'ACTIVE' AND m.birthday IS NOT NULL
-            AND COALESCE((m.privacy->>'birthday')::boolean, true)
-            AND ${EN_DIRECTORIO}
-            AND m.id NOT IN (SELECT "blockedId" FROM member_blocks WHERE "blockerId" = $1
-                             UNION SELECT "blockerId" FROM member_blocks WHERE "blockedId" = $1))
-       SELECT *, CASE WHEN dif < 0 THEN dif + 365 ELSE dif END AS faltan
-         FROM base
-        WHERE (CASE WHEN dif < 0 THEN dif + 365 ELSE dif END) <= $2
-        ORDER BY faltan, "displayName"
-        LIMIT 100`,
-      [viewer.memberId, days],
-    );
-    return rows.map((r) => ({
-      ...publicProfileOf(r, r.churchName, viewer, r),
-      daysUntil: Number(r.faltan),
-    }));
   }
 
   /**

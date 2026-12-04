@@ -72,6 +72,7 @@ void main() {
       'churchId': 'i1',
       'churchName': 'Betania',
       'status': 'ACTIVE',
+      'area': areaAbierta,
     });
     // Argon2id liviano en las pruebas (en el teléfono son 64 MiB y 3 pasadas).
     ChatEngine.parametrosRespaldo = (memoria: 64, iteraciones: 1, paralelismo: 1);

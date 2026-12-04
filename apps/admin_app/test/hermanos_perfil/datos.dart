@@ -5,6 +5,7 @@ Map<String, dynamic> yoDePrueba({
   String nombre = 'Ana Pérez',
   String? photoUrl,
   String status = 'ACTIVE',
+  Map<String, dynamic>? area,
 }) =>
     {
       'id': 'h1',
@@ -13,7 +14,6 @@ Map<String, dynamic> yoDePrueba({
       'phone': '3001234567',
       'bio': 'Sirvo en alabanza.',
       'photoUrl': photoUrl,
-      'birthday': '1990-05-12',
       'churchId': 'c1',
       'churchName': 'Iglesia Betania',
       'status': status,
@@ -21,7 +21,6 @@ Map<String, dynamic> yoDePrueba({
       'privacy': {
         'phone': 'CHURCH',
         'email': 'NOBODY',
-        'birthday': true,
         'readReceipts': true,
         'messages': 'EVERYONE',
         'groupAdd': 'CHURCH',
@@ -38,6 +37,18 @@ Map<String, dynamic> yoDePrueba({
         'urgentBypassesQuiet': true,
         'showPreview': true,
       },
+      // Todas las etapas abiertas, salvo que la prueba pida otra.
+      'area': area ??
+          {
+            'etapa': 4,
+            'funciones': {
+              'directorio': true,
+              'denunciasYBloqueos': true,
+              'muroYOracion': true,
+              'gruposDelChat': true,
+              'mensajesPrivados': true,
+            },
+          },
     };
 
 /// Un hermano como sale en listas (bloqueados, silenciados).

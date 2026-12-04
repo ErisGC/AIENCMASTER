@@ -148,6 +148,8 @@ class _ChurchTabState extends State<ChurchTab> with SingleTickerProviderStateMix
             ],
           ),
         ),
+        const Divider(height: 1),
+        const SafeArea(top: false, child: AvisoNoEsCanalFormal()),
       ],
     );
   }

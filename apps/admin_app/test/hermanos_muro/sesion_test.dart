@@ -43,6 +43,7 @@ void main() {
       'churchId': miIglesia,
       'churchName': 'Betania',
       'status': 'ACTIVE',
+      'area': areaAbierta,
     });
   }
 

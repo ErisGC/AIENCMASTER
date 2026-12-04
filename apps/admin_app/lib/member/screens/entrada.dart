@@ -328,7 +328,7 @@ class _MemberLoginScreenState extends State<MemberLoginScreen> {
           OutlinedButton(
             onPressed: () => context.push('/m/registro'),
             style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-            child: const Text('Soy nuevo: crear mi cuenta'),
+            child: const Text('Tengo una invitación'),
           ),
         ],
       ),
@@ -336,7 +336,17 @@ class _MemberLoginScreenState extends State<MemberLoginScreen> {
   }
 }
 
-/* ───────────────────────── Registro ───────────────────────── */
+/* ───────────────────────── Registro con invitación ───────────────────────── */
+
+/// Texto de la autorización de datos que acepta quien entra. Si cambia, se
+/// sube VERSION_AUTORIZACION en el servidor.
+const textoAutorizacion =
+    'Autorizo a la Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia – AIENC '
+    '(NIT 900.418.642-9) a tratar mi nombre, mi correo, mi iglesia y, si lo doy, mi teléfono '
+    'para darme acceso al área de miembros. Entiendo que pertenecer a una iglesia revela una '
+    'convicción religiosa, que la ley considera un dato sensible, y que responder datos '
+    'sensibles es opcional. Puedo conocer, corregir o pedir que se borren mis datos escribiendo '
+    'a aienc.iglesias@gmail.com (Ley 1581 de 2012).';
 
 class MemberRegisterScreen extends StatefulWidget {
   const MemberRegisterScreen({super.key});
@@ -352,37 +362,17 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
   final _clave = TextEditingController();
   final _codigo = TextEditingController();
 
-  bool _conCodigo = true;
-  String? _iglesiaCodigo;
+  Invitacion? _invitacion;
   bool _revisandoCodigo = false;
 
   /// Se pidió revisar (al salir del campo o con Enter) mientras otra
   /// revisión seguía en curso.
   bool _revisarOtraVez = false;
   String? _codigoRevisado;
-  List<IglesiaBreve>? _iglesias;
-  bool _errorIglesias = false;
-  String? _iglesiaId;
   bool _adulto = false;
   bool _acepta = false;
   bool _cargando = false;
   String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _cargarIglesias();
-  }
-
-  Future<void> _cargarIglesias() async {
-    if (mounted && _errorIglesias) setState(() => _errorIglesias = false);
-    try {
-      final l = await Locator.m.churches();
-      if (mounted) setState(() => _iglesias = l);
-    } catch (_) {
-      if (mounted) setState(() => _errorIglesias = true);
-    }
-  }
 
   @override
   void dispose() {
@@ -392,14 +382,13 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
     super.dispose();
   }
 
-  /// Revisa el código al salir del campo. Solo el servidor sabe si sirve:
-  /// mientras responde, un círculo pequeño en el campo; al validar, un
-  /// chulito y el nombre de la iglesia.
+  /// Revisa la invitación al salir del campo. Solo el servidor sabe si
+  /// sirve: mientras responde, un círculo pequeño en el campo; al validar, un
+  /// chulito, la iglesia y el nombre con que la iglesia la envió.
   ///
   /// La respuesta solo se muestra si el campo sigue diciendo lo mismo que se
-  /// revisó: si la persona lo cambió mientras tanto, el chulito y la iglesia
-  /// serían de otro código. Si además salió del campo durante la revisión,
-  /// el código nuevo se revisa al terminar.
+  /// revisó: si la persona lo cambió mientras tanto, sería de otro código. Si
+  /// además salió del campo durante la revisión, se revisa al terminar.
   Future<void> _revisarCodigo() async {
     final codigo = _codigo.text.trim();
     if (_revisandoCodigo) {
@@ -413,14 +402,15 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
       if (!mounted || _codigo.text.trim() != codigo) return;
       setState(() {
         _codigoRevisado = codigo;
-        _iglesiaCodigo = r.churchName;
+        _invitacion = r;
+        if (_nombre.text.trim().isEmpty) _nombre.text = r.displayName;
         _error = null;
       });
     } catch (e) {
       if (!mounted || _codigo.text.trim() != codigo) return;
       setState(() {
         _codigoRevisado = null;
-        _iglesiaCodigo = null;
+        _invitacion = null;
         _error = mensajeDe(e);
       });
     } finally {
@@ -434,16 +424,15 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
   }
 
   String? _validar() {
+    if (_codigo.text.trim().isEmpty) return 'Escribe el código de tu invitación.';
     if (_nombre.text.trim().length < 2) return 'Escribe tu nombre completo.';
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_correo.text.trim())) {
       return 'El correo no es válido.';
     }
     final clave = problemaDeClave(_clave.text);
     if (clave != null) return clave;
-    if (_conCodigo && _codigo.text.trim().isEmpty) return 'Escribe el código que te dio tu pastor.';
-    if (!_conCodigo && _iglesiaId == null) return 'Elige tu iglesia.';
-    if (!_adulto) return 'Por ahora la app es solo para mayores de edad.';
-    if (!_acepta) return 'Debes aceptar los términos y la política de datos.';
+    if (!_adulto) return 'Por ahora el área es solo para mayores de edad.';
+    if (!_acepta) return 'Para entrar debes autorizar el tratamiento de tus datos.';
     return null;
   }
 
@@ -464,8 +453,7 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
           email: _correo.text,
           password: _clave.text,
           phone: _telefono.text,
-          code: _conCodigo ? _codigo.text : null,
-          churchId: _conCodigo ? null : _iglesiaId,
+          code: _codigo.text,
         ),
         silencioso: true,
       );
@@ -478,96 +466,50 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final inv = _invitacion;
     return Scaffold(
-      appBar: AppBar(title: const Text('Crear mi cuenta')),
+      appBar: AppBar(title: const Text('Tengo una invitación')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
           Text(
-            'La red es solo para hermanos de las iglesias de la AIENC. Si tu pastor te dio un código, entras de una vez; si no, tu iglesia aprobará la solicitud.',
+            'Al área de miembros se entra solo con la invitación personal que envía la Secretaría General de la AIENC. Si no la tienes, pídela a tu iglesia.',
             style: TextStyle(color: GemPalette.textMuted, height: 1.45),
           ),
           const SizedBox(height: 18),
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: true, label: Text('Tengo un código'), icon: Icon(Icons.qr_code_2_rounded)),
-              ButtonSegment(value: false, label: Text('Elegir iglesia'), icon: Icon(Icons.church_rounded)),
-            ],
-            selected: {_conCodigo},
-            onSelectionChanged: (s) => setState(() {
-              _conCodigo = s.first;
-              _error = null;
-            }),
-          ),
-          const SizedBox(height: 16),
-          if (_conCodigo) ...[
-            Focus(
-              onFocusChange: (f) {
-                if (!f) _revisarCodigo();
+          Focus(
+            onFocusChange: (f) {
+              if (!f) _revisarCodigo();
+            },
+            child: TextField(
+              controller: _codigo,
+              textCapitalization: TextCapitalization.characters,
+              onChanged: (v) {
+                if (_invitacion != null && v.trim() != _codigoRevisado) {
+                  setState(() {
+                    _invitacion = null;
+                    _codigoRevisado = null;
+                  });
+                }
               },
-              child: TextField(
-                controller: _codigo,
-                textCapitalization: TextCapitalization.characters,
-                onChanged: (v) {
-                  if (_iglesiaCodigo != null && v.trim() != _codigoRevisado) {
-                    setState(() {
-                      _iglesiaCodigo = null;
-                      _codigoRevisado = null;
-                    });
-                  }
-                },
-                onSubmitted: (_) => _revisarCodigo(),
-                decoration: InputDecoration(
-                  labelText: 'Código de tu iglesia',
-                  hintText: 'XXXX-XXXX-XXXX',
-                  prefixIcon: const Icon(Icons.key_rounded),
-                  suffixIcon: _revisandoCodigo
-                      ? const Padding(
-                          padding: EdgeInsets.all(14),
-                          child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                        )
-                      : _iglesiaCodigo != null
-                          ? Icon(Icons.check_circle_rounded, color: GemPalette.emerald, semanticLabel: 'Código válido')
-                          : null,
-                  helperText: _iglesiaCodigo == null ? null : 'Código de $_iglesiaCodigo',
-                  helperStyle: TextStyle(color: GemPalette.emerald, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ] else ...[
-            DropdownButtonFormField<String>(
-              initialValue: _iglesiaId,
-              isExpanded: true,
+              onSubmitted: (_) => _revisarCodigo(),
               decoration: InputDecoration(
-                labelText: 'Tu iglesia',
-                prefixIcon: const Icon(Icons.church_rounded),
-                helperText: _iglesias == null && !_errorIglesias ? 'Cargando las iglesias' : null,
-                suffixIcon: _iglesias == null && !_errorIglesias
+                labelText: 'Código de la invitación',
+                hintText: 'XXXX-XXXX-XXXX',
+                prefixIcon: const Icon(Icons.key_rounded),
+                suffixIcon: _revisandoCodigo
                     ? const Padding(
                         padding: EdgeInsets.all(14),
                         child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
                       )
-                    : null,
+                    : inv != null
+                        ? Icon(Icons.check_circle_rounded, color: GemPalette.emerald, semanticLabel: 'Invitación válida')
+                        : null,
+                helperText: inv == null ? null : 'Invitación de ${inv.churchName}',
+                helperStyle: TextStyle(color: GemPalette.emerald, fontWeight: FontWeight.w700),
               ),
-              items: [
-                for (final i in _iglesias ?? const <IglesiaBreve>[])
-                  DropdownMenuItem(value: i.id, child: Text('${i.name} · ${i.city}', overflow: TextOverflow.ellipsis)),
-              ],
-              onChanged: (v) => setState(() => _iglesiaId = v),
             ),
-            if (_errorIglesias)
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'No pudimos traer la lista de iglesias.',
-                      style: TextStyle(color: GemPalette.danger, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  TextButton(onPressed: _cargarIglesias, child: const Text('Reintentar')),
-                ],
-              ),
-          ],
+          ),
           const SizedBox(height: 14),
           TextField(
             controller: _nombre,
@@ -578,7 +520,13 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
           TextField(
             controller: _correo,
             keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Correo', prefixIcon: Icon(Icons.mail_outline_rounded)),
+            decoration: InputDecoration(
+              labelText: 'Correo',
+              prefixIcon: const Icon(Icons.mail_outline_rounded),
+              helperText: inv?.emailHint == null
+                  ? 'El mismo correo al que te llegó la invitación.'
+                  : 'El correo al que te llegó la invitación (${inv!.emailHint}).',
+            ),
           ),
           const SizedBox(height: 14),
           TextField(
@@ -587,7 +535,7 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
             decoration: const InputDecoration(
               labelText: 'Celular (opcional)',
               prefixIcon: Icon(Icons.phone_outlined),
-              helperText: 'Tú decides después quién lo ve.',
+              helperText: 'Nadie lo ve hasta que tú lo decidas.',
             ),
           ),
           const SizedBox(height: 14),
@@ -606,27 +554,32 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
             onChanged: (v) => setState(() => _adulto = v ?? false),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('Soy mayor de edad'),
+            title: const Text('Soy mayor de 18 años'),
           ),
           CheckboxListTile(
             value: _acepta,
             onChanged: (v) => setState(() => _acepta = v ?? false),
             contentPadding: EdgeInsets.zero,
             controlAffinity: ListTileControlAffinity.leading,
-            title: const Text('Acepto los términos y la política de tratamiento de datos'),
+            title: const Text(textoAutorizacion, style: TextStyle(fontSize: 13.5, height: 1.4)),
             subtitle: GestureDetector(
               onTap: () => BloqueoHermanos.I.sinBloquear(
                 () => launchUrl(
-                  Uri.parse('${AppConfig.webBaseUrl}/politica-de-datos'),
+                  Uri.parse('${AppConfig.webBaseUrl}/politica-de-datos#area-de-miembros'),
                   mode: LaunchMode.externalApplication,
                 ),
               ),
-              child: Text(
-                'Leer la política',
-                style: TextStyle(color: GemPalette.sapphire, fontWeight: FontWeight.w700),
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Leer la política de datos',
+                  style: TextStyle(color: GemPalette.sapphire, fontWeight: FontWeight.w700),
+                ),
               ),
             ),
           ),
+          const SizedBox(height: 6),
+          Text(avisoNoEsCanalFormal, style: TextStyle(color: GemPalette.textMuted, fontSize: 12.5, height: 1.4)),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(_error!, style: TextStyle(color: GemPalette.danger, fontWeight: FontWeight.w600)),
@@ -637,7 +590,7 @@ class _MemberRegisterScreenState extends State<MemberRegisterScreen> {
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             child: _cargando
                 ? const _ProgresoBoton()
-                : const Text('Crear mi cuenta', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                : const Text('Entrar al área de miembros', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           ),
         ],
       ),

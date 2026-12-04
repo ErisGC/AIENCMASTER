@@ -13,7 +13,11 @@ import type { MemberNotificationPrefs, MemberPrivacy } from "./members.rules";
 /* ───────────────────────── Cuentas ───────────────────────── */
 
 export enum MemberStatus {
-  /** Pidió unirse sin código: espera que su iglesia lo apruebe. */
+  /**
+   * Pidió unirse sin invitación y espera aprobación. Ya no se usa: desde la
+   * propuesta por etapas solo se entra por invitación personal. Se conserva
+   * por las cuentas que pudieran haber quedado así.
+   */
   PENDING = "PENDING",
   ACTIVE = "ACTIVE",
   SUSPENDED = "SUSPENDED",
@@ -67,10 +71,6 @@ export class Member {
   @Column({ type: "text", nullable: true })
   photoPublicId!: string | null;
 
-  /** Solo se muestran día y mes, si la persona lo permite. */
-  @Column({ type: "date", nullable: true })
-  birthday!: string | null;
-
   @Column({ type: "jsonb", default: () => "'{}'::jsonb" })
   privacy!: Partial<MemberPrivacy>;
 
@@ -80,6 +80,16 @@ export class Member {
   /** Confirmó ser mayor de edad al registrarse. */
   @Column({ type: "timestamptz" })
   adultConfirmedAt!: Date;
+
+  /**
+   * Cuándo autorizó el tratamiento de sus datos y qué versión del texto
+   * aceptó (Ley 1581 de 2012: hay que poder probar la autorización).
+   */
+  @Column({ type: "timestamptz", nullable: true })
+  dataConsentAt!: Date | null;
+
+  @Column({ type: "text", nullable: true })
+  dataConsentVersion!: string | null;
 
   @Column({ type: "uuid", nullable: true })
   joinCodeId!: string | null;
@@ -134,9 +144,15 @@ export class MemberSession {
 }
 
 /**
- * Código para unirse a una iglesia. Lo genera un administrador y lo entrega
- * en persona; quien se registra con él queda activo de una vez. Solo se
- * guarda su hash: el código se muestra una sola vez.
+ * Invitación personal al área de miembros. La iglesia envía a la Secretaría
+ * la lista de miembros activos; la Secretaría la contrasta con los informes
+ * y emite una invitación por persona, ligada a su iglesia y a su correo, de
+ * un solo uso. Quien la acepta crea su contraseña y autoriza el tratamiento
+ * de sus datos. Solo se guarda el hash del código: se muestra una sola vez.
+ *
+ * (La tabla se llama `member_join_codes` porque antes eran códigos de iglesia
+ * de varios usos; las filas viejas no tienen correo y ya no sirven para
+ * entrar.)
  */
 @Entity("member_join_codes")
 export class MemberJoinCode {
@@ -158,6 +174,15 @@ export class MemberJoinCode {
   @Column({ type: "text", default: "" })
   label!: string;
 
+  /** Nombre de la persona invitada, como lo envió su iglesia. */
+  @Column({ type: "text", nullable: true })
+  displayName!: string | null;
+
+  /** Correo de la persona invitada (en minúsculas). Solo ese correo la usa. */
+  @Index("IDX_member_join_codes_email")
+  @Column({ type: "text", nullable: true })
+  email!: string | null;
+
   @Column({ type: "int" })
   maxUses!: number;
 
@@ -175,6 +200,29 @@ export class MemberJoinCode {
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;
+}
+
+/**
+ * Etapa vigente del área de miembros (una sola fila, id = 1). La cambia la
+ * cuenta principal cuando la Junta decide abrir la siguiente.
+ */
+@Entity("member_area_settings")
+export class MemberAreaSettings {
+  @PrimaryColumn({ type: "smallint" })
+  id!: number;
+
+  @Column({ type: "smallint", default: 1 })
+  stage!: number;
+
+  /** La decisión que respalda el cambio (acta, fecha de la sesión). */
+  @Column({ type: "text", default: "" })
+  note!: string;
+
+  @Column({ type: "timestamptz", nullable: true })
+  changedAt!: Date | null;
+
+  @Column({ type: "uuid", nullable: true })
+  changedByAdminAccountId!: string | null;
 }
 
 /* ─────────────────────── Notificaciones ─────────────────────── */

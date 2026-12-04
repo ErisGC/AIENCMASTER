@@ -8,6 +8,45 @@ import '../core/sync/sincronia.dart';
 import '../core/theme/gem_palette.dart';
 import '../core/widgets/fluidez.dart';
 
+/// Aviso fijo del área: lo que se escribe aquí no es un canal formal.
+const avisoNoEsCanalFormal =
+    'El área de miembros no es un canal formal de la AIENC. Las solicitudes formales se envían '
+    'al correo oficial aienc.iglesias@gmail.com.';
+
+/// El mismo aviso como franja discreta, para el pie de las pantallas donde se
+/// lee o se escribe dentro del área.
+class AvisoNoEsCanalFormal extends StatelessWidget {
+  const AvisoNoEsCanalFormal({super.key, this.relleno = const EdgeInsets.fromLTRB(16, 8, 16, 10)});
+
+  final EdgeInsets relleno;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      child: Padding(
+        padding: relleno,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(Icons.info_outline_rounded, size: 16, color: GemPalette.textMuted),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                avisoNoEsCanalFormal,
+                style: TextStyle(color: GemPalette.textMuted, fontSize: 12.5, height: 1.4),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// ¿Es una foto que todavía está en el teléfono (recién elegida y sin subir)?
 bool esFotoLocal(String ruta) =>
     !(ruta.startsWith('http://') ||

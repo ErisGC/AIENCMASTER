@@ -30,6 +30,7 @@ import {
   normalizeEmail,
   normalizeJoinCode,
   sha256,
+  VERSION_AUTORIZACION,
 } from "./members.rules";
 
 /* ───────────────────────── Tipos de la petición ───────────────────────── */
@@ -82,7 +83,9 @@ export const MAX_SESIONES_ABIERTAS = 20;
 export const DURACION_CLAVE_TEMPORAL_MS = 72 * 60 * 60 * 1000;
 
 const NO_SE_PUDO_REGISTRAR =
-  "No pudimos crear la cuenta con esos datos. Si ya tienes una cuenta, entra con tu contraseña o pide a tu pastor que la restablezca.";
+  "No pudimos crear la cuenta con esos datos. Si ya tienes una cuenta, entra con tu contraseña o pide que la restablezcan.";
+const INVITACION_NO_VALIDA =
+  "Esa invitación no es válida. Revísala con la Secretaría General de la AIENC.";
 const CLAVE_TEMPORAL_VENCIDA =
   "Esa contraseña temporal venció. Pide una nueva a tu pastor.";
 
@@ -137,8 +140,13 @@ export class MemberAuthService {
   }
 
   /**
-   * Registro. No dice si un correo ya tiene cuenta:
-   * - La iglesia o el código se revisan primero; sin eso no se mira el correo
+   * Registro, solo con invitación personal (propuesta del área de miembros
+   * por etapas): la invitación trae la iglesia y el correo de la persona, y
+   * solo ese correo puede usarla. Quien entra autoriza el tratamiento de sus
+   * datos y queda constancia de cuándo y de qué versión del texto.
+   *
+   * No dice si un correo ya tiene cuenta:
+   * - La invitación se revisa primero; sin eso no se mira el correo
    *   (antes cualquiera preguntaba gratis si un correo existía).
    * - Si el correo ya existe y la contraseña es la de esa cuenta, es su
    *   dueño: entra a su cuenta, como en el ingreso, sin crear otra.
@@ -150,30 +158,23 @@ export class MemberAuthService {
     email: string;
     password: string;
     phone?: string | null;
-    churchId?: string | null;
-    code?: string | null;
+    code: string;
     device: DeviceInfo;
   }): Promise<IssuedSession & { joinedWithCode: boolean; reingreso: boolean }> {
     const email = normalizeEmail(input.email);
 
-    let churchId: string | null = null;
-    let code: MemberJoinCode | null = null;
-    if (input.code) {
-      code = await this.validCode(input.code);
-      churchId = code.churchId;
-    } else if (input.churchId) {
-      const church = await this.churches.findOne({
-        where: { id: input.churchId, isActive: true },
-      });
-      if (!church) {
-        throw new ForbiddenException("Esa iglesia no está disponible.");
-      }
-      churchId = church.id;
-    } else {
+    if (!input.code) {
       throw new ForbiddenException(
-        "Elige tu iglesia o escribe el código que te dio tu pastor.",
+        "La entrada al área de miembros es solo por invitación. Pídela a tu iglesia.",
       );
     }
+    const code = await this.validCode(input.code);
+    if (code.email !== email) {
+      throw new ForbiddenException(
+        "Esta invitación es para otro correo. Escribe el correo al que te llegó.",
+      );
+    }
+    const churchId = code.churchId;
 
     const existente = await this.members.findOne({ where: { email } });
     if (existente) {
@@ -196,10 +197,12 @@ export class MemberAuthService {
       phone: input.phone?.trim() || null,
       passwordHash: await cifrarClave(input.password),
       churchId,
-      status: code ? MemberStatus.ACTIVE : MemberStatus.PENDING,
+      status: MemberStatus.ACTIVE,
       adultConfirmedAt: new Date(),
-      joinCodeId: code?.id ?? null,
-      decidedAt: code ? new Date() : null,
+      dataConsentAt: new Date(),
+      dataConsentVersion: VERSION_AUTORIZACION,
+      joinCodeId: code.id,
+      decidedAt: new Date(),
       privacy: {},
       notificationPrefs: {},
     });
@@ -210,18 +213,14 @@ export class MemberAuthService {
       // guardar (dos registros con el mismo correo a la vez), el uso del
       // código no se pierde.
       saved = await this.db.transaction(async (t) => {
-        if (code) {
-          const usado = await filasEn<{ id: string }>(
-            t,
-            `UPDATE member_join_codes SET uses = uses + 1
-              WHERE id = $1 AND uses < "maxUses" RETURNING id`,
-            [code.id],
-          );
-          if (usado.length === 0) {
-            throw new ForbiddenException(
-              "Ese código ya se usó todas las veces permitidas.",
-            );
-          }
+        const usado = await filasEn<{ id: string }>(
+          t,
+          `UPDATE member_join_codes SET uses = uses + 1
+            WHERE id = $1 AND uses < "maxUses" RETURNING id`,
+          [code.id],
+        );
+        if (usado.length === 0) {
+          throw new ForbiddenException("Esa invitación ya se usó.");
         }
         return t.save(Member, member);
       });
@@ -234,41 +233,40 @@ export class MemberAuthService {
     return {
       token,
       member: saved,
-      joinedWithCode: Boolean(code),
+      joinedWithCode: true,
       reingreso: false,
     };
   }
 
-  /** Código vigente o error claro. */
-  async validCode(raw: string): Promise<MemberJoinCode> {
+  /**
+   * Invitación vigente o error claro. Los códigos de iglesia de antes (sin
+   * correo) ya no sirven para entrar.
+   */
+  async validCode(raw: string): Promise<MemberJoinCode & { email: string }> {
     const normal = normalizeJoinCode(raw);
     const code = normal
       ? await this.codes.findOne({ where: { codeHash: sha256(normal) } })
       : null;
-    if (!code || code.revokedAt) {
-      throw new ForbiddenException(
-        "Ese código no es válido. Revísalo con tu pastor.",
-      );
+    if (!code || code.revokedAt || !code.email) {
+      throw new ForbiddenException(INVITACION_NO_VALIDA);
     }
     if (code.expiresAt.getTime() < Date.now()) {
       throw new ForbiddenException(
-        "Ese código ya venció. Pide uno nuevo a tu pastor.",
+        "Esa invitación ya venció. Pide una nueva a la Secretaría General de la AIENC.",
       );
     }
     if (code.uses >= code.maxUses) {
-      throw new ForbiddenException(
-        "Ese código ya se usó todas las veces permitidas.",
-      );
+      throw new ForbiddenException("Esa invitación ya se usó.");
     }
     const church = await this.churches.findOne({
       where: { id: code.churchId, isActive: true },
     });
     if (!church) {
       throw new ForbiddenException(
-        "La iglesia de ese código no está disponible.",
+        "La iglesia de esa invitación no está disponible.",
       );
     }
-    return code;
+    return code as MemberJoinCode & { email: string };
   }
 
   async login(

@@ -27,16 +27,14 @@ class Privacidad {
   Privacidad({
     required this.phone,
     required this.email,
-    required this.birthday,
     required this.readReceipts,
     this.messages = Audiencia.everyone,
     this.groupAdd = Audiencia.everyone,
-    this.directory = true,
+    this.directory = false,
   });
 
   Audiencia phone;
   Audiencia email;
-  bool birthday;
   bool readReceipts;
 
   /// Quién puede escribirme por primera vez (las conversaciones que ya
@@ -46,23 +44,22 @@ class Privacidad {
   /// Quién puede añadirme a un grupo.
   Audiencia groupAdd;
 
-  /// Aparecer en el directorio de hermanos.
+  /// Aparecer en el directorio con foto y presentación. Es voluntario: por
+  /// defecto no se muestra nada (propuesta del área de miembros).
   bool directory;
 
   factory Privacidad.fromJson(Map<String, dynamic> j) => Privacidad(
         phone: audienciaDe(j['phone']),
         email: audienciaDe(j['email']),
-        birthday: j['birthday'] as bool? ?? true,
         readReceipts: j['readReceipts'] as bool? ?? true,
         messages: j['messages'] == null ? Audiencia.everyone : audienciaDe(j['messages']),
         groupAdd: j['groupAdd'] == null ? Audiencia.everyone : audienciaDe(j['groupAdd']),
-        directory: j['directory'] as bool? ?? true,
+        directory: j['directory'] as bool? ?? false,
       );
 
   Map<String, dynamic> toJson() => {
         'phone': audienciaApi(phone),
         'email': audienciaApi(email),
-        'birthday': birthday,
         'readReceipts': readReceipts,
         'messages': audienciaApi(messages),
         'groupAdd': audienciaApi(groupAdd),
@@ -165,6 +162,43 @@ class PreferenciasNotif {
       };
 }
 
+/// La etapa vigente del área de miembros y lo que habilita. Cada etapa la
+/// abre la Junta; lo que todavía no se abrió no se muestra en la app (y el
+/// servidor no lo deja usar).
+class AreaMiembros {
+  const AreaMiembros({required this.etapa, required this.funciones});
+
+  /// Sin dato del servidor: lo más cerrado (etapa 1).
+  const AreaMiembros.cerrada()
+      : etapa = 1,
+        funciones = const {'directorio': true};
+
+  final int etapa;
+  final Map<String, bool> funciones;
+
+  bool _f(String k) => funciones[k] ?? false;
+  bool get directorio => _f('directorio');
+  bool get denunciasYBloqueos => _f('denunciasYBloqueos');
+  bool get muroYOracion => _f('muroYOracion');
+  bool get gruposDelChat => _f('gruposDelChat');
+  bool get mensajesPrivados => _f('mensajesPrivados');
+
+  /// El chat existe desde los grupos (etapa 3); lo privado, desde la 4.
+  bool get chat => gruposDelChat || mensajesPrivados;
+
+  factory AreaMiembros.fromJson(Object? v) {
+    if (v is! Map) return const AreaMiembros.cerrada();
+    final j = v.cast<String, dynamic>();
+    final f = (j['funciones'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return AreaMiembros(
+      etapa: (j['etapa'] as num?)?.toInt() ?? 1,
+      funciones: {for (final e in f.entries) e.key: e.value == true},
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'etapa': etapa, 'funciones': funciones};
+}
+
 class Yo {
   Yo({
     required this.id,
@@ -173,13 +207,13 @@ class Yo {
     required this.phone,
     required this.bio,
     required this.photoUrl,
-    required this.birthday,
     required this.churchId,
     required this.churchName,
     required this.status,
     required this.mustChangePassword,
     required this.privacy,
     required this.prefs,
+    this.area = const AreaMiembros.cerrada(),
   });
 
   final String id;
@@ -188,13 +222,15 @@ class Yo {
   final String? phone;
   final String? bio;
   final String? photoUrl;
-  final String? birthday; // AAAA-MM-DD
   final String churchId;
   final String churchName;
   final String status;
   final bool mustChangePassword;
   final Privacidad privacy;
   final PreferenciasNotif prefs;
+
+  /// Etapa vigente del área de miembros.
+  final AreaMiembros area;
 
   bool get activo => status == 'ACTIVE';
 
@@ -205,7 +241,6 @@ class Yo {
         phone: _texto(j['phone']),
         bio: _texto(j['bio']),
         photoUrl: _texto(j['photoUrl']),
-        birthday: _texto(j['birthday']),
         churchId: j['churchId'] as String? ?? '',
         churchName: j['churchName'] as String? ?? '',
         status: j['status'] as String? ?? 'PENDING',
@@ -216,6 +251,7 @@ class Yo {
         prefs: PreferenciasNotif.fromJson(
           (j['notificationPrefs'] as Map?)?.cast<String, dynamic>() ?? {},
         ),
+        area: AreaMiembros.fromJson(j['area']),
       );
 }
 
@@ -230,12 +266,10 @@ class Hermano {
     this.churchName,
     this.phone,
     this.email,
-    this.birthday,
     this.blockedByMe = false,
     this.mutedByMe = false,
     this.canMessage = true,
     this.canAddToGroup = true,
-    this.daysUntil,
   });
 
   final String id;
@@ -246,9 +280,6 @@ class Hermano {
   final String? churchName;
   final String? phone;
   final String? email;
-
-  /// "MM-DD" (nunca el año).
-  final String? birthday;
   final bool blockedByMe;
 
   /// Lo silencié en el muro (sigo pudiendo ver su perfil y escribirle).
@@ -259,7 +290,6 @@ class Hermano {
 
   /// Su privacidad me deja añadirlo a un grupo.
   final bool canAddToGroup;
-  final int? daysUntil;
 
   factory Hermano.fromJson(Map<String, dynamic> j) => Hermano(
         id: j['id'] as String,
@@ -270,12 +300,10 @@ class Hermano {
         churchName: _texto(j['churchName']),
         phone: _texto(j['phone']),
         email: _texto(j['email']),
-        birthday: _texto(j['birthday']),
         blockedByMe: j['blockedByMe'] as bool? ?? false,
         mutedByMe: j['mutedByMe'] as bool? ?? false,
         canMessage: j['canMessage'] as bool? ?? true,
         canAddToGroup: j['canAddToGroup'] as bool? ?? true,
-        daysUntil: (j['daysUntil'] as num?)?.toInt(),
       );
 }
 
@@ -476,15 +504,28 @@ class Notificacion {
       );
 }
 
-class IglesiaBreve {
-  IglesiaBreve({required this.id, required this.name, required this.city});
-  final String id;
-  final String name;
-  final String city;
+/// Lo que dice el servidor de una invitación antes de llenar el registro.
+class Invitacion {
+  const Invitacion({
+    required this.churchId,
+    required this.churchName,
+    required this.displayName,
+    this.emailHint,
+  });
 
-  factory IglesiaBreve.fromJson(Map<String, dynamic> j) => IglesiaBreve(
-        id: j['id'] as String,
-        name: j['name'] as String? ?? '',
-        city: j['city'] as String? ?? '',
+  final String churchId;
+  final String churchName;
+
+  /// El nombre con que la iglesia envió a la persona.
+  final String displayName;
+
+  /// Pista del correo al que llegó ("ju•••@gmail.com").
+  final String? emailHint;
+
+  factory Invitacion.fromJson(Map<String, dynamic> j) => Invitacion(
+        churchId: j['churchId'] as String,
+        churchName: j['churchName'] as String? ?? '',
+        displayName: j['displayName'] as String? ?? '',
+        emailHint: _texto(j['emailHint']),
       );
 }

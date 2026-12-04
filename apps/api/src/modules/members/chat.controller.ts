@@ -48,6 +48,7 @@ import {
 import { lanzarRechazo, MemberRateLimitService } from "./member-rate-limit";
 import { LIMITES } from "./members.limits";
 import { MUTE_DURATIONS, type MuteDuration } from "./members.rules";
+import { EtapaGuard, RequiereFuncion } from "./area-miembros";
 
 const uuid = new ParseUUIDPipe({ version: "4" });
 
@@ -228,8 +229,14 @@ export class MuteDto {
 
 /* ───────────────────────── Rutas ───────────────────────── */
 
+/**
+ * El chat se abre con la etapa 3 del área de miembros (grupos y canales); los
+ * mensajes privados entre dos personas, con la 4. Mientras tanto, todo
+ * responde 403 MEMBER_AREA_STAGE_LOCKED.
+ */
 @Controller("m/chat")
-@UseGuards(MemberAuthGuard)
+@UseGuards(MemberAuthGuard, EtapaGuard)
+@RequiereFuncion("gruposDelChat")
 export class ChatController {
   constructor(
     private readonly chat: ChatService,
@@ -308,6 +315,7 @@ export class ChatController {
   }
 
   @Post("direct/:memberId")
+  @RequiereFuncion("mensajesPrivados")
   direct(
     @CurrentMember() ctx: MemberContext,
     @Param("memberId", uuid) memberId: string,

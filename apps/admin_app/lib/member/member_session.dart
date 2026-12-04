@@ -230,8 +230,7 @@ class MemberSession extends ChangeNotifier {
     required String email,
     required String password,
     String? phone,
-    String? churchId,
-    String? code,
+    required String code,
     String? deviceName,
   }) async {
     final r = await api.post<Map<String, dynamic>>('/m/auth/register', {
@@ -239,8 +238,7 @@ class MemberSession extends ChangeNotifier {
       'email': email.trim(),
       'password': password,
       if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
-      'churchId': ?churchId,
-      if (code != null && code.trim().isNotEmpty) 'code': code.trim(),
+      'code': code.trim(),
       'adult': true,
       'acceptTerms': true,
       'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
@@ -477,13 +475,13 @@ class MemberSession extends ChangeNotifier {
         'phone': y.phone,
         'bio': y.bio,
         'photoUrl': y.photoUrl,
-        'birthday': y.birthday,
         'churchId': y.churchId,
         'churchName': y.churchName,
         'status': y.status,
         'mustChangePassword': y.mustChangePassword,
         'privacy': y.privacy.toJson(),
         'notificationPrefs': y.prefs.toJson(),
+        'area': y.area.toJson(),
       };
 
   /* ───────────── Notificaciones sin leer ───────────── */

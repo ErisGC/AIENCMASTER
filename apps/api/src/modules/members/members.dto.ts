@@ -54,20 +54,18 @@ export class RegisterMemberDto {
   @Matches(/^[+\d][\d\s-]{6,19}$/, { message: "El teléfono no es válido." })
   phone?: string;
 
-  @IsOptional()
-  @IsUUID("4")
-  churchId?: string;
-
-  @IsOptional()
-  @IsString()
+  /** La invitación personal que envió la Secretaría General. */
+  @IsString({ message: "Escribe el código de tu invitación." })
+  @MinLength(4, { message: "Escribe el código de tu invitación." })
   @MaxLength(20)
-  code?: string;
+  code!: string;
 
-  @Equals(true, { message: "Por ahora la app es solo para mayores de edad." })
+  @Equals(true, { message: "Por ahora el área es solo para mayores de edad." })
   adult!: boolean;
 
+  /** Autorización expresa para el tratamiento de datos (Ley 1581 de 2012). */
   @Equals(true, {
-    message: "Debes aceptar los términos y la política de datos.",
+    message: "Para entrar debes autorizar el tratamiento de tus datos.",
   })
   acceptTerms!: boolean;
 
@@ -146,10 +144,6 @@ export class UpdateProfileDto {
   @Matches(/^[+\d][\d\s-]{6,19}$/, { message: "El teléfono no es válido." })
   phone?: string | null;
 
-  @IsOptional()
-  @ValidateIf((o: UpdateProfileDto) => o.birthday !== null && o.birthday !== "")
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: "La fecha no es válida." })
-  birthday?: string | null;
 }
 
 export class UpdateSettingsDto {
@@ -289,25 +283,26 @@ export class AdminDecideDto {
   action!: "approve" | "reject" | "suspend" | "reactivate";
 }
 
-export class CreateJoinCodeDto {
+/** Invitación personal: una persona, su correo y su iglesia. */
+export class CreateInvitationDto {
   @IsUUID("4")
   churchId!: string;
 
-  @IsOptional()
+  @Transform(recortar)
   @IsString()
-  @MaxLength(60)
-  label?: string;
+  @MinLength(2, { message: "Escribe el nombre completo de la persona." })
+  @MaxLength(80)
+  displayName!: string;
+
+  @Transform(recortar)
+  @IsEmail({}, { message: "El correo no es válido." })
+  @MaxLength(150)
+  email!: string;
 
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(500)
-  maxUses!: number;
-
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(90)
+  @Max(30)
   expiresInDays!: number;
 }
 
@@ -334,4 +329,21 @@ export class HidePostDto {
   @IsString()
   @MaxLength(300)
   reason?: string;
+}
+
+/** Abrir o cerrar una etapa del área de miembros (decisión de la Junta). */
+export class AreaStageDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(4)
+  stage!: number;
+
+  @Transform(recortar)
+  @IsString()
+  @MinLength(5, {
+    message: "Anota la decisión de la Junta que respalda el cambio (acta y fecha).",
+  })
+  @MaxLength(500)
+  note!: string;
 }

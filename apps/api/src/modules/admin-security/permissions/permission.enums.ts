@@ -22,6 +22,7 @@ export enum GlobalPermission {
   MANAGE_ADMINS = "MANAGE_ADMINS",
   VIEW_ALL_REPORTS = "VIEW_ALL_REPORTS",
   MANAGE_GLOBAL_EVENTS = "MANAGE_GLOBAL_EVENTS",
+  INVITE_MEMBERS = "INVITE_MEMBERS",
 }
 
 export enum ChurchPermission {
@@ -80,6 +81,13 @@ export const PERMISSION_CATALOG: PermissionDescriptor[] = [
     label: "Gestionar eventos globales",
     description:
       "Programar, editar y eliminar eventos que competen a varias iglesias (cultos unidos, asambleas, intensivos) en el cronograma general.",
+    group: "global",
+  },
+  {
+    key: GlobalPermission.INVITE_MEMBERS,
+    label: "Invitar al área de miembros",
+    description:
+      "Enviar las invitaciones personales al área de miembros (Secretaría General): cada iglesia manda su lista de miembros activos y quien tiene este permiso los invita.",
     group: "global",
   },
   {

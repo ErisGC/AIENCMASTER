@@ -104,7 +104,7 @@ void main() {
       await abrirEditor(t);
 
       await t.enterText(find.widgetWithText(TextField, 'Nombre'), 'Otro Nombre');
-      await t.enterText(find.widgetWithText(TextField, 'Celular'), '300 999 8888');
+      await t.enterText(find.widgetWithText(TextField, 'Celular (opcional)'), '300 999 8888');
       await t.tap(find.text('Guardar'));
       await avanzar(t, const Duration(milliseconds: 500));
       expect(find.text('Otro Nombre'), findsOneWidget);
@@ -119,7 +119,7 @@ void main() {
       expect(find.byType(EditProfileScreen), findsOneWidget);
       final nombre = t.widget<TextField>(find.widgetWithText(TextField, 'Nombre'));
       expect(nombre.controller!.text, 'Otro Nombre', reason: 'no se pierde lo escrito');
-      final tel = t.widget<TextField>(find.widgetWithText(TextField, 'Celular'));
+      final tel = t.widget<TextField>(find.widgetWithText(TextField, 'Celular (opcional)'));
       expect(tel.controller!.text, '300 999 8888');
       await dejarTerminar(t);
     });
