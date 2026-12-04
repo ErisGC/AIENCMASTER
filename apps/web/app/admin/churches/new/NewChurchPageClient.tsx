@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 
 import { adminCreateChurchMultipart } from '@/app/lib/admin-churches';
+import { AYUDA_NOMBRE_REGISTRO, nombreDeRegistro } from '@/app/lib/nombre-registro';
 import styles from './page.module.css';
 
 type PickedPoint = {
@@ -149,7 +150,14 @@ export function NewChurchPageClient() {
         <div className={styles.grid}>
           <div className={styles.field}>
             <label>Nombre</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} required />
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => setName((n) => nombreDeRegistro(n))}
+              placeholder="Ej.: IGLESIA CRISTIANA EL SHADDAI DE VALLEDUPAR"
+              required
+            />
+            <small className={styles.help}>{AYUDA_NOMBRE_REGISTRO}</small>
           </div>
 
           <div className={styles.field}>

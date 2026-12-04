@@ -78,8 +78,5 @@ export function ubicar(): Promise<'ok' | 'negada' | 'fallo'> {
   });
 }
 
-/** Solo rutas internas de anuncios o iglesias: nada de saltar a otro sitio. */
-export function destinoSeguro(ruta: string | null): string | null {
-  if (!ruta || !ruta.startsWith('/') || ruta.startsWith('//')) return null;
-  return /^\/(announcements|churches)(\/[\w-]*)?$/.test(ruta) ? ruta : null;
-}
+export { destinoSeguro } from '@/app/lib/zona-cookie';
+

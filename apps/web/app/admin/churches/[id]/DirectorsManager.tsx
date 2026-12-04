@@ -9,6 +9,7 @@ import {
   adminUpdateDirector,
   type AdminDirector,
 } from '@/app/lib/directors';
+import { AYUDA_NOMBRE_REGISTRO, nombreDeRegistro } from '@/app/lib/nombre-registro';
 
 import styles from './DirectorsManager.module.css';
 
@@ -181,9 +182,12 @@ export function DirectorsManager({ churchId }: Props) {
               value={displayName}
               maxLength={150}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Ej: Pastor Juan Pérez"
+              onBlur={() => setDisplayName((n) => nombreDeRegistro(n))}
+              placeholder="Ej.: JUAN CARLOS PEREZ GOMEZ"
+              title={AYUDA_NOMBRE_REGISTRO}
               required
             />
+            <small className={styles.ayuda}>{AYUDA_NOMBRE_REGISTRO}</small>
           </label>
 
           <label className={styles.field}>
@@ -288,7 +292,9 @@ export function DirectorsManager({ churchId }: Props) {
                       <input
                         value={editDisplayName}
                         onChange={(e) => setEditDisplayName(e.target.value)}
+                        onBlur={() => setEditDisplayName((n) => nombreDeRegistro(n))}
                         placeholder="Nombre"
+                        title={AYUDA_NOMBRE_REGISTRO}
                         maxLength={150}
                       />
                       <input

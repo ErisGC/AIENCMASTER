@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
-import { anunciosAbiertos, cerrarAnuncios } from '@/app/lib/zona-cookie';
+import { cerrarAnuncios, zonaYaCompartida } from '@/app/lib/zona-cookie';
 
 import { esNavegadorDeAdministrador } from './Medidor';
 import {
@@ -24,10 +24,10 @@ import styles from './AvisoUbicacion.module.css';
  *
  * - Pasados unos segundos en cualquier página pública, explica qué se guarda
  *   y pregunta si comparte su zona. Si dice que no, no se vuelve a preguntar
- *   en 90 días (aunque los anuncios seguirán pidiéndola).
- * - Cuando alguien intentó abrir un anuncio sin compartirla, llega al inicio
- *   con `?ubicacion=<motivo>` y aquí se le explica, enseguida, que sin la
- *   ubicación no puede ver los anuncios, con la opción de compartirla.
+ *   en 90 días (los anuncios la siguen pidiendo, con «Ver sin compartir»).
+ * - Enlaces viejos que llegan al inicio con `?ubicacion=<motivo>` (antes la
+ *   zona era obligatoria para los anuncios): se explica que ya no lo es y se
+ *   ofrece compartirla o volver al anuncio sin compartirla.
  *
  * Lo que sale del equipo es la zona redondeada a unos 11 km, una vez al día.
  */
@@ -43,11 +43,10 @@ type Estado =
 
 const TEXTO_SIN_ZONA: Record<Motivo, string> = {
   negada:
-    'Para abrir cualquier anuncio necesitamos la zona aproximada desde donde nos visitas (unos 10 km a la redonda). No guardamos tu nombre, tu dirección ni tu ubicación exacta. El resto del portal lo puedes seguir viendo.',
+    'Nos ayudas si compartes la zona aproximada desde donde nos visitas (unos 10 km a la redonda), pero no es obligatorio. No guardamos tu nombre, tu dirección ni tu ubicación exacta.',
   bloqueada:
-    'Tu navegador tiene la ubicación bloqueada para este sitio. Para activarla, toca el candado o el ícono junto a la dirección de la página, entra a los permisos y permite la ubicación. Luego vuelve a intentarlo.',
-  'sin-soporte':
-    'Este navegador no permite compartir la ubicación. Abre el portal en Chrome, Safari o Firefox para ver los anuncios.',
+    'Tu navegador tiene la ubicación bloqueada para este sitio. Si quieres compartir tu zona, toca el candado o el ícono junto a la dirección de la página, entra a los permisos y permite la ubicación.',
+  'sin-soporte': 'Este navegador no permite compartir la ubicación.',
 };
 
 export function AvisoUbicacion() {
@@ -91,7 +90,7 @@ export function AvisoUbicacion() {
         if (!vivo) return;
         // Si la página ya la está pidiendo, o ya la compartió, no se repite.
         if (document.querySelector('[data-puerta-zona]')) return;
-        if (leerDecision()?.r === 'si' && anunciosAbiertos()) return;
+        if (leerDecision()?.r === 'si' && zonaYaCompartida()) return;
         setEstado({ tipo: 'pregunta' });
       }, ESPERA_MS);
     };
@@ -107,7 +106,7 @@ export function AvisoUbicacion() {
       // La pantalla de un anuncio se encarga sola de ubicar o preguntar.
       if (document.querySelector('[data-puerta-zona]')) return;
       if (d?.r === 'si') {
-        if (d.e === hoy() && anunciosAbiertos()) return;
+        if (d.e === hoy() && zonaYaCompartida()) return;
         // Ya aceptó: con el permiso vigente se renueva sin preguntar otra vez.
         // Si el navegador lo olvidó, se vuelve a explicar antes de pedirlo.
         if (p === 'granted') void ubicar();
@@ -157,7 +156,7 @@ export function AvisoUbicacion() {
         aria-describedby="aviso-zona-texto"
       >
         <p id="aviso-zona-titulo" className={styles.titulo}>
-          Sin compartir tu ubicación no puedes ver los anuncios
+          Los anuncios se pueden ver sin compartir la ubicación
         </p>
         <p id="aviso-zona-texto" className={styles.texto}>
           {TEXTO_SIN_ZONA[estado.motivo]}{' '}
@@ -187,14 +186,24 @@ export function AvisoUbicacion() {
               {estado.motivo === 'bloqueada' ? 'Ya la permití, intentar de nuevo' : 'Compartir mi zona'}
             </button>
           )}
-          <button
-            ref={estado.motivo === 'sin-soporte' ? principal : undefined}
-            type="button"
-            className={styles.no}
-            onClick={() => setEstado(null)}
-          >
-            Entendido
-          </button>
+          {estado.volver ? (
+            <a
+              href={`/ver-sin-compartir?volver=${encodeURIComponent(estado.volver)}`}
+              className={styles.no}
+              rel="nofollow"
+            >
+              Ver sin compartir
+            </a>
+          ) : (
+            <button
+              ref={estado.motivo === 'sin-soporte' ? principal : undefined}
+              type="button"
+              className={styles.no}
+              onClick={() => setEstado(null)}
+            >
+              Entendido
+            </button>
+          )}
         </div>
       </div>
     );
@@ -206,9 +215,9 @@ export function AvisoUbicacion() {
         ¿Desde dónde nos visitas?
       </p>
       <p className={styles.texto}>
-        Para ver los anuncios te pedimos la zona aproximada desde donde nos visitas (unos 10 km a la
-        redonda). No guardamos tu nombre, tu dirección ni tu ubicación exacta. Si prefieres no
-        compartirla, el resto del portal lo puedes seguir viendo.{' '}
+        Te pedimos la zona aproximada desde donde nos visitas (unos 10 km a la redonda) para saber a
+        dónde llegan los anuncios. No guardamos tu nombre, tu dirección ni tu ubicación exacta. Es
+        voluntario: sin compartirla puedes ver todo el portal, anuncios incluidos.{' '}
         <Link href="/politica-de-datos#estadisticas" className={styles.enlace}>
           Política de datos
         </Link>

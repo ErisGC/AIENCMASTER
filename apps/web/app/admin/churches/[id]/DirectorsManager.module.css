@@ -96,6 +96,12 @@
   box-shadow: 0 0 0 3px var(--accent-weak);
 }
 
+.ayuda {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
 .fileRow {
   display: flex;
   align-items: center;

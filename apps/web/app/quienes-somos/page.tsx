@@ -16,6 +16,17 @@ const CORREO = 'aienc.iglesias@gmail.com';
 const TELEFONO = '300 802 5144';
 const TELEFONO_E164 = '+573008025144';
 
+/**
+ * Formulario de solicitud de los estatutos. Lo crea y lo administra la
+ * Secretaría General; el botón aparece cuando se configura la dirección en
+ * `NEXT_PUBLIC_FORMULARIO_ESTATUTOS` (Vercel) y la AIENC tiene la copia del
+ * texto registrado ante el Ministerio. Mientras tanto se piden por correo.
+ */
+const FORMULARIO_ESTATUTOS = (() => {
+  const url = process.env.NEXT_PUBLIC_FORMULARIO_ESTATUTOS?.trim();
+  return url && /^https:\/\/[^\s"'<>]+$/.test(url) ? url : null;
+})();
+
 const DATOS: Array<[string, React.ReactNode]> = [
   ['Nombre legal', 'Iglesia Asociación de Iglesias Evangélicas del Norte de Colombia – AIENC'],
   ['NIT', '900.418.642-9'],
@@ -35,7 +46,8 @@ const DATOS: Array<[string, React.ReactNode]> = [
       Secretaría General)
     </span>,
   ],
-  ['Representante legal', 'Obed Ely Gutierrez Arias'],
+  // Nombres de directivos como en el registro: mayúscula sostenida y sin tildes.
+  ['Representante legal', 'OBED ELY GUTIERREZ ARIAS'],
 ];
 
 export default function QuienesSomosPage() {
@@ -99,6 +111,40 @@ export default function QuienesSomosPage() {
         </div>
       </section>
 
+      {/* ─── Estatutos (sección de normas) ─── */}
+      <section className={styles.card} id="estatutos">
+        <div className={styles.sectionLabel}>Normas</div>
+        <h2 className={styles.cardTitle}>Estatutos y documentos públicos</h2>
+        <div className={styles.prose}>
+          <p>
+            Los estatutos vigentes de la AIENC están inscritos en el Registro
+            Público de Entidades Religiosas del Ministerio del Interior y se
+            encuentran a disposición de cualquier interesado.{' '}
+            {FORMULARIO_ESTATUTOS ? (
+              <>
+                Solicite su copia mediante este formulario o escribiendo a{' '}
+                <a href={`mailto:${CORREO}`}>{CORREO}</a>.
+              </>
+            ) : (
+              <>
+                Solicite su copia escribiendo a{' '}
+                <a href={`mailto:${CORREO}`}>{CORREO}</a>.
+              </>
+            )}
+          </p>
+        </div>
+        {FORMULARIO_ESTATUTOS && (
+          <a
+            className={styles.boton}
+            href={FORMULARIO_ESTATUTOS}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Solicitar copia de los estatutos
+          </a>
+        )}
+      </section>
+
       {/* ─── Historia ─── */}
       <section className={styles.card}>
         <div className={styles.sectionLabel}>Nuestra historia</div>
@@ -146,7 +192,9 @@ export default function QuienesSomosPage() {
               <strong>
                 Asociación de Iglesias Evangélicas del Norte de Colombia
               </strong>{' '}
-              con la sigla <strong>AIENC</strong>, Nit. 892.115.043-8.
+              con la sigla <strong>AIENC</strong> y el Nit. 892.115.043-8. Ese
+              NIT corresponde a la personería anterior; el NIT vigente de la
+              AIENC es el 900.418.642-9.
             </p>
           </div>
 
@@ -157,7 +205,7 @@ export default function QuienesSomosPage() {
               N.° 6252 del 20 de diciembre a la Iglesia Asociación de Iglesias
               Evangélicas del Norte de Colombia AIENC, bajo el Nit.
               900.418.642-9, siendo representante legal el pastor presidente{' '}
-              <strong>Obed Ely Gutierrez Arias</strong>.
+              <strong>OBED ELY GUTIERREZ ARIAS</strong>.
             </p>
           </div>
 

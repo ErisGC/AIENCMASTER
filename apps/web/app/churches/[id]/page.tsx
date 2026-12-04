@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { NuevoBadge } from '@/app/components/NuevoBadge';
 import { PuertaUbicacion } from '@/app/components/PuertaUbicacion';
-import { zonaCompartida } from '@/app/lib/zona';
+import { anunciosVisibles } from '@/app/lib/zona';
 import { getPublicChurchById } from '@/app/lib/churches';
 import {
   getPublicChurchAnnouncements,
@@ -82,12 +82,12 @@ async function safeLoadStudies(id: string): Promise<ChurchStudy[]> {
 
 export default async function ChurchDetailPage({ params }: ChurchPageProps) {
   const { id } = await params;
-  const [church, announcements, studies, events, conZona] = await Promise.all([
+  const [church, announcements, studies, events, verAnuncios] = await Promise.all([
     loadChurch(id),
     safeLoadAnnouncements(id),
     safeLoadStudies(id),
     safeLoadEvents(id),
-    zonaCompartida(),
+    anunciosVisibles(),
   ]);
   const proximosEventos = events.slice(0, 8);
 
@@ -282,7 +282,7 @@ export default async function ChurchDetailPage({ params }: ChurchPageProps) {
               </span>
             </header>
 
-            {!conZona ? (
+            {!verAnuncios ? (
               <PuertaUbicacion que="iglesia" />
             ) : (
               <ul className={styles.announcementsList}>

@@ -75,6 +75,12 @@
   background: var(--btn-hover);
 }
 
+a.no {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .si:focus-visible,
 .no:focus-visible {
   outline: 2px solid var(--accent);
