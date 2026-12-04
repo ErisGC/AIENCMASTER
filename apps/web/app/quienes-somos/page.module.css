@@ -336,6 +336,31 @@
   border-color: color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border-soft));
 }
 
+/* Botón del formulario de solicitud de los estatutos. */
+.boton {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 0.4rem;
+  padding: 0.6rem 1.2rem;
+  border-radius: 999px;
+  background: var(--btn-primary-bg, #2563eb);
+  box-shadow: var(--btn-primary-shadow, none);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.boton:hover {
+  background: var(--btn-primary-bg-hover, var(--btn-primary-bg, #1d4ed8));
+}
+
+.boton:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+
 /* ─── Responsive ─── */
 
 @media (max-width: 860px) {

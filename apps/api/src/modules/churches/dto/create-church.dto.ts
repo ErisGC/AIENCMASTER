@@ -1,4 +1,4 @@
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
   IsBoolean,
   IsInt,
@@ -12,7 +12,11 @@ import {
   Min,
 } from "class-validator";
 
+import { aNombreDeRegistro } from "../../../common/text/nombre-registro";
+
 export class CreateChurchDto {
+  // Como en el registro del Ministerio: mayúscula sostenida y sin tildes.
+  @Transform(aNombreDeRegistro)
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)

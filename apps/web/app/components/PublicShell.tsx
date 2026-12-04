@@ -180,9 +180,6 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
-          <Link href="/admin" className={styles.mobileAdmin} onClick={closeMobile}>
-            Administración
-          </Link>
         </nav>
       </div>
 

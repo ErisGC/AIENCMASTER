@@ -13,6 +13,7 @@ import {
   adminToggleChurch,
   adminUpdateChurchMultipart,
 } from '@/app/lib/admin-churches';
+import { AYUDA_NOMBRE_REGISTRO, nombreDeRegistro } from '@/app/lib/nombre-registro';
 import { DirectorsManager } from './DirectorsManager';
 import { ChurchAnnouncementsManager } from './ChurchAnnouncementsManager';
 import { ChurchStudiesManager } from './ChurchStudiesManager';
@@ -355,7 +356,13 @@ export function EditChurchClient({
           <div className={styles.formGrid}>
             <div className={styles.field}>
               <label>Nombre</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} required />
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => setName((n) => nombreDeRegistro(n))}
+                required
+              />
+              <small className={styles.help}>{AYUDA_NOMBRE_REGISTRO}</small>
             </div>
 
             <div className={styles.field}>

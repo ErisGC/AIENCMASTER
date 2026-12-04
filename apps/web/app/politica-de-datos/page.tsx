@@ -58,7 +58,8 @@ export default function PoliticaDeDatosPage() {
             únicamente cuántas personas hubo en cada zona por día, nunca la
             ubicación exacta, el nombre ni la dirección. Sirve para saber en qué
             ciudades se sigue el portal y a dónde llegan los anuncios; por eso
-            se pide para abrirlos. El resto del portal se puede ver sin darla.
+            se pide al abrirlos, pero no es obligatoria: con «Ver sin compartir»
+            se puede leer todo el portal, anuncios incluidos.
           </li>
           <li>
             <strong>Mensajes de soporte.</strong> El nombre que la persona
@@ -118,8 +119,9 @@ export default function PoliticaDeDatosPage() {
           <li>La preferencia de tema claro u oscuro.</li>
           <li>La respuesta sobre compartir la zona, para no preguntar de más.</li>
           <li>
-            Una cookie con la hora en que se compartió la zona, que deja abrir
-            los anuncios durante dos días.
+            Una cookie que evita preguntar por la zona en cada anuncio: guarda
+            la hora en que se compartió (dura dos días) o que se eligió «Ver
+            sin compartir» (se borra al cerrar el navegador).
           </li>
         </ul>
         <p>
@@ -184,8 +186,10 @@ export default function PoliticaDeDatosPage() {
       <section className={styles.card}>
         <h2>Vigencia</h2>
         <p className={styles.vigencia}>
-          Esta política rige desde el 30 de noviembre de 2026. Los cambios
-          importantes se publicarán en esta misma página.
+          Esta política rige desde el 30 de noviembre de 2026. Se actualizó el
+          4 de diciembre de 2026: la zona aproximada dejó de ser necesaria para
+          ver los anuncios. Los cambios importantes se publicarán en esta misma
+          página.
         </p>
       </section>
     </main>

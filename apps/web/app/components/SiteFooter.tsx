@@ -75,11 +75,11 @@ export function SiteFooter() {
             Personería jurídica especial: Resolución No. 6252 del 20 de
             diciembre de 2010, Ministerio del Interior
           </span>
+          <Link href="/quienes-somos#estatutos" className={styles.link}>
+            Estatutos
+          </Link>
           <Link href="/politica-de-datos" className={styles.link}>
             Política de tratamiento de datos
-          </Link>
-          <Link href="/admin" className={styles.link}>
-            Administración
           </Link>
         </div>
       </div>

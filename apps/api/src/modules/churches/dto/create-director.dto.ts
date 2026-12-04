@@ -1,4 +1,4 @@
-import { Type } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
   IsEmail,
   IsInt,
@@ -11,7 +11,11 @@ import {
   ValidateIf,
 } from "class-validator";
 
+import { aNombreDeRegistro } from "../../../common/text/nombre-registro";
+
 export class CreateDirectorDto {
+  // Como en el registro del Ministerio: mayúscula sostenida y sin tildes.
+  @Transform(aNombreDeRegistro)
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)

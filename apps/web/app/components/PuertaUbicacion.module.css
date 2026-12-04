@@ -119,6 +119,13 @@
   color: var(--text);
 }
 
+/* «Ver sin compartir» es un enlace normal (funciona sin JavaScript). */
+a.no {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .no:hover {
   background: var(--btn-hover);
 }
