@@ -73,14 +73,16 @@ export class ChurchesService {
       order: { createdAt: "ASC" },
     });
 
-    // Para iglesias inactivas solo exponemos campos públicos mínimos.
-    // Las activas se serializan con la proyección pública (sin asistencia).
+    // Para iglesias inactivas solo exponemos el nombre y la ciudad (la
+    // tarjeta del directorio la muestra). Las activas se serializan con la
+    // proyección pública (sin asistencia).
     return churches.map((church) => {
       if (church.isActive) return toPublicChurch(church);
 
       return {
         id: church.id,
         name: church.name,
+        city: church.city,
         isActive: false,
         createdAt: church.createdAt,
         updatedAt: church.updatedAt,

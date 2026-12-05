@@ -209,3 +209,61 @@ describe("Iglesias — las imágenes sólo las escribe el servidor", () => {
     );
   });
 });
+
+describe("Iglesias — lista pública", () => {
+  it("las inactivas salen solo con nombre y ciudad; las activas, completas", async () => {
+    const fecha = new Date("2026-12-05T12:00:00Z");
+    const repo = {
+      find: jest.fn().mockResolvedValue([
+        {
+          id: "a",
+          name: "IGLESIA EMAUS DE ATANQUEZ",
+          city: "Atánquez",
+          address: "Calle 1",
+          avgAttendance: 40,
+          isActive: true,
+          isHeadquarters: false,
+          limitedProfile: false,
+          createdAt: fecha,
+          updatedAt: fecha,
+        },
+        {
+          id: "b",
+          name: "IGLESIA DE RIOHACHA",
+          city: "Riohacha",
+          address: "Carrera 2",
+          mapsLat: 11.5,
+          mapsLng: -72.9,
+          mainImageUrl: "https://cdn/r.png",
+          avgAttendance: 25,
+          isActive: false,
+          isHeadquarters: false,
+          limitedProfile: false,
+          createdAt: fecha,
+          updatedAt: fecha,
+        },
+      ]),
+    };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        ChurchesService,
+        { provide: getRepositoryToken(Church), useValue: repo },
+        { provide: CloudinaryService, useValue: {} },
+        { provide: DirectorsService, useValue: {} },
+      ],
+    }).compile();
+
+    const [activa, inactiva] = await module.get(ChurchesService).findAllPublic();
+
+    expect(activa).toMatchObject({ name: "IGLESIA EMAUS DE ATANQUEZ", city: "Atánquez", address: "Calle 1" });
+    expect(activa).not.toHaveProperty("avgAttendance");
+    expect(inactiva).toEqual({
+      id: "b",
+      name: "IGLESIA DE RIOHACHA",
+      city: "Riohacha",
+      isActive: false,
+      createdAt: fecha,
+      updatedAt: fecha,
+    });
+  });
+});
