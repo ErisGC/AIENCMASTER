@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import { ChurchCard } from '@/app/components/ChurchCard';
+import { ChurchIcon } from '@/app/components/ChurchIcon';
 import { getPublicChurches } from '@/app/lib/churches';
 
 import styles from './ChurchesPage.module.css';
+import { VistaSelector } from './VistaSelector';
 
 export const metadata: Metadata = {
   title: 'Iglesias asociadas — AIENC',
@@ -45,11 +47,26 @@ export default async function ChurchesPage() {
         </div>
       </section>
 
-      <section className={styles.grid} data-reveal>
-        {churches.map((church) => (
-          <ChurchCard key={church.id} church={church} />
-        ))}
-      </section>
+      {churches.length > 0 && (
+        <>
+          <VistaSelector />
+
+          {/* Las dos vistas van en la página; el CSS muestra la elegida. */}
+          <div data-reveal>
+            <section className={`${styles.grid} ${styles.soloTarjetas}`}>
+              {churches.map((church) => (
+                <ChurchCard key={church.id} church={church} />
+              ))}
+            </section>
+
+            <section className={`${styles.iconos} ${styles.soloIconos}`}>
+              {churches.map((church) => (
+                <ChurchIcon key={church.id} church={church} />
+              ))}
+            </section>
+          </div>
+        </>
+      )}
 
       {churches.length === 0 && (
         <div className={styles.empty}>

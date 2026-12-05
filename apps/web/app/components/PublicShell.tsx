@@ -12,6 +12,7 @@ import { ScrollReveal } from './ScrollReveal';
 import { SiteFooter } from './SiteFooter';
 import { SupportWidget } from './SupportWidget';
 import { ThemeToggle } from './ThemeToggle';
+import { VaivenDeColor } from './VaivenDeColor';
 
 type NavItem = {
   href: string;
@@ -100,6 +101,7 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
     <div className={styles.shell}>
       <ScrollReveal />
       <Medidor />
+      <VaivenDeColor />
 
       <header className={topnavClass}>
         <div className={styles.navInner}>
@@ -138,7 +140,7 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
           </nav>
 
           <div className={styles.navActions}>
-            <ThemeToggle className={styles.themeBtn} />
+            <ThemeToggle className={styles.themeBtn} conVaiven />
 
             <button
               ref={menuBtnRef}

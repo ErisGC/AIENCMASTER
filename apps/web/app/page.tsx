@@ -75,11 +75,6 @@ export default async function HomePage() {
             </Link>
           </div>
         </div>
-
-        <div className={styles.scrollHint} aria-hidden>
-          <span className={styles.scrollDot} />
-          <span className={styles.scrollText}>Desliza</span>
-        </div>
       </section>
 
       {/* ─────────────────  BANDA: QUÉ ES ESTO  ───────────────── */}

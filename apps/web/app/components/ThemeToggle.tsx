@@ -1,5 +1,10 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+import { alternarVaiven, useVaiven } from '@/app/lib/preferencias';
+import { useIsClient } from '@/app/lib/useIsClient';
 import { useTheme } from '@/app/lib/useTheme';
 import styles from './ThemeToggle.module.css';
 
@@ -32,6 +37,11 @@ type Props = {
   className?: string;
   /** Muestra el nombre del modo al lado del ícono. */
   withLabel?: boolean;
+  /**
+   * En el portal público el clic derecho enciende o apaga el vaivén de color
+   * del fondo. En el panel no hay vaivén y el clic derecho queda normal.
+   */
+  conVaiven?: boolean;
 };
 
 /**
@@ -39,17 +49,41 @@ type Props = {
  * oscuro. Los dos íconos se pintan siempre y el CSS muestra el que toca según
  * el data-theme del documento, así no hay parpadeo al cargar.
  */
-export function ThemeToggle({ className, withLabel = false }: Props) {
+export function ThemeToggle({ className, withLabel = false, conVaiven = false }: Props) {
   const { theme, toggleTheme } = useTheme();
+  const vaiven = useVaiven();
+  const esCliente = useIsClient();
+  const [aviso, setAviso] = useState<string | null>(null);
+  const reloj = useRef<number | undefined>(undefined);
   const nextLabel = theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro';
+  const titulo = conVaiven
+    ? `${nextLabel}. Clic derecho: ${vaiven ? 'apagar' : 'encender'} el vaivén de color`
+    : nextLabel;
+
+  useEffect(() => () => window.clearTimeout(reloj.current), []);
+
+  const alClicDerecho = (e: React.MouseEvent) => {
+    if (!conVaiven) return;
+    e.preventDefault();
+    const encendido = alternarVaiven();
+    setAviso(
+      encendido
+        ? 'Vaivén de color encendido.'
+        : 'Vaivén de color apagado. Clic derecho en este botón para volver a encenderlo.',
+    );
+    window.clearTimeout(reloj.current);
+    reloj.current = window.setTimeout(() => setAviso(null), 3600);
+  };
 
   return (
+    <>
     <button
       type="button"
       onClick={toggleTheme}
+      onContextMenu={alClicDerecho}
       className={`${styles.toggle} ${className ?? ''}`}
       aria-label={nextLabel}
-      title={nextLabel}
+      title={titulo}
     >
       <span className={styles.icons} aria-hidden>
         <span className={styles.moon}>
@@ -66,5 +100,13 @@ export function ThemeToggle({ className, withLabel = false }: Props) {
         </span>
       )}
     </button>
+    {esCliente &&
+      createPortal(
+        <div className={styles.aviso} role="status" aria-live="polite" data-visible={aviso ? 'si' : 'no'}>
+          {aviso}
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
