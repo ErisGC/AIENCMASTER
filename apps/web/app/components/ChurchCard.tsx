@@ -8,7 +8,7 @@ import styles from './ChurchCard.module.css';
 const PALABRAS_SUELTAS = new Set(['iglesia', 'de', 'del', 'la', 'el', 'los', 'las', 'y']);
 
 /** Iniciales para la tarjeta sin foto: "Iglesia Monte Sión" → "MS". */
-function iniciales(nombre: string) {
+export function iniciales(nombre: string) {
   const palabras = nombre
     .split(/\s+/)
     .filter((p) => p && !PALABRAS_SUELTAS.has(p.toLowerCase()));

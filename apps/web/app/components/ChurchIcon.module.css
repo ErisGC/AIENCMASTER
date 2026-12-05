@@ -1,0 +1,96 @@
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 1rem 0.6rem 1.1rem;
+  border-radius: var(--radius-md);
+  color: inherit;
+  text-decoration: none;
+  text-align: center;
+  transition: background-color 180ms ease;
+}
+
+.activa:hover,
+.activa:focus-visible {
+  background: var(--state-hover);
+}
+
+/* Como la foto de perfil en la página de la iglesia: cuadrada y redondeada. */
+.icono {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 26px;
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-1);
+  /* Sin foto: el mismo cielo con luz dorada de las tarjetas. */
+  background:
+    radial-gradient(circle at 85% 0%, rgba(255, 228, 160, 0.55), transparent 45%),
+    linear-gradient(135deg, #1d4f8c, #2a6bb5 55%, #0e7c70);
+  transition:
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+:root[data-theme='dark'] .icono {
+  background:
+    radial-gradient(circle at top left, rgba(140, 176, 255, 0.18), transparent 32%),
+    radial-gradient(circle at bottom right, rgba(217, 163, 94, 0.14), transparent 28%),
+    linear-gradient(135deg, rgba(19, 29, 46, 0.92), rgba(14, 22, 35, 0.96));
+}
+
+.activa:hover .icono,
+.activa:focus-visible .icono {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-2);
+}
+
+.foto {
+  object-fit: cover;
+}
+
+.monograma {
+  font-family: var(--font-display);
+  font-size: 2.3rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 8px 22px rgba(10, 30, 60, 0.3);
+}
+
+.nombre {
+  max-width: 22ch;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.estado {
+  margin-top: -0.35rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.inactiva .icono {
+  opacity: 0.6;
+  filter: grayscale(0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile,
+  .icono {
+    transition: none;
+  }
+
+  .activa:hover .icono,
+  .activa:focus-visible .icono {
+    transform: none;
+  }
+}

@@ -17,7 +17,20 @@ export const THEME_COLOR: Record<Theme, string> = {
 };
 
 /**
- * Corre en el <head> antes de pintar: aplica la tonalidad guardada para que la
- * página no parpadee con la otra al cargar. Si no hay nada guardado, claro.
+ * Vaivén de color del fondo en el portal. Se apaga o se enciende con clic
+ * derecho en el botón de sol y luna; si no hay nada guardado, arranca
+ * encendido salvo que el sistema pida reducir el movimiento.
  */
-export const THEME_INIT_SCRIPT = `(function(){var d=document.documentElement;var t='light';try{var s=localStorage.getItem('${THEME_STORAGE_KEY}');if(s!=='light'&&s!=='dark'){s=localStorage.getItem('${LEGACY_THEME_STORAGE_KEY}');}if(s==='dark'||s==='light'){t=s;}}catch(e){}d.setAttribute('data-theme',t);function m(){var e=document.querySelector('meta[name="theme-color"]');if(e){e.setAttribute('content',d.getAttribute('data-theme')==='dark'?'${THEME_COLOR.dark}':'${THEME_COLOR.light}');}}m();document.addEventListener('DOMContentLoaded',m);})();`;
+export const VAIVEN_STORAGE_KEY = 'aienc-vaiven';
+
+/** Cómo se ve el directorio de iglesias: tarjetas (por defecto) o íconos. */
+export const VISTA_IGLESIAS_STORAGE_KEY = 'aienc-vista-iglesias';
+export type VistaIglesias = 'tarjetas' | 'iconos';
+
+/**
+ * Corre en el <head> antes de pintar: aplica la tonalidad guardada para que la
+ * página no parpadee con la otra al cargar (si no hay nada guardado, claro), y
+ * deja en el documento las otras dos preferencias (vaivén y vista de
+ * iglesias) para que el CSS las tome desde el primer cuadro.
+ */
+export const THEME_INIT_SCRIPT = `(function(){var d=document.documentElement;function g(k){try{return localStorage.getItem(k);}catch(e){return null;}}var t='light';var s=g('${THEME_STORAGE_KEY}');if(s!=='light'&&s!=='dark'){s=g('${LEGACY_THEME_STORAGE_KEY}');}if(s==='dark'||s==='light'){t=s;}d.setAttribute('data-theme',t);var v=g('${VAIVEN_STORAGE_KEY}');var r=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);d.setAttribute('data-vaiven',v==='on'||(v!=='off'&&!r)?'on':'off');d.setAttribute('data-vista-iglesias',g('${VISTA_IGLESIAS_STORAGE_KEY}')==='iconos'?'iconos':'tarjetas');function m(){var e=document.querySelector('meta[name="theme-color"]');if(e){e.setAttribute('content',d.getAttribute('data-theme')==='dark'?'${THEME_COLOR.dark}':'${THEME_COLOR.light}');}}m();document.addEventListener('DOMContentLoaded',m);})();`;

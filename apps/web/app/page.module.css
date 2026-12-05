@@ -111,57 +111,6 @@
   background: var(--hero-secondary-bg-hover);
 }
 
-.scrollHint {
-  position: absolute;
-  bottom: 1.6rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.scrollDot {
-  width: 22px;
-  height: 36px;
-  border: 2px solid var(--hero-scroll);
-  border-radius: 999px;
-  position: relative;
-}
-
-.scrollDot::after {
-  content: '';
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 3px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--hero-scroll);
-  animation: scrollPulse 1.8s ease-in-out infinite;
-}
-
-.scrollText {
-  font-size: 0.7rem;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--hero-scroll);
-}
-
-@keyframes scrollPulse {
-  0%, 100% { opacity: 0.3; transform: translate(-50%, 0); }
-  50% { opacity: 1; transform: translate(-50%, 8px); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .scrollDot::after {
-    animation: none;
-  }
-}
-
 /* ─────────────────────────  BANDAS  ───────────────────────── */
 
 .band {
@@ -254,12 +203,5 @@
   .primaryAction,
   .secondaryAction {
     flex: 1 1 auto;
-  }
-
-  /* La pista "Desliza" (indicador de scroll, posicionada absolute al fondo
-     del hero) se superpone con los botones en viewports estrechos. Es
-     puramente decorativa, así que la ocultamos en móvil. */
-  .scrollHint {
-    display: none;
   }
 }
