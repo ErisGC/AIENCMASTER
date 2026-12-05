@@ -47,7 +47,7 @@ export function ChurchCard({ church }: { church: Church }) {
           >
             {church.isActive ? 'Activa' : 'Inactiva'}
           </span>
-          <span className={styles.cityBadge}>{church.city}</span>
+          {church.city && <span className={styles.cityBadge}>{church.city}</span>}
         </div>
       </div>
 
