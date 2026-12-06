@@ -1,89 +1,89 @@
-'use client';
+import styles from './VaivenDeColor.module.css';
 
-import { useEffect } from 'react';
+/*
+ * Vaivén de color del portal: un mar detrás de la página. Tres olas corren por
+ * la parte de abajo, cada una a su ritmo y en su sentido, se mecen y suben con
+ * la marea, mientras el cielo va y viene entre el tono del modo y un color
+ * vivo (cielo y amatista, río y oro) que cambia de una pasada a la otra.
+ *
+ * Todo se mueve con animaciones de CSS sobre transform y opacity, que el
+ * navegador resuelve aparte del resto de la página: por eso va fluido y no
+ * repinta el contenido. El CSS lo muestra solo con data-vaiven="on" en el
+ * <html> (lo pone el script del <head> antes de pintar), y con este elemento
+ * presente globals.css afirma los textos para que se sigan leyendo encima.
+ * Se apaga con clic derecho (o dejando presionado) el botón de sol y luna.
+ */
 
-import { useVaiven } from '@/app/lib/preferencias';
+/** Ancho de la franja de cada ola: dos vueltas completas del dibujo. */
+const ANCHO = 2880;
+/** Alto del dibujo; el SVG se estira al alto del mar sin guardar proporción. */
+const ALTO = 320;
+const VUELTA = ANCHO / 2;
 
-/** Una ida y vuelta completa del fondo, en milisegundos. */
-const PERIODO_MS = 30_000;
-/** Solo se escribe el valor cuando cambia al menos esto: menos repintados. */
-const PASO = 0.01;
-/** Al apagarlo (o al salir al panel), vuelve a su tono en este tiempo. */
-const REGRESO_MS = 900;
-
-let regreso = 0;
-
-function quitar(raiz: HTMLElement) {
-  raiz.classList.remove('vaiven');
-  raiz.style.removeProperty('--vaiven');
-}
-
-function valorActual(raiz: HTMLElement) {
-  const v = Number.parseFloat(raiz.style.getPropertyValue('--vaiven'));
-  return Number.isFinite(v) ? Math.min(Math.max(v, 0), 1) : 0;
-}
-
-/** Lleva el fondo de vuelta a su tono, suave, y luego suelta la clase. */
-function regresar(raiz: HTMLElement) {
-  cancelAnimationFrame(regreso);
-  const desde = valorActual(raiz);
-  if (desde <= 0) {
-    quitar(raiz);
-    return;
-  }
-  const inicio = performance.now();
-  const paso = (ahora: number) => {
-    const p = Math.min((ahora - inicio) / REGRESO_MS, 1);
-    raiz.style.setProperty('--vaiven', (desde * (1 - p) ** 3).toFixed(3));
-    if (p < 1) regreso = requestAnimationFrame(paso);
-    else quitar(raiz);
-  };
-  regreso = requestAnimationFrame(paso);
-}
+type Onda = { veces: number; alto: number; fase: number };
 
 /**
- * Vaivén de color del portal: el fondo de la página va y viene, despacio,
- * entre su tono y uno cercano al punto medio con el otro modo. Mueve la
- * variable --vaiven (0 a 1) del <html>; globals.css hace el resto, incluido
- * afirmar los textos que van sobre el fondo para que se sigan leyendo.
- *
- * Solo corre en el portal público (el panel no lo monta). Se apaga con clic
- * derecho en el botón de sol y luna, y queda guardado.
+ * Perfil de una ola como suma de senos. Cada onda da un número entero de
+ * vueltas en media franja, así el dibujo se repite exacto y la ola puede
+ * correr sin fin sin que se note la costura.
  */
+function perfil(base: number, ondas: Onda[]) {
+  const puntos: string[] = [];
+  for (let x = 0; x <= ANCHO; x += 12) {
+    let y = base;
+    for (const o of ondas) y += o.alto * Math.sin((2 * Math.PI * o.veces * x) / VUELTA + o.fase);
+    puntos.push(`${x},${y.toFixed(1)}`);
+  }
+  return `M${puntos.join(' L')}`;
+}
+
+const OLAS = [
+  { clase: styles.olaFondo, cresta: perfil(84, [
+    { veces: 1, alto: 30, fase: 0 },
+    { veces: 2, alto: 12, fase: 1.3 },
+    { veces: 3, alto: 5, fase: 0.4 },
+  ]) },
+  { clase: styles.olaMedia, cresta: perfil(150, [
+    { veces: 2, alto: 20, fase: 2.1 },
+    { veces: 3, alto: 9, fase: 0.2 },
+    { veces: 5, alto: 4, fase: 1.7 },
+  ]) },
+  { clase: styles.olaFrente, cresta: perfil(212, [
+    { veces: 2, alto: 16, fase: 4.0 },
+    { veces: 4, alto: 8, fase: 2.6 },
+    { veces: 7, alto: 3, fase: 0.9 },
+  ]) },
+];
+
 export function VaivenDeColor() {
-  const encendido = useVaiven();
+  return (
+    <div className={styles.mar} data-vaiven-mar="" aria-hidden="true">
+      <div className={styles.cielo}>
+        <div className={styles.cieloAmatista} />
+        <div className={styles.cieloRio} />
+      </div>
 
-  useEffect(() => {
-    if (!encendido) return;
-    const raiz = document.documentElement;
-    cancelAnimationFrame(regreso);
-    raiz.classList.add('vaiven');
-
-    // Si venía regresando, sigue desde donde quedó en vez de saltar.
-    let tiempo = (Math.acos(1 - 2 * valorActual(raiz)) * PERIODO_MS) / (2 * Math.PI);
-    let anterior: number | null = null;
-    let escrito = -1;
-    let id = 0;
-
-    const cuadro = (ahora: number) => {
-      // Solo cuenta el tiempo con la pestaña a la vista: al volver sigue
-      // donde iba, sin saltos.
-      if (anterior !== null) tiempo += Math.min(ahora - anterior, 100);
-      anterior = ahora;
-      const v = (1 - Math.cos((2 * Math.PI * tiempo) / PERIODO_MS)) / 2;
-      if (Math.abs(v - escrito) >= PASO) {
-        raiz.style.setProperty('--vaiven', v.toFixed(3));
-        escrito = v;
-      }
-      id = requestAnimationFrame(cuadro);
-    };
-    id = requestAnimationFrame(cuadro);
-
-    return () => {
-      cancelAnimationFrame(id);
-      regresar(raiz);
-    };
-  }, [encendido]);
-
-  return null;
+      <div className={styles.marea}>
+        {OLAS.map(({ clase, cresta }, i) => (
+          <div key={i} className={`${styles.ola} ${clase}`}>
+            <svg
+              className={styles.franja}
+              viewBox={`0 0 ${ANCHO} ${ALTO}`}
+              preserveAspectRatio="none"
+              focusable="false"
+            >
+              <defs>
+                <linearGradient id={`vaiven-ola-${i}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" className={styles.tonoArriba} />
+                  <stop offset="1" className={styles.tonoAbajo} />
+                </linearGradient>
+              </defs>
+              <path d={`${cresta} L${ANCHO},${ALTO} L0,${ALTO} Z`} fill={`url(#vaiven-ola-${i})`} />
+              <path d={cresta} className={styles.espuma} vectorEffect="non-scaling-stroke" />
+            </svg>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }

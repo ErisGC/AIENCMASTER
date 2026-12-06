@@ -18,6 +18,13 @@
   background: var(--hero-fallback);
 }
 
+/* Con el vaivén encendido, el pie de la portada se funde con el mar de fondo
+   en lugar de cortar en una línea. */
+:global(html[data-vaiven='on']) .hero {
+  -webkit-mask-image: linear-gradient(180deg, #000 84%, transparent);
+  mask-image: linear-gradient(180deg, #000 84%, transparent);
+}
+
 .heroInner {
   position: relative;
   z-index: 1;

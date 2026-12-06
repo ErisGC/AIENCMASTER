@@ -12,6 +12,21 @@
   width: 18px;
   height: 18px;
   flex-shrink: 0;
+  transition: transform 220ms ease;
+}
+
+/* Con el vaivén, el dedo sostenido no debe seleccionar ni abrir el menú del
+   sistema; mientras se sostiene, el ícono gira y se encoge como señal. */
+.conVaiven {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.toggle[data-presionando='si'] .icons {
+  transform: rotate(-35deg) scale(0.78);
+  transition: transform 550ms cubic-bezier(0.3, 0, 0.2, 1);
 }
 
 .icons svg {
@@ -60,13 +75,14 @@
   display: inline;
 }
 
-/* Aviso breve al encender o apagar el vaivén con clic derecho. */
+/* Aviso breve al encender o apagar el vaivén: aparece bajo la barra, al lado
+   del botón que se acaba de usar. */
 .aviso {
   position: fixed;
-  left: 50%;
-  bottom: 1.5rem;
+  top: calc(var(--topnav-height, 72px) + 0.6rem);
+  right: calc((100vw - min(var(--band-max, 1240px), 100vw - 3rem)) / 2);
   z-index: 80;
-  max-width: min(92vw, 30rem);
+  max-width: min(calc(100vw - 2rem), 22rem);
   padding: 0.75rem 1.1rem;
   border-radius: 14px;
   border: 1px solid var(--border-strong);
@@ -75,20 +91,30 @@
   box-shadow: var(--shadow-2);
   font-size: 0.92rem;
   line-height: 1.45;
-  text-align: center;
   pointer-events: none;
-  transform: translate(-50%, 0);
   transition: opacity 200ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .aviso[data-visible='no'] {
   opacity: 0;
-  transform: translate(-50%, 10px);
+  transform: translateY(-8px);
+}
+
+/* En el celular ocupa el ancho, centrado bajo la barra. */
+@media (max-width: 720px) {
+  .aviso {
+    left: 1rem;
+    right: 1rem;
+    max-width: none;
+    text-align: center;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .moon,
   .sun,
+  .icons,
+  .toggle[data-presionando='si'] .icons,
   .aviso {
     transition: none;
   }

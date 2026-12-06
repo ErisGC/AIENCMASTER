@@ -38,11 +38,17 @@ type Props = {
   /** Muestra el nombre del modo al lado del ícono. */
   withLabel?: boolean;
   /**
-   * En el portal público el clic derecho enciende o apaga el vaivén de color
-   * del fondo. En el panel no hay vaivén y el clic derecho queda normal.
+   * En el portal público el clic derecho (o dejarlo presionado, en pantallas
+   * táctiles) enciende o apaga el vaivén de color del fondo. En el panel no
+   * hay vaivén y el botón queda normal.
    */
   conVaiven?: boolean;
 };
+
+/** Cuánto hay que sostener el dedo para que cuente como presión larga. */
+const PRESION_LARGA_MS = 550;
+/** Si el dedo se corre más que esto, era un desplazamiento y no una presión. */
+const HOLGURA_PX = 10;
 
 /**
  * Botón de sol y luna para alternar entre el modo claro (Nueva Jerusalén) y el
@@ -54,34 +60,103 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
   const vaiven = useVaiven();
   const esCliente = useIsClient();
   const [aviso, setAviso] = useState<string | null>(null);
+  const [presionando, setPresionando] = useState(false);
   const reloj = useRef<number | undefined>(undefined);
+  const espera = useRef<number | undefined>(undefined);
+  const inicio = useRef<{ x: number; y: number } | null>(null);
+  const ultimoToque = useRef(0);
+  const saltarClic = useRef(false);
   const nextLabel = theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro';
   const titulo = conVaiven
-    ? `${nextLabel}. Clic derecho: ${vaiven ? 'apagar' : 'encender'} el vaivén de color`
+    ? `${nextLabel}. Clic derecho o dejarlo presionado: ${vaiven ? 'apagar' : 'encender'} el vaivén de color`
     : nextLabel;
 
-  useEffect(() => () => window.clearTimeout(reloj.current), []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(reloj.current);
+      window.clearTimeout(espera.current);
+    },
+    [],
+  );
+
+  const alternar = (tactil: boolean) => {
+    const encendido = alternarVaiven();
+    const comoVolver = tactil
+      ? 'Deja presionado este botón para volver a encenderlo.'
+      : 'Clic derecho en este botón para volver a encenderlo.';
+    setAviso(encendido ? 'Vaivén de color encendido.' : `Vaivén de color apagado. ${comoVolver}`);
+    window.clearTimeout(reloj.current);
+    reloj.current = window.setTimeout(() => setAviso(null), 3600);
+  };
+
+  const soltar = () => {
+    window.clearTimeout(espera.current);
+    inicio.current = null;
+    setPresionando(false);
+    // El clic que sigue a la presión larga llega enseguida; si no llega (hay
+    // navegadores que no lo mandan), que no se coma el siguiente.
+    if (saltarClic.current) {
+      window.setTimeout(() => {
+        saltarClic.current = false;
+      }, 400);
+    }
+  };
+
+  // En pantallas táctiles: dejar el dedo sobre el botón alterna el vaivén.
+  const alPresionar = (e: React.PointerEvent) => {
+    saltarClic.current = false;
+    if (!conVaiven || e.pointerType === 'mouse') return;
+    ultimoToque.current = performance.now();
+    inicio.current = { x: e.clientX, y: e.clientY };
+    setPresionando(true);
+    window.clearTimeout(espera.current);
+    espera.current = window.setTimeout(() => {
+      inicio.current = null;
+      setPresionando(false);
+      // Al levantar el dedo llega un clic: ese no debe cambiar el modo.
+      saltarClic.current = true;
+      navigator.vibrate?.(12);
+      alternar(true);
+    }, PRESION_LARGA_MS);
+  };
+
+  const alMover = (e: React.PointerEvent) => {
+    const p = inicio.current;
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > HOLGURA_PX) soltar();
+  };
+
+  const alClic = () => {
+    if (saltarClic.current) {
+      saltarClic.current = false;
+      return;
+    }
+    toggleTheme();
+  };
 
   const alClicDerecho = (e: React.MouseEvent) => {
     if (!conVaiven) return;
     e.preventDefault();
-    const encendido = alternarVaiven();
-    setAviso(
-      encendido
-        ? 'Vaivén de color encendido.'
-        : 'Vaivén de color apagado. Clic derecho en este botón para volver a encenderlo.',
-    );
-    window.clearTimeout(reloj.current);
-    reloj.current = window.setTimeout(() => setAviso(null), 3600);
+    // En Android la presión larga también abre este menú: ya se atendió arriba.
+    const tipo = (e.nativeEvent as Partial<PointerEvent>).pointerType;
+    if (tipo === 'touch' || tipo === 'pen' || performance.now() - ultimoToque.current < 1500) {
+      return;
+    }
+    alternar(false);
   };
 
   return (
     <>
     <button
       type="button"
-      onClick={toggleTheme}
+      onClick={alClic}
       onContextMenu={alClicDerecho}
-      className={`${styles.toggle} ${className ?? ''}`}
+      onPointerDown={alPresionar}
+      onPointerMove={alMover}
+      onPointerUp={soltar}
+      onPointerCancel={soltar}
+      onPointerLeave={soltar}
+      data-presionando={presionando ? 'si' : undefined}
+      className={`${styles.toggle} ${conVaiven ? styles.conVaiven : ''} ${className ?? ''}`}
       aria-label={nextLabel}
       title={titulo}
     >

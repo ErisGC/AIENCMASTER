@@ -313,29 +313,34 @@
 }
 
 /*
- * Vaivén de color (portal público). VaivenDeColor mueve --vaiven de 0 a 1 y
- * de vuelta: el fondo de la página va desde su tono hasta algo menos de la
- * mitad del camino hacia el otro modo. Justo en el punto medio el texto que va
- * sobre el fondo deja de leerse en los dos modos, por eso el tope es 40 % en
- * claro y 34 % en oscuro (por luminosidad, los dos recorren lo mismo), y los
- * textos y el color principal se afirman a la par: a lo más oscuro (o claro)
- * del vaivén siguen por encima de 4,5:1. Las tarjetas y paneles no cambian.
- * Sin la clase .vaiven (apagado, o en el panel) todo queda como siempre.
+ * Vaivén de color (portal público). VaivenDeColor pinta detrás de la página un
+ * mar con olas y un cielo que va y viene entre el tono del modo y colores
+ * vivos. Mientras está encendido, los textos que pueden caer encima se
+ * afirman: medidos contra el punto más intenso (las tres olas cruzadas sobre
+ * el cielo más fuerte) quedan por encima de 4,5:1 en los dos modos. Las
+ * tarjetas y paneles tienen fondo propio y no cambian. Sin el mar en la página
+ * (apagado, o en el panel) todo queda como siempre.
  */
-:root.vaiven:not([data-theme="dark"]) {
-  --bg-main: color-mix(in srgb, #F5F9FD, #08121F calc(var(--vaiven, 0) * 40%));
-  --text-main: color-mix(in srgb, #172A46, #0B1628 calc(var(--vaiven, 0) * 100%));
-  --text-muted: color-mix(in srgb, var(--text-main) calc(74% + var(--vaiven, 0) * 26%), transparent);
-  --text-soft: color-mix(in srgb, var(--text-main) calc(58% + var(--vaiven, 0) * 32%), transparent);
-  --color-primary: color-mix(in srgb, #2A6BB5, #0D305B calc(var(--vaiven, 0) * 100%));
+:root[data-vaiven="on"]:not([data-theme="dark"]):has([data-vaiven-mar]) {
+  --text-main: #0B1628;
+  --text-muted: rgba(11, 22, 40, 0.9);
+  --text-soft: rgba(11, 22, 40, 0.8);
+  --color-primary: #0E3470;
+  --gem-emerald-deep: #053F38;
+  --gem-topaz-text: #4A3304;
+  --danger: #6E0E22;
+  /* La portada tiene fondo propio: su antetítulo dorado queda como siempre. */
+  --hero-eyebrow: #8A6512;
 }
 
-:root.vaiven[data-theme="dark"] {
-  --bg-main: color-mix(in srgb, #08121F, #F5F9FD calc(var(--vaiven, 0) * 34%));
-  --text-main: color-mix(in srgb, #EDF3FF, #FFFFFF calc(var(--vaiven, 0) * 100%));
-  --text-muted: color-mix(in srgb, var(--text-main) calc(72% + var(--vaiven, 0) * 28%), transparent);
-  --text-soft: color-mix(in srgb, var(--text-main) calc(54% + var(--vaiven, 0) * 34%), transparent);
-  --color-primary: color-mix(in srgb, #6FA8DC, #C8E0F6 calc(var(--vaiven, 0) * 100%));
+:root[data-vaiven="on"][data-theme="dark"]:has([data-vaiven-mar]) {
+  --text-main: #FFFFFF;
+  --text-muted: rgba(255, 255, 255, 0.9);
+  --text-soft: rgba(255, 255, 255, 0.8);
+  --color-primary: #D6E9FA;
+  --gem-emerald-deep: #A6EBDA;
+  --gem-topaz-text: #F6DE9C;
+  --danger: #FFC9D3;
 }
 
 * {

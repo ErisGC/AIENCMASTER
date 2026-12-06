@@ -17,9 +17,10 @@ export const THEME_COLOR: Record<Theme, string> = {
 };
 
 /**
- * Vaivén de color del fondo en el portal. Se apaga o se enciende con clic
- * derecho en el botón de sol y luna; si no hay nada guardado, arranca
- * encendido salvo que el sistema pida reducir el movimiento.
+ * Vaivén de color del fondo en el portal (el mar con olas). Se apaga o se
+ * enciende con clic derecho en el botón de sol y luna, o dejándolo presionado
+ * en pantallas táctiles; si no hay nada guardado, arranca encendido salvo que
+ * el sistema pida reducir el movimiento.
  */
 export const VAIVEN_STORAGE_KEY = 'aienc-vaiven';
 
