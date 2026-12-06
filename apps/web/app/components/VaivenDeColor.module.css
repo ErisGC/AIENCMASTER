@@ -1,0 +1,229 @@
+/*
+ * El mar de fondo del vaivén. Colores medidos: aun donde se cruzan las tres
+ * olas sobre el cielo más intenso, los textos (afirmados en globals.css)
+ * quedan por encima de 4,5:1 en los dos modos.
+ */
+.mar {
+  /* Modo claro: cielo, río de vida, amatista y oro */
+  --cielo-amatista: linear-gradient(165deg, #bfe0ff 0%, #a6ccf7 48%, #c9c0f2 100%);
+  --cielo-rio: linear-gradient(195deg, #ffe6b3 0%, #b4ebdf 48%, #94d6ee 100%);
+  --ola-fondo-a: #7fb4ee;
+  --ola-fondo-b: #a595ea;
+  --ola-fondo-alfa: 0.42;
+  --ola-media-a: #5cc8b8;
+  --ola-media-b: #6fa9ee;
+  --ola-media-alfa: 0.4;
+  --ola-frente-a: #3e8fe0;
+  --ola-frente-b: #2fb3a2;
+  --ola-frente-alfa: 0.34;
+  --espuma: rgba(255, 255, 255, 0.8);
+  --alto-mar: clamp(190px, 40vh, 460px);
+
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 900ms ease, visibility 0s linear 900ms;
+}
+
+:global(html[data-theme='dark']) .mar {
+  /* Modo oscuro: zafiro, río y violeta hondos, con espuma de oro */
+  --cielo-amatista: linear-gradient(165deg, #0f2f66 0%, #0b2650 50%, #201b57 100%);
+  --cielo-rio:
+    radial-gradient(ellipse 70% 45% at 50% 0%, rgba(232, 196, 107, 0.16), transparent 70%),
+    linear-gradient(195deg, #0a4650 0%, #073a44 55%, #0f2f66 100%);
+  --ola-fondo-a: #1d5aa8;
+  --ola-fondo-b: #47389a;
+  --ola-fondo-alfa: 0.34;
+  --ola-media-a: #0f6b70;
+  --ola-media-b: #2262b0;
+  --ola-media-alfa: 0.3;
+  --ola-frente-a: #2a80cf;
+  --ola-frente-b: #16917f;
+  --ola-frente-alfa: 0.24;
+  --espuma: rgba(232, 196, 107, 0.5);
+}
+
+:global(html[data-vaiven='on']) .mar {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 1200ms ease;
+}
+
+/* Apagado no gasta nada: todo queda quieto mientras se desvanece. */
+:global(html:not([data-vaiven='on'])) .mar *,
+:global(html:not([data-vaiven='on'])) .mar *::before {
+  animation-play-state: paused;
+}
+
+/* ─────────── El cielo: el vaivén de color propiamente ─────────── */
+
+.cielo {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  will-change: opacity;
+  animation: vaiven 20s ease-in-out infinite;
+}
+
+.cieloAmatista,
+.cieloRio {
+  position: absolute;
+  inset: 0;
+}
+
+.cieloAmatista {
+  background: var(--cielo-amatista);
+}
+
+/* Se cruza más despacio que el vaivén: cada pasada llega a otro color. */
+.cieloRio {
+  background: var(--cielo-rio);
+  opacity: 0;
+  will-change: opacity;
+  animation: cruce 52s ease-in-out infinite;
+}
+
+@keyframes vaiven {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes cruce {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ─────────── Las olas ─────────── */
+
+/* La marea sube con el color y baja con él. Sobra alto por debajo para que
+   al bajar no se vea el borde. */
+.marea {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -8vh;
+  height: calc(var(--alto-mar) + 8vh);
+  will-change: transform;
+  animation: marea 20s ease-in-out infinite;
+}
+
+@keyframes marea {
+  0%,
+  100% {
+    transform: translateY(5vh);
+  }
+  50% {
+    transform: translateY(0);
+  }
+}
+
+.ola {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  animation: mecer var(--mecer, 7s) ease-in-out infinite alternate;
+}
+
+.olaFondo {
+  --a: var(--ola-fondo-a);
+  --b: var(--ola-fondo-b);
+  --alfa: var(--ola-fondo-alfa);
+  --mecer: 9s;
+  --vaiven-ola: 18px;
+}
+
+.olaMedia {
+  --a: var(--ola-media-a);
+  --b: var(--ola-media-b);
+  --alfa: var(--ola-media-alfa);
+  --mecer: 6.5s;
+  --vaiven-ola: 14px;
+  animation-delay: -2s;
+}
+
+.olaFrente {
+  --a: var(--ola-frente-a);
+  --b: var(--ola-frente-b);
+  --alfa: var(--ola-frente-alfa);
+  --mecer: 4.8s;
+  --vaiven-ola: 10px;
+  animation-delay: -1s;
+}
+
+@keyframes mecer {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(var(--vaiven-ola, 12px));
+  }
+}
+
+/* Cada franja mide dos vueltas del dibujo y corre media: así no tiene fin. */
+.franja {
+  display: block;
+  width: 200%;
+  height: 100%;
+  overflow: visible;
+  will-change: transform;
+  animation: correr 44s linear infinite;
+}
+
+.olaMedia .franja {
+  animation-duration: 31s;
+  animation-direction: reverse;
+}
+
+.olaFrente .franja {
+  animation-duration: 19s;
+}
+
+@keyframes correr {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.tonoArriba {
+  stop-color: var(--a);
+  stop-opacity: var(--alfa);
+}
+
+.tonoAbajo {
+  stop-color: var(--b);
+  stop-opacity: var(--alfa);
+}
+
+.espuma {
+  fill: none;
+  stroke: var(--espuma);
+  stroke-width: 1.5;
+}
+
+/* En el celular el mar es más bajo y las olas más abiertas. */
+@media (max-width: 720px) {
+  .mar {
+    --alto-mar: clamp(160px, 32vh, 320px);
+  }
+
+  .franja {
+    width: 360%;
+  }
+}
