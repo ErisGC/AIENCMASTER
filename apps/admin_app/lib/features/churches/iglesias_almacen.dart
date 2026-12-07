@@ -220,9 +220,13 @@ Future<Church> _enviar(BorradorIglesia b) async {
   final portada = b.portada == null
       ? null
       : await archivoParaEnviar(b.portada!.path, b.nombrePortada);
+  // El nombre es el de registro: solo lo cambian la principal y quien
+  // gestiona todas las iglesias. A los demás la API se lo ignora, así que ni
+  // se manda.
+  final cuenta = Locator.authState.account;
   return Locator.churches.update(
     b.id,
-    name: b.nombre,
+    name: (cuenta?.gestionaTodasLasIglesias ?? false) ? b.nombre : null,
     city: b.ciudad,
     address: b.direccion,
     avgAttendance: b.asistencia,
@@ -237,9 +241,9 @@ Future<Church> _enviar(BorradorIglesia b) async {
 
 /// Deja la iglesia activa o inactiva. El botón del servidor solo invierte el
 /// estado, así que antes se mira cómo está: un reintento o un doble toque no
-/// pueden dejarla al revés de lo que la persona pidió. Quien no gestiona
-/// todas las iglesias lo cambia con la edición normal, como antes con el
-/// interruptor y Guardar.
+/// pueden dejarla al revés de lo que la persona pidió. Solo lo cambian la
+/// principal y quien gestiona todas las iglesias: la pantalla no se lo ofrece
+/// a nadie más y la API ignora el campo si llega por la edición normal.
 Future<Church> ponerEstadoIglesia(String id, bool activa) async {
   final cuenta = Locator.authState.account;
   if (cuenta != null &&

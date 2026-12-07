@@ -244,6 +244,11 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
           Locator.authState.lockForInactivity();
         }
       }
+      // Trae permisos e iglesias al día (como mucho una vez por minuto). En
+      // modo hermano la sesión de administración no se toca.
+      if (Locator.modo.mode == AppMode.admin) {
+        Locator.authState.refrescarSesion();
+      }
     }
   }
 
@@ -310,6 +315,8 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     return MaterialApp.router(
       title: 'AIENC',
       debugShowCheckedModeBanner: false,
+      // Personalización del hermano y, con el amanecer encendido, textos
+      // apagados más firmes.
       theme: AppTheme.build(Locator.theme.colorsFor(Brightness.light)),
       darkTheme: AppTheme.build(Locator.theme.colorsFor(Brightness.dark)),
       // Avisos de toda la app: los fallos de lo que se guardaba por detrás se

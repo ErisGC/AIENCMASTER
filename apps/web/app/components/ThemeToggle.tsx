@@ -3,7 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { alternarVaiven, useVaiven } from '@/app/lib/preferencias';
+import {
+  alternarAmanecer,
+  alternarVaiven,
+  useAmanecer,
+  useVaiven,
+} from '@/app/lib/preferencias';
 import { useIsClient } from '@/app/lib/useIsClient';
 import { useTheme } from '@/app/lib/useTheme';
 import styles from './ThemeToggle.module.css';
@@ -39,11 +44,27 @@ type Props = {
   withLabel?: boolean;
   /**
    * En el portal público el clic derecho (o dejarlo presionado, en pantallas
-   * táctiles) enciende o apaga el vaivén de color del fondo. En el panel no
-   * hay vaivén y el botón queda normal.
+   * táctiles) enciende o apaga el vaivén de color del fondo.
    */
   conVaiven?: boolean;
+  /** Lo mismo en el panel, pero con el amanecer de fondo. */
+  conAmanecer?: boolean;
 };
+
+const FONDOS = {
+  vaiven: {
+    nombre: 'el vaivén de color',
+    encendido: 'Vaivén de color encendido.',
+    apagado: 'Vaivén de color apagado.',
+    alternar: alternarVaiven,
+  },
+  amanecer: {
+    nombre: 'el amanecer de fondo',
+    encendido: 'Amanecer encendido.',
+    apagado: 'Amanecer apagado.',
+    alternar: alternarAmanecer,
+  },
+} as const;
 
 /** Cuánto hay que sostener el dedo para que cuente como presión larga. */
 const PRESION_LARGA_MS = 550;
@@ -55,9 +76,17 @@ const HOLGURA_PX = 10;
  * oscuro. Los dos íconos se pintan siempre y el CSS muestra el que toca según
  * el data-theme del documento, así no hay parpadeo al cargar.
  */
-export function ThemeToggle({ className, withLabel = false, conVaiven = false }: Props) {
+export function ThemeToggle({
+  className,
+  withLabel = false,
+  conVaiven = false,
+  conAmanecer = false,
+}: Props) {
   const { theme, toggleTheme } = useTheme();
   const vaiven = useVaiven();
+  const amanecer = useAmanecer();
+  const fondo = conVaiven ? FONDOS.vaiven : conAmanecer ? FONDOS.amanecer : null;
+  const fondoEncendido = conVaiven ? vaiven : amanecer;
   const esCliente = useIsClient();
   const [aviso, setAviso] = useState<string | null>(null);
   const [presionando, setPresionando] = useState(false);
@@ -67,8 +96,8 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
   const ultimoToque = useRef(0);
   const saltarClic = useRef(false);
   const nextLabel = theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro';
-  const titulo = conVaiven
-    ? `${nextLabel}. Clic derecho o dejarlo presionado: ${vaiven ? 'apagar' : 'encender'} el vaivén de color`
+  const titulo = fondo
+    ? `${nextLabel}. Clic derecho o dejarlo presionado: ${fondoEncendido ? 'apagar' : 'encender'} ${fondo.nombre}`
     : nextLabel;
 
   useEffect(
@@ -80,11 +109,12 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
   );
 
   const alternar = (tactil: boolean) => {
-    const encendido = alternarVaiven();
+    if (!fondo) return;
+    const encendido = fondo.alternar();
     const comoVolver = tactil
       ? 'Deja presionado este botón para volver a encenderlo.'
       : 'Clic derecho en este botón para volver a encenderlo.';
-    setAviso(encendido ? 'Vaivén de color encendido.' : `Vaivén de color apagado. ${comoVolver}`);
+    setAviso(encendido ? fondo.encendido : `${fondo.apagado} ${comoVolver}`);
     window.clearTimeout(reloj.current);
     reloj.current = window.setTimeout(() => setAviso(null), 3600);
   };
@@ -105,7 +135,7 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
   // En pantallas táctiles: dejar el dedo sobre el botón alterna el vaivén.
   const alPresionar = (e: React.PointerEvent) => {
     saltarClic.current = false;
-    if (!conVaiven || e.pointerType === 'mouse') return;
+    if (!fondo || e.pointerType === 'mouse') return;
     ultimoToque.current = performance.now();
     inicio.current = { x: e.clientX, y: e.clientY };
     setPresionando(true);
@@ -134,7 +164,7 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
   };
 
   const alClicDerecho = (e: React.MouseEvent) => {
-    if (!conVaiven) return;
+    if (!fondo) return;
     e.preventDefault();
     // En Android la presión larga también abre este menú: ya se atendió arriba.
     const tipo = (e.nativeEvent as Partial<PointerEvent>).pointerType;
@@ -156,7 +186,7 @@ export function ThemeToggle({ className, withLabel = false, conVaiven = false }:
       onPointerCancel={soltar}
       onPointerLeave={soltar}
       data-presionando={presionando ? 'si' : undefined}
-      className={`${styles.toggle} ${conVaiven ? styles.conVaiven : ''} ${className ?? ''}`}
+      className={`${styles.toggle} ${fondo ? styles.conVaiven : ''} ${className ?? ''}`}
       aria-label={nextLabel}
       title={titulo}
     >

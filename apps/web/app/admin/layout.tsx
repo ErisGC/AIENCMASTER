@@ -18,6 +18,8 @@ import { useIsMobileDevice } from '@/app/lib/useIsMobileDevice';
 import { roleShortLabel } from '@/app/lib/i18n';
 import { SupportWidget } from '@/app/components/SupportWidget';
 import { ThemeToggle } from '@/app/components/ThemeToggle';
+import { alternarAmanecer, useAmanecer } from '@/app/lib/preferencias';
+import { Amanecer } from './_components/Amanecer';
 import { ActiveChurchProvider } from './_components/ActiveChurchContext';
 import { ChurchSelector } from './_components/ChurchSelector';
 import styles from './layout.module.css';
@@ -174,9 +176,10 @@ export default function AdminLayout({
   if (isPublic) {
     return (
       <main className={styles.publicMain}>
+        <Amanecer />
         {/* Login, invitación, recuperación...: también se puede cambiar la
             tonalidad antes de entrar. */}
-        <ThemeToggle className={styles.floatingTheme} />
+        <ThemeToggle className={styles.floatingTheme} conAmanecer />
         {children}
       </main>
     );
@@ -188,6 +191,7 @@ export default function AdminLayout({
   return (
     <ActiveChurchProvider session={session}>
     <div className={styles.root}>
+      <Amanecer />
       {/* Topbar móvil */}
       <header className={styles.mobileTop}>
         <button
@@ -204,7 +208,7 @@ export default function AdminLayout({
         <div className={styles.mobileSelector}>
           <ChurchSelector />
         </div>
-        <ThemeToggle className={styles.mobileThemeBtn} />
+        <ThemeToggle className={styles.mobileThemeBtn} conAmanecer />
       </header>
 
       {mobileOpen && (
@@ -327,6 +331,14 @@ export default function AdminLayout({
           )}
           {canSeeSecurity && (
             <Link
+              href="/admin/monitoreo"
+              className={isActive('/admin/monitoreo') ? styles.navActive : ''}
+            >
+              Monitoreo
+            </Link>
+          )}
+          {canSeeSecurity && (
+            <Link
               href="/admin/security"
               className={isActive('/admin/security') ? styles.navActive : ''}
             >
@@ -352,7 +364,8 @@ export default function AdminLayout({
           >
             Ver el portal ↗
           </a>
-          <ThemeToggle className={styles.themeRow} withLabel />
+          <ThemeToggle className={styles.themeRow} withLabel conAmanecer />
+          <InterruptorAmanecer />
           <button
             type="button"
             className={styles.logoutBtn}
@@ -393,5 +406,27 @@ export default function AdminLayout({
       )}
     </div>
     </ActiveChurchProvider>
+  );
+}
+
+/**
+ * Fila de la barra lateral para encender o apagar el amanecer de fondo sin
+ * tener que saber lo del clic derecho en el botón de sol y luna.
+ */
+function InterruptorAmanecer() {
+  const encendido = useAmanecer();
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={encendido}
+      className={styles.amanecerRow}
+      onClick={() => alternarAmanecer()}
+    >
+      <span>Amanecer de fondo</span>
+      <span className={styles.amanecerSwitch} data-encendido={encendido ? 'si' : 'no'} aria-hidden>
+        <span />
+      </span>
+    </button>
   );
 }

@@ -1,4 +1,4 @@
-import { ForbiddenException } from "@nestjs/common";
+import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 
 import { AdminAuditService } from "../admin-security/admin-audit.service";
@@ -62,7 +62,14 @@ describe("AdminChurchesController — alcance de lectura", () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    service.findAllForAdmin.mockResolvedValue([fila(PROPIA), fila(AJENA)]);
+    // La proyección vive en el servicio: se usa la real sobre filas falsas.
+    service.findAllForAdmin.mockImplementation(
+      (completas: ReadonlySet<string> | null) =>
+        ChurchesService.prototype.findAllForAdmin.call(
+          { repo: { find: () => Promise.resolve([fila(PROPIA), fila(AJENA)]) } },
+          completas,
+        ),
+    );
     service.findByIdForAdmin.mockImplementation((id: string) =>
       Promise.resolve(fila(id)),
     );
@@ -110,16 +117,12 @@ describe("AdminChurchesController — alcance de lectura", () => {
     expect(lista.every((c) => c.avgAttendance === 120)).toBe(true);
   });
 
-  it("la ficha de una iglesia ajena sale con la proyección pública", async () => {
-    const ajena = (await controller.findOne(AJENA, actor)) as Record<
-      string,
-      unknown
-    >;
-    expect(ajena).not.toHaveProperty("avgAttendance");
-    const propia = (await controller.findOne(PROPIA, actor)) as Record<
-      string,
-      unknown
-    >;
+  it("la ficha de una iglesia ajena no existe para quien no la tiene", async () => {
+    await expect(controller.findOne(AJENA, actor)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(service.findByIdForAdmin).not.toHaveBeenCalled();
+    const propia = await controller.findOne(PROPIA, actor);
     expect(propia.avgAttendance).toBe(120);
   });
 });

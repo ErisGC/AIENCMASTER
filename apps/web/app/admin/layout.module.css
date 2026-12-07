@@ -1,15 +1,19 @@
 .root {
   display: flex;
   min-height: 100vh;
-  /* Sin fondo propio: se ve el del body con su luz suave (globals.css). */
+  /* Sin fondo propio: se ve el del body con su luz suave (globals.css), o el
+     amanecer cuando está encendido. isolation deja el amanecer (z-index -1)
+     detrás del contenido pero delante del fondo del body. */
   background: transparent;
   color: var(--text);
+  isolation: isolate;
 }
 
 .publicMain {
   position: relative;
   min-height: 100vh;
   background: transparent;
+  isolation: isolate;
 }
 
 /* Botón de tonalidad en las pantallas de acceso (login, invitación...). */
@@ -305,10 +309,72 @@
   color: var(--danger);
 }
 
+/* Interruptor del amanecer de fondo */
+.amanecerRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 12px;
+  padding: 0.6rem 0.85rem;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.amanecerRow:hover {
+  background: var(--state-hover);
+  color: var(--text);
+}
+
+.amanecerSwitch {
+  position: relative;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--hairline-strong);
+  border: 1px solid var(--border-soft);
+  transition: background 0.2s ease;
+}
+
+.amanecerSwitch > span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-surface-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease;
+}
+
+.amanecerSwitch[data-encendido='si'] {
+  background: linear-gradient(135deg, #E8B65A, #CDA349);
+}
+
+.amanecerSwitch[data-encendido='si'] > span {
+  transform: translateX(14px);
+}
+
 /* ───────── Dark polish ───────── */
 
 :root[data-theme="dark"] .sidebar {
   background: var(--gradient-surface);
+}
+
+/* Con el amanecer, la barra lateral es de vidrio esmerilado. */
+:global(html[data-amanecer='on']) .sidebar {
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
 }
 
 /* ───────── Responsive ───────── */
@@ -334,6 +400,11 @@
     transition: transform 0.25s ease, visibility 0s linear 0.25s;
     z-index: 70;
     width: 270px;
+  }
+
+  /* Encima del contenido el vidrio dejaría ver textos por detrás. */
+  :global(html[data-amanecer='on']) .sidebar {
+    background: var(--surface);
   }
 
   .sidebarOpen {

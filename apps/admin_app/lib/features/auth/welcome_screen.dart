@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
@@ -12,10 +13,11 @@ class WelcomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(gradient: GemPalette.welcomeGradient),
-        child: SafeArea(
+    return ConAmanecer(
+      apagado: BoxDecoration(gradient: GemPalette.welcomeGradient),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
           // Con letra grande del sistema o pantallas bajas, se desplaza en vez
           // de desbordarse.
           child: LayoutBuilder(

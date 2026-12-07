@@ -12,20 +12,30 @@ export default async function AdminChurchEditPage({
   const { id } = await params;
   const church = await serverAdminFetch<Church>(`/admin/churches/${id}`);
 
-  // Activar o desactivar una iglesia exige el permiso global de iglesias
-  // (igual que en la API); eliminarla, como crearla, queda para la cuenta
-  // principal. A quien no puede, no se le ofrecen esos botones.
-  const isRoot = session.account?.role === 'ROOT';
-  const canToggle =
-    isRoot ||
-    (session.account?.globalPermissions ?? []).includes('MANAGE_CHURCHES');
+  // Cada sección sale según el permiso que la API exige para ella. Antes la
+  // página mostraba todo a cualquiera asignado a la iglesia, y un tesorero
+  // veía cuatro "No tienes permisos" al intentar guardar.
+  const account = session.account;
+  const isRoot = account?.role === 'ROOT';
+  const principal =
+    isRoot && (session.device?.principal ?? session.device?.roleScope === 'ROOT_DEVICE');
+  const gestorGlobal =
+    isRoot || (account?.globalPermissions ?? []).includes('MANAGE_CHURCHES');
+  const propios =
+    account?.churchAssignments?.find((a) => a.churchId === id)?.permissions ?? [];
+  const puede = (permiso: string) => isRoot || propios.includes(permiso);
 
   return (
     <main className={styles.page}>
       <EditChurchClient
         initialChurch={church}
-        canToggle={canToggle}
-        canDelete={isRoot}
+        // Nombre, activa, sede y ficha reducida: quien gestiona todas.
+        canToggle={gestorGlobal}
+        // Crear y borrar iglesias: la cuenta principal desde su dispositivo.
+        canDelete={!!principal}
+        canEditInfo={gestorGlobal || puede('EDIT_CHURCH_INFO')}
+        canDirectors={puede('MANAGE_DIRECTORS')}
+        canAnnouncements={puede('MANAGE_CHURCH_ANNOUNCEMENTS')}
       />
     </main>
   );

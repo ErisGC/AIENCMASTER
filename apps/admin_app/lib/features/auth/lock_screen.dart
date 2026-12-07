@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../core/services/local_auth_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/theme_toggle.dart';
 
@@ -253,88 +254,91 @@ class _LockScreenState extends State<LockScreen>
     // desde el bloqueo. "Atrás" lo detiene la GuardiaAtras de main.dart.
     return Material(
       color: GemPalette.background,
-      child: Container(
-        decoration: BoxDecoration(gradient: GemPalette.welcomeGradient),
-        child: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) => SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
-                  child: Column(
-                    children: [
-                      const Align(
-                        alignment: Alignment.centerRight,
-                        child: ThemeToggleButton(),
-                      ),
-                      const SizedBox(height: 12),
-                      _Emblema(busy: _busy || _showingBio),
-                      const SizedBox(height: 18),
-                      Text(
-                        saludo,
-                        style: theme.textTheme.headlineSmall,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        indicacion,
-                        style: TextStyle(color: GemPalette.textMuted),
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 26),
-                      if (_usaTeclado) ...[
-                        _Puntos(
-                          llenos: _pin.length,
-                          shake: _shake,
-                          busy: _busy,
+      // El amanecer va detrás; apagado, el degradado de siempre.
+      child: ConAmanecer(
+        apagado: BoxDecoration(gradient: GemPalette.welcomeGradient),
+        child: SizedBox.expand(
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+                    child: Column(
+                      children: [
+                        const Align(
+                          alignment: Alignment.centerRight,
+                          child: ThemeToggleButton(),
                         ),
-                        const SizedBox(height: 14),
-                        _Estado(
-                          busy: _busy,
-                          error: _error,
-                          espera: _espera,
-                          onReintentar: _pinSinRed == null
-                              ? null
-                              : () => _verificar(_pinSinRed!),
-                        ),
+                        const SizedBox(height: 12),
+                        _Emblema(busy: _busy || _showingBio),
                         const SizedBox(height: 18),
-                        _Teclado(
-                          habilitado: !_busy && _espera == 0 && _ready,
-                          onDigito: _tecla,
-                          onBorrar: _borrar,
-                          onHuella: _canUseBio ? _tryBiometric : null,
+                        Text(
+                          saludo,
+                          style: theme.textTheme.headlineSmall,
+                          textAlign: TextAlign.center,
                         ),
-                      ] else ...[
-                        const SizedBox(height: 8),
-                        if (_canUseBio)
-                          _BotonHuella(
-                            ocupado: _showingBio,
-                            onTap: _tryBiometric,
-                          )
-                        else if (_ready)
-                          _SinHuella(
-                            onPassword: () =>
-                                Locator.authState.usePasswordInstead(),
+                        const SizedBox(height: 6),
+                        Text(
+                          indicacion,
+                          style: TextStyle(color: GemPalette.textMuted),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 26),
+                        if (_usaTeclado) ...[
+                          _Puntos(
+                            llenos: _pin.length,
+                            shake: _shake,
+                            busy: _busy,
                           ),
-                        if (_error != null) ...[
                           const SizedBox(height: 14),
-                          Text(
-                            _error!,
-                            style: TextStyle(color: GemPalette.danger),
-                            textAlign: TextAlign.center,
+                          _Estado(
+                            busy: _busy,
+                            error: _error,
+                            espera: _espera,
+                            onReintentar: _pinSinRed == null
+                                ? null
+                                : () => _verificar(_pinSinRed!),
                           ),
+                          const SizedBox(height: 18),
+                          _Teclado(
+                            habilitado: !_busy && _espera == 0 && _ready,
+                            onDigito: _tecla,
+                            onBorrar: _borrar,
+                            onHuella: _canUseBio ? _tryBiometric : null,
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 8),
+                          if (_canUseBio)
+                            _BotonHuella(
+                              ocupado: _showingBio,
+                              onTap: _tryBiometric,
+                            )
+                          else if (_ready)
+                            _SinHuella(
+                              onPassword: () =>
+                                  Locator.authState.usePasswordInstead(),
+                            ),
+                          if (_error != null) ...[
+                            const SizedBox(height: 14),
+                            Text(
+                              _error!,
+                              style: TextStyle(color: GemPalette.danger),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
                         ],
-                      ],
-                      const SizedBox(height: 22),
-                      TextButton(
-                        onPressed: _busy ? null : _cerrarSesion,
-                        style: TextButton.styleFrom(
-                          foregroundColor: GemPalette.textMuted,
+                        const SizedBox(height: 22),
+                        TextButton(
+                          onPressed: _busy ? null : _cerrarSesion,
+                          style: TextButton.styleFrom(
+                            foregroundColor: GemPalette.textMuted,
+                          ),
+                          child: const Text('Cerrar sesión'),
                         ),
-                        child: const Text('Cerrar sesión'),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

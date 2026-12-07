@@ -115,6 +115,12 @@ export function InvitationsClient() {
       setFormError('Selecciona la iglesia que el admin podrá administrar.');
       return;
     }
+    // Sin ningún permiso la cuenta no podría hacer nada (y antes terminaba
+    // recibiendo todos al aceptar).
+    if (formPermissions.length === 0) {
+      setFormError('Marca al menos un permiso para la iglesia.');
+      return;
+    }
 
     setSubmitting(true);
     try {

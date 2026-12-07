@@ -9,7 +9,9 @@ import '../services/data_services.dart';
 import '../services/device_identity_service.dart';
 import '../services/linked_devices_service.dart';
 import '../services/local_auth_service.dart';
+import '../services/monitoring_service.dart';
 import '../services/stats_service.dart';
+import '../theme/amanecer.dart';
 import '../theme/theme_controller.dart';
 import '../../member/chat/chat_engine.dart';
 import '../../member/member_api.dart';
@@ -35,11 +37,15 @@ class Locator {
   static late final EventService events;
   static late final LinkedDevicesService linkedDevices;
   static late final StatsService stats;
+  static late final MonitoringService monitoring;
   static late final AuthState authState;
 
   /// Tonalidad clara u oscura. Se crea y carga antes que todo lo demás para
   /// que la primera pantalla ya salga con la tonalidad guardada.
   static final ThemeController theme = ThemeController();
+
+  /// Amanecer de fondo (se carga junto con la tonalidad, antes de pintar).
+  static final AmanecerController amanecer = AmanecerController(theme);
 
   // Modo feligrés.
   static late final MemberApi memberApi;
@@ -64,6 +70,8 @@ class Locator {
 
     await theme.load();
     await Ajustes.I.load();
+    await amanecer.load();
+    AmanecerFondo.global = amanecer;
 
     await ApiClient.init();
     device = DeviceIdentityService();
@@ -80,6 +88,7 @@ class Locator {
     events = EventService(ApiClient.I);
     linkedDevices = LinkedDevicesService(ApiClient.I);
     stats = StatsService(ApiClient.I);
+    monitoring = MonitoringService(ApiClient.I);
     authState = AuthState(auth: auth, localAuth: localAuth);
 
     memberApi = await MemberApi.create();

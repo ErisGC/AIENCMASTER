@@ -8,6 +8,8 @@ export interface AdminProfile {
   role: 'ROOT' | 'ADMIN';
   assignedChurchId: string | null;
   assignedChurchName: string | null;
+  /** Iglesias asignadas (las que dan permisos). Puede faltar en una API vieja. */
+  iglesias?: Array<{ id: string; name: string }>;
   profilePhotoUrl: string | null;
 }
 

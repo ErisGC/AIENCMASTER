@@ -266,6 +266,14 @@ async function adminRequest<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Respuesta sin JSON: basta el mensaje amigable.
     }
+    // La cuenta desactivada salía como "No tienes permisos", que confunde a
+    // quien ni siquiera pudo entrar.
+    if (res.status === 403 && serverMessage && /desactivad/i.test(serverMessage)) {
+      throw Object.assign(
+        new Error('Tu cuenta está desactivada. Habla con la cuenta principal para reactivarla.'),
+        { status: res.status, serverMessage },
+      );
+    }
     throw Object.assign(new Error(friendly), {
       status: res.status,
       serverMessage,

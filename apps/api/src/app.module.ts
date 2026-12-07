@@ -13,6 +13,7 @@ import { ChurchAnnouncementsModule } from "./modules/church-announcements/church
 import { ChurchStudiesModule } from "./modules/church-studies/church-studies.module";
 import { ChurchesModule } from "./modules/churches/churches.module";
 import { AnalyticsModule } from "./modules/analytics/analytics.module";
+import { MonitoringModule } from "./modules/admin-monitoring/monitoring.module";
 import { EventsModule } from "./modules/events/events.module";
 import { MembersModule } from "./modules/members/members.module";
 import { ReportsModule } from "./modules/reports/reports.module";
@@ -93,6 +94,7 @@ function buildTypeOrmOptions(): TypeOrmModuleOptions {
     SupportModule,
     AnalyticsModule,
     MembersModule,
+    MonitoringModule,
   ],
 })
 export class AppModule {}

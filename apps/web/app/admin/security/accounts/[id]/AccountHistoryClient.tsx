@@ -193,6 +193,12 @@ export function AccountHistoryClient({ id }: Props) {
               >
                 Gestionar permisos
               </Link>
+              <Link
+                href={`/admin/monitoreo/${data.account.id}`}
+                className={styles.permLink}
+              >
+                Ver monitoreo
+              </Link>
             </div>
           </div>
         </div>

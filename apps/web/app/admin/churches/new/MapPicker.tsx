@@ -40,11 +40,14 @@ export function MapPicker({
   onChange,
   center = { lat: 8.106, lng: -73.366 }, // Ocaña aprox (ajústalo)
   zoom = 13,
+  soloLectura = false,
 }: {
   value: Point | null;
   onChange: (p: Point) => void;
   center?: Point;
   zoom?: number;
+  /** Sin permiso para editar: el mapa se mira pero no fija nada. */
+  soloLectura?: boolean;
 }) {
   return (
     <div className={styles.mapWrap}>
@@ -58,7 +61,7 @@ export function MapPicker({
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
-        <ClickHandler onPick={onChange} />
+        {!soloLectura && <ClickHandler onPick={onChange} />}
         {value && (
           <Marker
             position={[value.lat, value.lng]}
@@ -66,9 +69,11 @@ export function MapPicker({
           />
         )}
       </MapContainer>
-      <p className={styles.mapHint}>
-        Haz clic en el mapa para fijar la ubicación.
-      </p>
+      {!soloLectura && (
+        <p className={styles.mapHint}>
+          Haz clic en el mapa para fijar la ubicación.
+        </p>
+      )}
     </div>
   );
 }

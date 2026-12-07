@@ -171,6 +171,14 @@ export class AdminInvitationsService {
         throw new NotFoundException("Iglesia no encontrada");
       }
       assignedChurchId = church.id;
+      // Una lista vacía se convertía en TODOS los permisos al aceptar: quien
+      // desmarcaba todo para dar acceso limitado terminaba entregando el
+      // control completo de la iglesia.
+      if (input.churchPermissions && input.churchPermissions.length === 0) {
+        throw new BadRequestException(
+          "Marca al menos un permiso para la iglesia",
+        );
+      }
     }
 
     const existingPending = await this.invitationRepo.findOne({
@@ -179,7 +187,12 @@ export class AdminInvitationsService {
         status: AdminInvitationStatus.PENDING,
       },
     });
-    if (existingPending) {
+    // Una invitación vencida seguía "pendiente" hasta que alguien abría el
+    // enlace, y no dejaba invitar de nuevo a esa persona.
+    if (existingPending && existingPending.expiresAt < new Date()) {
+      existingPending.status = AdminInvitationStatus.EXPIRED;
+      await this.invitationRepo.save(existingPending);
+    } else if (existingPending) {
       throw new ConflictException(
         "Ya existe una invitación pendiente para ese usuario",
       );
@@ -237,6 +250,16 @@ export class AdminInvitationsService {
       ? await this.churchRepo.find({ where: churchIds.map((id) => ({ id })) })
       : [];
     const churchMap = new Map(churches.map((c) => [c.id, c.name]));
+
+    // Las vencidas que nadie abrió seguían saliendo como pendientes.
+    const ahora = new Date();
+    const vencidas = invitations.filter(
+      (inv) => inv.status === AdminInvitationStatus.PENDING && inv.expiresAt < ahora,
+    );
+    if (vencidas.length) {
+      for (const inv of vencidas) inv.status = AdminInvitationStatus.EXPIRED;
+      await this.invitationRepo.save(vencidas);
+    }
 
     return invitations.map((inv) => ({
       id: inv.id,
@@ -426,11 +449,11 @@ export class AdminInvitationsService {
           assignmentRepo.create({
             adminAccountId: saved.id,
             churchId: invitation.assignedChurchId,
-            permissions:
-              invitation.churchPermissions &&
-              invitation.churchPermissions.length > 0
-                ? invitation.churchPermissions
-                : [...ALL_CHURCH_PERMISSIONS],
+            // Solo una invitación sin lista (las muy viejas) da todos los
+            // permisos. Una lista vacía se respeta: nunca se agranda.
+            permissions: Array.isArray(invitation.churchPermissions)
+              ? invitation.churchPermissions
+              : [...ALL_CHURCH_PERMISSIONS],
           }),
         );
       }

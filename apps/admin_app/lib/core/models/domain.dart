@@ -420,12 +420,25 @@ class AdminAccount {
   bool hasGlobalPermission(GlobalPermission p) =>
       isRoot || globalPermissions.contains(p);
 
+  /// La principal y quien tiene el permiso general de iglesias pueden con
+  /// todas las iglesias, estén o no asignadas.
+  bool get gestionaTodasLasIglesias =>
+      isRoot || globalPermissions.contains(GlobalPermission.MANAGE_CHURCHES);
+
   bool hasChurchPermission(String churchId, ChurchPermission p) {
-    if (isRoot) return true;
+    if (gestionaTodasLasIglesias) return true;
     for (final a in churchAssignments) {
       if (a.churchId == churchId && a.permissions.contains(p)) return true;
     }
     return false;
+  }
+
+  /// Si tiene al menos un permiso en esa iglesia (para poder abrirla).
+  bool hasAnyChurchPermission(String churchId) {
+    if (gestionaTodasLasIglesias) return true;
+    return churchAssignments.any(
+      (a) => a.churchId == churchId && a.permissions.isNotEmpty,
+    );
   }
 }
 

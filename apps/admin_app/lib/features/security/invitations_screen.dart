@@ -608,6 +608,9 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
   String _templateKey = 'PASTOR';
   Set<ChurchPermission> _churchPerms = {};
 
+  /// Se tocó Enviar sin ningún permiso marcado: se avisa junto a las casillas.
+  bool _faltanPermisos = false;
+
   String? _error;
   String? _errorCarga;
 
@@ -698,6 +701,7 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
     setState(() {
       _templateKey = t.key;
       _churchPerms = t.churchPermissions.toSet();
+      if (_churchPerms.isNotEmpty) _faltanPermisos = false;
     });
   }
 
@@ -709,6 +713,7 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
       } else {
         _churchPerms.add(p);
       }
+      if (_churchPerms.isNotEmpty) _faltanPermisos = false;
     });
   }
 
@@ -732,6 +737,15 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
     final churchId = _churchId;
     if (churchId == null) {
       setState(() => _error = 'Selecciona la iglesia asignada.');
+      return;
+    }
+    // Un admin sin ningún permiso sobre su iglesia no podría hacer nada, y la
+    // API lo rechaza. Se avisa junto a las casillas, que es donde se arregla.
+    if (_churchPerms.isEmpty) {
+      setState(() {
+        _faltanPermisos = true;
+        _error = null;
+      });
       return;
     }
     _ultimaPlantilla = _templateKey == 'CUSTOM' ? _ultimaPlantilla : _templateKey;
@@ -908,6 +922,18 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
                         ),
                       );
                     }),
+                    if (_faltanPermisos) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Marca al menos un permiso. Sin ninguno, el nuevo '
+                        'admin no podría hacer nada en su iglesia.',
+                        style: TextStyle(
+                          color: GemPalette.danger,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

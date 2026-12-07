@@ -309,7 +309,10 @@ void main() {
     await dejarTerminar(t);
   });
 
-  testWidgets('quien solo edita su iglesia cambia el estado con la edición normal', (t) async {
+  testWidgets('quien solo edita su iglesia ve el estado sin poder cambiarlo y no envía el nombre', (t) async {
+    // El nombre (de registro) y si la iglesia está activa los cambian solo la
+    // principal y quien gestiona todas las iglesias; la API ignora esos
+    // campos para los demás.
     await entrar(cuentaDePrueba(
       role: 'ADMIN',
       iglesias: [
@@ -321,18 +324,32 @@ void main() {
         ),
       ],
     ));
+    admin.al('GET', '/admin/churches', (_) => [iglesia('c1', 'Betania')]);
     admin.al('GET', '/admin/churches/c1', (_) => iglesia('c1', 'Betania'));
-    admin.al('PATCH', '/admin/churches/c1', (_) => iglesia('c1', 'Betania', activa: false));
-    await t.pumpWidget(envolver(const ChurchEditScreen(churchId: 'c1')));
-    await avanzar(t, const Duration(milliseconds: 300));
-    await t.tap(find.byType(Switch));
-    await avanzar(t, const Duration(milliseconds: 300));
-    await t.tap(find.text('Confirmar'));
-    await avanzar(t, const Duration(milliseconds: 300));
+    admin.al('PATCH', '/admin/churches/c1', (_) => iglesia('c1', 'Betania', ciudad: 'Codazzi'));
+    await t.pumpWidget(_app());
+    await avanzar(t, const Duration(milliseconds: 200));
+    await t.tap(find.text('Betania'));
+    await avanzar(t, const Duration(milliseconds: 500));
+
+    expect(find.byType(Switch), findsNothing);
+    expect(find.text('Marcar como inactiva'), findsNothing);
+    expect(find.textContaining('Su estado lo cambia la cuenta principal'), findsOneWidget);
+    expect(
+      t.widget<TextField>(find.widgetWithText(TextField, 'Nombre')).enabled,
+      isFalse,
+    );
+
+    await t.enterText(find.widgetWithText(TextField, 'Ciudad'), 'Codazzi');
+    await t.ensureVisible(find.text('Guardar cambios'));
+    await t.tap(find.text('Guardar cambios'));
+    await avanzar(t, const Duration(milliseconds: 500));
+
     expect(admin.de('PATCH', '/admin/churches/c1/toggle'), isEmpty);
-    final patch = admin.de('PATCH', '/admin/churches/c1').single;
-    expect(camposDe(patch), {'isActive': 'false'});
-    expect(find.text('Reactivar iglesia'), findsOneWidget);
+    final enviados = camposDe(admin.de('PATCH', '/admin/churches/c1').single);
+    expect(enviados['city'], 'Codazzi');
+    expect(enviados.containsKey('name'), isFalse);
+    expect(enviados.containsKey('isActive'), isFalse);
     await dejarTerminar(t);
     // Vuelve a la cuenta principal para las demás pruebas.
     await entrar();

@@ -256,6 +256,41 @@ describe("AdminInvitationsService — cadena ROOT", () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
+  it("rechaza una invitación de administrador sin ningún permiso para la iglesia", async () => {
+    await expect(
+      service.create({
+        username: "sinpermisos",
+        displayName: "Sin Permisos",
+        createdByAdminAccountId: ROOT_ACTOR_ID,
+        createdByAdminAccountRole: AdminRole.ROOT,
+        targetRole: AdminRole.ADMIN,
+        assignedChurchId: CHURCH_ID,
+        churchPermissions: [],
+      }),
+    ).rejects.toThrow("Marca al menos un permiso para la iglesia");
+    expect(invitationRepo.save).not.toHaveBeenCalled();
+  });
+
+  it("una invitación pendiente pero vencida no impide invitar de nuevo", async () => {
+    const vencida = {
+      id: "vieja",
+      username: "repetido",
+      status: AdminInvitationStatus.PENDING,
+      expiresAt: new Date(Date.now() - 60_000),
+    } as AdminInvitation;
+    invitationRepo.findOne!.mockResolvedValue(vencida);
+    const r = await service.create({
+      username: "repetido",
+      displayName: "Repetido",
+      createdByAdminAccountId: ROOT_ACTOR_ID,
+      createdByAdminAccountRole: AdminRole.ROOT,
+      targetRole: AdminRole.ADMIN,
+      assignedChurchId: CHURCH_ID,
+    });
+    expect(vencida.status).toBe(AdminInvitationStatus.EXPIRED);
+    expect(r.username).toBe("repetido");
+  });
+
   it("username inválido (espacios, acentos, demasiado corto) rebota", async () => {
     for (const bad of ["ab", "con espacios", "acéntos", "a".repeat(51)]) {
       await expect(
@@ -397,6 +432,35 @@ describe("AdminInvitationsService — cadena ROOT", () => {
       "MANAGE_CHURCH_ANNOUNCEMENTS",
       "SUBMIT_REPORTS",
     ]);
+  });
+
+  it("una invitación vieja sin lista de permisos se acepta con todos los de la iglesia", async () => {
+    invitationRepo.findOne!.mockResolvedValue({
+      id: "inv-vieja",
+      tokenHash: "whatever",
+      username: "pastor.ana",
+      displayName: "Pastora Ana",
+      targetRole: AdminRole.ADMIN,
+      assignedChurchId: CHURCH_ID,
+      churchPermissions: null,
+      globalPermissions: [],
+      createdByAdminAccountId: ROOT_ACTOR_ID,
+      status: AdminInvitationStatus.PENDING,
+      expiresAt: new Date(Date.now() + 3600 * 1000),
+    } as unknown as AdminInvitation);
+    accountRepo.findOne!.mockResolvedValue(null);
+    accountRepo.save!.mockImplementation(async (acc: AdminAccount) => ({
+      ...acc,
+      id: "nueva",
+    }));
+
+    await service.accept("token", "unaContrasenaLarga");
+    const assignment = assignmentRepo.save!.mock
+      .calls[0][0] as AdminChurchAssignment;
+    expect(assignment.permissions).toEqual(
+      expect.arrayContaining(["SUBMIT_REPORTS", "EDIT_CHURCH_INFO"]),
+    );
+    expect(assignment.permissions.length).toBeGreaterThanOrEqual(5);
   });
 
   it("rechaza aceptación si la invitación ya fue ACCEPTED, REVOKED o EXPIRED", async () => {

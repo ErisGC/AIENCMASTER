@@ -93,13 +93,27 @@ class ThemeController extends ChangeNotifier {
     }
   }
 
-  /// Colores efectivos para un brillo, con la personalización aplicada.
+  /// Si el amanecer de fondo está encendido: los textos apagados se afirman
+  /// para seguir leyéndose sobre el cielo (lo maneja [AmanecerController]).
+  bool _amanecer = false;
+  bool get amanecer => _amanecer;
+
+  void usarAmanecer(bool encendido) {
+    if (encendido == _amanecer) return;
+    _amanecer = encendido;
+    _apply();
+    notifyListeners();
+  }
+
+  /// Colores efectivos para un brillo: con la personalización aplicada y,
+  /// si el amanecer está encendido, con los textos apagados más firmes.
   GemColors colorsFor(Brightness b) {
     final base = b == Brightness.dark ? GemColors.dark : GemColors.light;
-    return base.personalizado(
+    final propios = base.personalizado(
       fondo: b == Brightness.dark ? fondoOscuro : fondoClaro,
       acento: acento,
     );
+    return _amanecer ? propios.conAmanecer() : propios;
   }
 
   /// Guarda la personalización. `null` en un color = volver al de la AIENC.

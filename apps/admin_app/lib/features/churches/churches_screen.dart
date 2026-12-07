@@ -128,11 +128,11 @@ class _ChurchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Sólo permitimos abrir la edición si el usuario actual tiene permiso
-    // EDIT_CHURCH_INFO sobre esta iglesia (o es ROOT).
+    // Se abre con cualquier permiso sobre la iglesia: quien solo maneja los
+    // directivos, los estudios o los anuncios también tiene que llegar a
+    // ellos. Adentro, la ficha queda de solo lectura sin EDIT_CHURCH_INFO.
     final acct = Locator.authState.account;
-    final canEdit = acct != null &&
-        acct.hasChurchPermission(church.id, ChurchPermission.EDIT_CHURCH_INFO);
+    final puedeAbrir = acct != null && acct.hasAnyChurchPermission(church.id);
 
     // Mientras se sube una imagen nueva se ve la que se eligió en el
     // teléfono; con el ahorro de datos, la del servidor llega más liviana.
@@ -146,7 +146,9 @@ class _ChurchTile extends StatelessWidget {
 
     return GemCard(
       padding: const EdgeInsets.all(14),
-      onTap: canEdit
+      // La lista es la misma que usa la edición: lo guardado allá se ve aquí
+      // al volver, sin recargar.
+      onTap: puedeAbrir
           ? () => context.push('/churches/${church.id}/edit')
           : null,
       child: Row(

@@ -56,16 +56,24 @@ export class AdminProfileController {
   async me(@AdminAuth() actor: AuthenticatedAdminContext) {
     const account = await this.accountRepo.findOne({
       where: { id: actor.account.id },
-      relations: { assignedChurch: true },
+      relations: { churchAssignments: { church: true } },
     });
     if (!account) return null;
+    // Las iglesias salen de las asignaciones, que son las que dan permisos. El
+    // campo antiguo `assignedChurchId` podía seguir mostrando una iglesia que
+    // la cuenta principal ya le había quitado.
+    const iglesias = (account.churchAssignments ?? [])
+      .filter((a) => a.church)
+      .map((a) => ({ id: a.churchId, name: a.church.name }))
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
     return {
       id: account.id,
       username: account.username,
       displayName: account.displayName,
       role: account.role,
-      assignedChurchId: account.assignedChurchId,
-      assignedChurchName: account.assignedChurch?.name ?? null,
+      assignedChurchId: iglesias[0]?.id ?? null,
+      assignedChurchName: iglesias[0]?.name ?? null,
+      iglesias,
       profilePhotoUrl: account.profilePhotoUrl ?? null,
     };
   }
