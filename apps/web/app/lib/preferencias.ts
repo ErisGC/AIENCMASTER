@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 
 import {
+  AMANECER_STORAGE_KEY,
   VAIVEN_STORAGE_KEY,
   VISTA_IGLESIAS_STORAGE_KEY,
   type VistaIglesias,
@@ -64,6 +65,30 @@ export function alternarVaiven() {
 
 export function useVaiven() {
   return useSyncExternalStore(suscribirVaiven, vaivenEncendido, () => false);
+}
+
+/* ─────────── Amanecer del panel ─────────── */
+
+function aplicarAmanecer(valor: string) {
+  document.documentElement.setAttribute('data-amanecer', valor === 'on' ? 'on' : 'off');
+}
+
+const suscribirAmanecer = suscribir('data-amanecer', AMANECER_STORAGE_KEY, aplicarAmanecer);
+
+export function amanecerEncendido() {
+  return document.documentElement.getAttribute('data-amanecer') === 'on';
+}
+
+/** Enciende o apaga el amanecer del panel y lo recuerda. Devuelve el estado nuevo. */
+export function alternarAmanecer() {
+  const encender = !amanecerEncendido();
+  aplicarAmanecer(encender ? 'on' : 'off');
+  guardar(AMANECER_STORAGE_KEY, encender ? 'on' : 'off');
+  return encender;
+}
+
+export function useAmanecer() {
+  return useSyncExternalStore(suscribirAmanecer, amanecerEncendido, () => false);
 }
 
 /* ─────────── Vista del directorio de iglesias ─────────── */

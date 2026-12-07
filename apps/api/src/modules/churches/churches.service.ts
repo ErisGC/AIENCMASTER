@@ -107,9 +107,28 @@ export class ChurchesService {
     return { ...toPublicChurch(entity), directors };
   }
 
-  findAllForAdmin() {
-    return this.repo.find({
+  /**
+   * Listado del panel. `completas` son las iglesias que se entregan con todos
+   * sus datos (null = todas, para la principal y quien gestiona iglesias). De
+   * las demás sale solo lo que ya es público: los nombres hacen falta para
+   * eventos globales e informes, pero la asistencia y lo demás no.
+   */
+  async findAllForAdmin(completas: ReadonlySet<string> | null = null) {
+    const churches = await this.repo.find({
       order: { createdAt: "ASC" },
+    });
+    if (completas === null) return churches;
+    return churches.map((church) => {
+      if (completas.has(church.id)) return church;
+      if (church.isActive) return toPublicChurch(church);
+      return {
+        id: church.id,
+        name: church.name,
+        city: church.city,
+        isActive: false,
+        createdAt: church.createdAt,
+        updatedAt: church.updatedAt,
+      };
     });
   }
 

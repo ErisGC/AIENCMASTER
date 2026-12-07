@@ -966,6 +966,22 @@ export class AdminSecurityService {
 
     await this.assignmentRepo.remove(existing);
 
+    // Si era la iglesia del campo antiguo, ese campo se mueve a otra de sus
+    // iglesias o se vacía. Si se quedaba apuntando a la iglesia quitada, el
+    // migrador del arranque la volvía a asignar con TODOS los permisos en el
+    // siguiente despliegue.
+    const cuenta = await this.accountRepo.findOne({ where: { id: accountId } });
+    if (cuenta && cuenta.assignedChurchId === churchId) {
+      const otra = await this.assignmentRepo.findOne({
+        where: { adminAccountId: accountId },
+        order: { createdAt: "ASC" },
+      });
+      await this.accountRepo.update(
+        { id: accountId },
+        { assignedChurchId: otra?.churchId ?? null },
+      );
+    }
+
     await this.auditService.log({
       actorAdminAccountId: actor.account.id,
       actorDeviceId: actor.device.id,

@@ -57,9 +57,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _cargarSinLeer() async {
-    if (!_esPrincipal) return;
     try {
-      final n = await Locator.support.unread();
+      // La principal ve cuántos hilos de su bandeja esperan respuesta; los
+      // demás, si la principal les contestó y aún no lo han leído (igual que
+      // el widget de soporte de la web en modo admin).
+      final n = _esPrincipal
+          ? await Locator.support.unread()
+          : (await Locator.support.mine()).where((c) => c.unread > 0).length;
       if (mounted) setState(() => _soporteSinLeer = n);
     } catch (_) {
       // El contador es un extra: si falla, no estorba el resto.
@@ -138,6 +142,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         const SizedBox(height: 10),
                       ],
                       if (_gestionaCuentas) ...[
+                        _monitoreoCard(context),
+                        const SizedBox(height: 10),
                         GemCard(
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute(
@@ -317,6 +323,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                   Text(
                                     _esPrincipal
                                         ? 'Reportes y sugerencias que te han enviado'
+                                        : _soporteSinLeer > 0
+                                        ? 'La cuenta principal te respondió. Toca para leer.'
                                         : 'Escríbele al administrador principal: fallos, faltantes o sugerencias',
                                     style: TextStyle(
                                       color: GemPalette.textMuted,
@@ -442,6 +450,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      _amanecerCard(),
                       const SizedBox(height: 10),
                       _buildTutorialCard(),
                       const SizedBox(height: 10),
@@ -705,6 +715,82 @@ class _SecurityScreenState extends State<SecurityScreen> {
 
   /// Tarjeta del tutorial guiado: permite reanudarlo donde quedó o repetirlo
   /// completo en cualquier momento.
+  /// Entrada al monitoreo de administradores (solo el dispositivo principal).
+  Widget _monitoreoCard(BuildContext context) {
+    return GemCard(
+      onTap: () => context.push('/monitoring'),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: LinearGradient(
+                colors: [GemPalette.sapphire, GemPalette.emerald],
+              ),
+            ),
+            alignment: Alignment.center,
+            child: const Icon(
+              Icons.monitor_heart_outlined,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Monitoreo de administradores',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Text(
+                  'Quién está en línea, qué hace cada cuenta, a qué horas y '
+                  'las alertas de acceso',
+                  style: TextStyle(
+                    color: GemPalette.textMuted,
+                    fontSize: 12.5,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right, color: GemPalette.textMuted),
+        ],
+      ),
+    );
+  }
+
+  /// Interruptor del amanecer de fondo (para todos los administradores).
+  Widget _amanecerCard() {
+    return ListenableBuilder(
+      listenable: Locator.amanecer,
+      builder: (context, _) => GemCard(
+        padding: const EdgeInsets.fromLTRB(18, 8, 8, 8),
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: Locator.amanecer.encendido,
+          onChanged: (v) => Locator.amanecer.establecer(v),
+          title: Text(
+            'Amanecer de fondo',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          subtitle: Text(
+            'Un cielo que amanece despacio detrás del panel. También se '
+            'enciende o se apaga dejando presionado el botón de sol y luna.',
+            style: TextStyle(
+              color: GemPalette.textMuted,
+              fontSize: 12.5,
+              height: 1.35,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTutorialCard() {
     final total = widget.tutorialTotal;
     final paso = widget.tutorialStep;

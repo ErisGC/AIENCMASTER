@@ -354,6 +354,7 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
 
   bool _submitting = false;
   bool _loadingCatalog = true;
+  bool _faltanPermisos = false;
   String? _error;
 
   @override
@@ -404,6 +405,7 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
     setState(() {
       _templateKey = t.key;
       _churchPerms = t.churchPermissions.toSet();
+      if (_churchPerms.isNotEmpty) _faltanPermisos = false;
     });
   }
 
@@ -415,6 +417,7 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
       } else {
         _churchPerms.add(p);
       }
+      if (_churchPerms.isNotEmpty) _faltanPermisos = false;
     });
   }
 
@@ -437,6 +440,15 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
     }
     if (_churchId == null) {
       setState(() => _error = 'Selecciona la iglesia asignada.');
+      return;
+    }
+    // Un admin sin ningún permiso sobre su iglesia no podría hacer nada, y la
+    // API lo rechaza. Se avisa junto a las casillas, que es donde se arregla.
+    if (_churchPerms.isEmpty) {
+      setState(() {
+        _faltanPermisos = true;
+        _error = null;
+      });
       return;
     }
 
@@ -618,6 +630,18 @@ class _NewInvitationScreenState extends State<_NewInvitationScreen> {
                           ),
                         );
                       }),
+                      if (_faltanPermisos) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Marca al menos un permiso. Sin ninguno, el nuevo '
+                          'admin no podría hacer nada en su iglesia.',
+                          style: TextStyle(
+                            color: GemPalette.danger,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

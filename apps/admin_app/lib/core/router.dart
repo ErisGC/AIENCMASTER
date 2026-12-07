@@ -8,6 +8,8 @@ import '../features/auth/lock_screen.dart';
 import '../features/auth/reauth_screen.dart';
 import '../features/auth/setup_lock_screen.dart';
 import '../features/churches/church_edit_screen.dart';
+import '../features/monitoring/monitoring_admin_screen.dart';
+import '../features/monitoring/monitoring_screen.dart';
 import '../features/reports/new_report_screen.dart';
 import '../features/shell/home_shell.dart';
 import 'theme/gem_palette.dart';
@@ -135,6 +137,22 @@ GoRouter buildRouter() {
       GoRoute(
         path: '/reports/new',
         pageBuilder: (_, state) => _page(state, const NewReportScreen()),
+      ),
+      // Monitoreo de administradores (solo el dispositivo principal; la API
+      // responde 403 a cualquier otro y la pantalla lo muestra).
+      GoRoute(
+        path: '/monitoring',
+        pageBuilder: (_, state) => _page(state, const MonitoringScreen()),
+      ),
+      GoRoute(
+        path: '/monitoring/:id',
+        pageBuilder: (_, state) => _page(
+          state,
+          MonitoringAdminScreen(
+            adminId: state.pathParameters['id']!,
+            nombre: state.extra is String ? state.extra as String : null,
+          ),
+        ),
       ),
       GoRoute(
         path: '/churches/:id/edit',

@@ -201,6 +201,36 @@
   }
 }
 
+/* Envuelve los bloques de datos para poder dejarlos de solo lectura sin
+   cambiar la grilla: el fieldset no genera caja propia. */
+.bloqueDatos {
+  display: contents;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.bloqueDatos:disabled input,
+.bloqueDatos:disabled button {
+  cursor: not-allowed;
+}
+
+.bloqueDatos:disabled input {
+  opacity: 0.75;
+}
+
+.soloLectura {
+  margin: 0.6rem 0 0;
+  max-width: 46rem;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.sinPermiso {
+  border-style: dashed;
+}
+
 /* ───────── CARDS ───────── */
 
 .card {

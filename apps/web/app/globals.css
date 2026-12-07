@@ -343,6 +343,52 @@
   --danger: #FFC9D3;
 }
 
+/*
+ * Amanecer del panel (admin/_components/Amanecer). Igual que con el vaivén,
+ * mientras el cielo está en la página los textos se afirman: medidos contra el
+ * punto más oscuro en claro (las dos cordilleras sobre el cielo) y el más
+ * claro en oscuro (halo, rayo y nube sobre el horizonte de la mañana), quedan
+ * por encima de 4,5:1. Las tarjetas que usan --gradient-surface se vuelven de
+ * vidrio esmerilado; --surface (diálogos, menús, campos) no cambia, para que
+ * un diálogo nunca deje ver lo que tiene detrás.
+ */
+:root[data-amanecer="on"]:not([data-theme="dark"]):has([data-amanecer-cielo]) {
+  --text-main: #0B1628;
+  --text-muted: rgba(11, 22, 40, 0.9);
+  --text-soft: rgba(11, 22, 40, 0.8);
+  --color-primary: #0E3470;
+  --gem-emerald-deep: #053F38;
+  --gem-topaz-text: #4A3304;
+  --danger: #6E0E22;
+  /* Los colores de estado bajan un poco para seguir en 4,5:1 sobre el vidrio. */
+  --gem-sapphire: #2663A8;
+  --gem-emerald: #0C6E63;
+  --gem-amethyst: #7353AC;
+  --gem-ruby: #AE3952;
+  --success: #1C7046;
+  --warning: #855B09;
+  --gradient-surface:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(248, 251, 255, 0.66));
+  --bg-surface: rgba(255, 255, 255, 0.74);
+  --border-soft: rgba(42, 107, 181, 0.2);
+}
+
+:root[data-amanecer="on"][data-theme="dark"]:has([data-amanecer-cielo]) {
+  --text-main: #FFFFFF;
+  --text-muted: rgba(255, 255, 255, 0.9);
+  --text-soft: rgba(255, 255, 255, 0.8);
+  --color-primary: #D6E9FA;
+  --gem-emerald-deep: #A6EBDA;
+  --gem-topaz-text: #F6DE9C;
+  --danger: #FFD3DB;
+  --gem-amethyst: #B891D1;
+  --gem-ruby: #E68295;
+  --gradient-surface:
+    linear-gradient(180deg, rgba(16, 26, 44, 0.6), rgba(10, 18, 32, 0.55));
+  --bg-surface: rgba(10, 18, 32, 0.66);
+  --border-soft: rgba(220, 232, 250, 0.16);
+}
+
 * {
   box-sizing: border-box;
 }

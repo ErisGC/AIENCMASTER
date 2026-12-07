@@ -298,7 +298,25 @@ class ApiException implements Exception {
       _ when code >= 500 => 'Error del servidor. Intenta más tarde.',
       _ => 'No se pudo completar la solicitud.',
     };
+    // Única excepción al mensaje genérico del 403: la cuenta apagada por la
+    // principal. Con "No tienes permisos" la persona creía haber escrito mal
+    // la contraseña y seguía intentando.
+    if (code == 403 && _mensajeCrudo(body).contains('desactivada')) {
+      return ApiException(
+        code,
+        'Tu cuenta está desactivada. Habla con la cuenta principal.',
+        raw: body,
+      );
+    }
     return ApiException(code, friendly, raw: body);
+  }
+
+  static String _mensajeCrudo(dynamic body) {
+    if (body is! Map) return '';
+    final m = body['message'];
+    if (m is String) return m;
+    if (m is List) return m.join(' ');
+    return '';
   }
 
   /// Para `toString()` mostramos solo el mensaje legible — sin el código

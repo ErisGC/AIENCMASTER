@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/theme_toggle.dart';
@@ -149,7 +150,9 @@ class _InviteScreenState extends State<InviteScreen> {
   Widget build(BuildContext context) {
     final preview = _preview;
 
-    return Scaffold(
+    return ConAmanecer(
+      child: Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: GemAppBar(title: const Text('Activar invitación')),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -334,6 +337,7 @@ class _InviteScreenState extends State<InviteScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 }

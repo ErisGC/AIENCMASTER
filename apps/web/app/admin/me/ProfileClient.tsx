@@ -135,12 +135,20 @@ export function ProfileClient() {
             <strong>{profile.displayName}</strong>
             <span>@{profile.username}</span>
             <span className={styles.role}>{roleShortLabel(profile.role)}</span>
-            {profile.assignedChurchName && (
-              <span className={styles.church}>
-                Iglesia asignada:{' '}
-                <strong>{profile.assignedChurchName}</strong>
-              </span>
-            )}
+            {(() => {
+              const iglesias =
+                profile.iglesias ??
+                (profile.assignedChurchName
+                  ? [{ id: profile.assignedChurchId ?? '', name: profile.assignedChurchName }]
+                  : []);
+              if (iglesias.length === 0) return null;
+              return (
+                <span className={styles.church}>
+                  {iglesias.length === 1 ? 'Iglesia asignada: ' : 'Iglesias asignadas: '}
+                  <strong>{iglesias.map((i) => i.name).join(', ')}</strong>
+                </span>
+              );
+            })()}
           </div>
         </div>
 

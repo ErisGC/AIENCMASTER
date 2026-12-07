@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -20,6 +21,8 @@ import type {
 } from "../admin-security/admin-security.types";
 import { AdminAuthGuard } from "../admin-security/guards/admin-auth.guard";
 import { AdminOriginGuard } from "../admin-security/guards/admin-origin.guard";
+import { RootDeviceGuard } from "../admin-security/guards/root-device.guard";
+import { RootRoleGuard } from "../admin-security/guards/root-role.guard";
 import { GlobalPermissionsGuard } from "../admin-security/permissions/global-permissions.guard";
 import { RequireGlobalPermission } from "../admin-security/permissions/require-permission.decorator";
 import {
@@ -87,16 +90,42 @@ export class AdminChurchesController {
   ) {}
 
   @Get()
-  findAll() {
-    return this.service.findAllForAdmin();
+  async findAll(@AdminAuth() actor: AuthenticatedAdminContext) {
+    if (
+      this.permissions.hasGlobalPermission(actor.account, GlobalPermission.MANAGE_CHURCHES)
+    ) {
+      return this.service.findAllForAdmin(null);
+    }
+    const propias = await this.permissions.getAssignedChurchIds(actor.account);
+    return this.service.findAllForAdmin(new Set(propias));
   }
 
+  /**
+   * Ficha completa: solo de las iglesias propias, salvo para quien gestiona
+   * todas. Antes cualquier administrador abría la de cualquier iglesia.
+   */
   @Get(":id")
-  findOne(@Param("id", new ParseUUIDPipe({ version: "4" })) id: string) {
+  async findOne(
+    @Param("id", new ParseUUIDPipe({ version: "4" })) id: string,
+    @AdminAuth() actor: AuthenticatedAdminContext,
+  ) {
+    if (
+      !this.permissions.hasGlobalPermission(actor.account, GlobalPermission.MANAGE_CHURCHES)
+    ) {
+      const propias = await this.permissions.getAssignedChurchIds(actor.account);
+      if (!propias.includes(id)) throw new NotFoundException("Church not found");
+    }
     return this.service.findByIdForAdmin(id);
   }
 
+  /**
+   * Crear y borrar iglesias es de la cuenta principal desde su dispositivo
+   * principal, como siempre lo ofreció el panel. Antes la API dejaba hacerlo a
+   * cualquiera con "Gestionar iglesias", aunque ni la web ni la app lo
+   * mostraban; borrar una iglesia se lleva sus informes y su contenido.
+   */
   @Post()
+  @UseGuards(RootRoleGuard, RootDeviceGuard)
   @RequireGlobalPermission(GlobalPermission.MANAGE_CHURCHES)
   async create(
     @Req() req: AdminRequest,
@@ -212,7 +241,6 @@ export class AdminChurchesController {
 
     const payload: Record<string, unknown> = { ...rawFields };
 
-    if (rawFields.name !== undefined) payload.name = rawFields.name.trim();
     if (rawFields.city !== undefined) payload.city = rawFields.city.trim();
 
     const address = normalizeOptionalText(rawFields.address, null);
@@ -236,8 +264,16 @@ export class AdminChurchesController {
         rawFields.avgAttendance === "" ? null : toInt(rawFields.avgAttendance);
     }
 
-    const active = toBool(rawFields.isActive);
-    if (active !== undefined) payload.isActive = active;
+    // El nombre (es el de registro) y si la iglesia está activa los cambia
+    // solo quien gestiona todas las iglesias. Con "Editar información" un
+    // encargado podía renombrar su iglesia o sacarla del portal.
+    delete payload.name;
+    delete payload.isActive;
+    if (gestorGlobal) {
+      if (rawFields.name !== undefined) payload.name = rawFields.name.trim();
+      const active = toBool(rawFields.isActive);
+      if (active !== undefined) payload.isActive = active;
+    }
 
     // Sede y ficha reducida son decisiones de la Junta o la Asamblea: solo
     // las marca quien gestiona todas las iglesias. Al resto se le ignoran.
@@ -300,6 +336,7 @@ export class AdminChurchesController {
   }
 
   @Delete(":id")
+  @UseGuards(RootRoleGuard, RootDeviceGuard)
   @RequireGlobalPermission(GlobalPermission.MANAGE_CHURCHES)
   async remove(
     @Param("id", new ParseUUIDPipe({ version: "4" })) id: string,

@@ -89,6 +89,8 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
         // Volvió tras >2 min fuera: exigir re-autenticación local.
         Locator.authState.lockForInactivity();
       }
+      // Trae permisos e iglesias al día (como mucho una vez por minuto).
+      Locator.authState.refrescarSesion();
     }
   }
 
@@ -166,8 +168,9 @@ class _AdminAppState extends State<AdminApp> with WidgetsBindingObserver {
     return MaterialApp.router(
       title: 'AIENC Admin',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.build(GemColors.light),
-      darkTheme: AppTheme.build(GemColors.dark),
+      // Con el amanecer encendido los textos apagados van más firmes.
+      theme: AppTheme.build(Locator.theme.colores(Brightness.light)),
+      darkTheme: AppTheme.build(Locator.theme.colores(Brightness.dark)),
       themeMode: Locator.theme.mode,
       // El cambio es inmediato: si el Theme se animara, una parte de la
       // pantalla fundiría colores y otra (GemPalette) saltaría de golpe.

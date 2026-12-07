@@ -20,8 +20,19 @@ import { ChurchStudiesManager } from './ChurchStudiesManager';
 
 type PickedPoint = { lat: number; lng: number; url?: string };
 
-// Si ya tienes MapPicker disponible aquí, úsalo.
-// Si no lo quieres en edición, puedes comentar el bloque del mapa.
+/** Bloque que la cuenta no puede gestionar: se dice por qué en vez de fallar. */
+function SinPermiso({ titulo, permiso }: { titulo: string; permiso: string }) {
+  return (
+    <section className={`${styles.card} ${styles.sinPermiso}`}>
+      <h2 className={styles.cardTitle}>{titulo}</h2>
+      <p className={styles.help}>
+        Para gestionar esta parte hace falta el permiso «{permiso}» en esta
+        iglesia. Lo asigna la cuenta principal.
+      </p>
+    </section>
+  );
+}
+
 const MapPicker = dynamic(
   () => import('../new/MapPicker').then((mod) => mod.MapPicker),
   { ssr: false },
@@ -31,10 +42,19 @@ export function EditChurchClient({
   initialChurch,
   canToggle,
   canDelete,
+  canEditInfo,
+  canDirectors,
+  canAnnouncements,
 }: {
   initialChurch: Church;
+  /** Nombre, activa o no, sede y ficha reducida (quien gestiona todas). */
   canToggle: boolean;
   canDelete: boolean;
+  /** Datos, ubicación e imágenes. */
+  canEditInfo: boolean;
+  canDirectors: boolean;
+  /** Anuncios y estudios en audio de la iglesia. */
+  canAnnouncements: boolean;
 }) {
   const router = useRouter();
 
@@ -142,7 +162,9 @@ export function EditChurchClient({
     setSaving(true);
 
     const form = new FormData();
-    form.append('name', name.trim());
+    // El nombre y si está activa solo los cambia quien gestiona todas las
+    // iglesias; a los demás la API se los ignora, así que ni se mandan.
+    if (canToggle) form.append('name', name.trim());
     form.append('city', city.trim());
 
     form.append('address', address.trim());
@@ -154,10 +176,10 @@ export function EditChurchClient({
       form.append('avgAttendance', '');
     }
 
-    form.append('isActive', isActive ? 'true' : 'false');
     // Sede y ficha reducida: solo quien gestiona todas las iglesias (la API
     // se los ignora al resto).
     if (canToggle) {
+      form.append('isActive', isActive ? 'true' : 'false');
       form.append('isHeadquarters', isHeadquarters ? 'true' : 'false');
       form.append('limitedProfile', limitedProfile ? 'true' : 'false');
     }
@@ -334,21 +356,33 @@ export function EditChurchClient({
                 </button>
               )}
 
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={onSave}
-                disabled={saving}
-              >
-                {saving ? 'Guardando…' : 'Guardar cambios'}
-              </button>
+              {canEditInfo && (
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  onClick={onSave}
+                  disabled={saving}
+                >
+                  {saving ? 'Guardando…' : 'Guardar cambios'}
+                </button>
+              )}
             </div>
+            {!canEditInfo && (
+              <p className={styles.soloLectura}>
+                Ves los datos de la iglesia sin poder cambiarlos: para eso hace
+                falta el permiso «Editar información de la iglesia», que da la
+                cuenta principal.
+              </p>
+            )}
           </div>
         </div>
       </section>
 
       {/* GRID */}
       <div className={styles.grid}>
+        {/* Sin el permiso de editar la información, los tres bloques de datos
+            quedan de solo lectura (el fieldset no ocupa lugar en la grilla). */}
+        <fieldset className={styles.bloqueDatos} disabled={!canEditInfo}>
         {/* FORM CARD */}
         <section className={styles.card}>
           <h2 className={styles.cardTitle}>Datos</h2>
@@ -360,9 +394,14 @@ export function EditChurchClient({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 onBlur={() => setName((n) => nombreDeRegistro(n))}
+                disabled={!canToggle}
                 required
               />
-              <small className={styles.help}>{AYUDA_NOMBRE_REGISTRO}</small>
+              <small className={styles.help}>
+                {canToggle
+                  ? AYUDA_NOMBRE_REGISTRO
+                  : 'Es el nombre de registro: lo cambia la cuenta principal.'}
+              </small>
             </div>
 
             <div className={styles.field}>
@@ -443,6 +482,7 @@ export function EditChurchClient({
           <div className={styles.cardHead}>
             <h2 className={styles.cardTitle}>Ubicación</h2>
 
+            {canEditInfo && (
             <div className={styles.inlineBtns}>
               <button type="button" className={styles.ghostBtn} onClick={useMyLocation}>
                 Usar mi ubicación
@@ -453,13 +493,17 @@ export function EditChurchClient({
                 </button>
               )}
             </div>
+            )}
           </div>
 
           <MapPicker
             value={point ? { lat: point.lat, lng: point.lng } : null}
-            onChange={(p) => setPointFromLatLng(p.lat, p.lng)}
+            onChange={(p) => {
+              if (canEditInfo) setPointFromLatLng(p.lat, p.lng);
+            }}
             center={point ? { lat: point.lat, lng: point.lng } : undefined}
             zoom={point ? 15 : 13}
+            soloLectura={!canEditInfo}
           />
 
           <div className={styles.locationBox}>
@@ -481,7 +525,9 @@ export function EditChurchClient({
               </>
             ) : (
               <p className={styles.muted}>
-                Sin ubicación asignada. Puedes fijarla en el mapa o usar tu ubicación.
+                {canEditInfo
+                  ? 'Sin ubicación asignada. Puedes fijarla en el mapa o usar tu ubicación.'
+                  : 'Sin ubicación asignada.'}
               </p>
             )}
           </div>
@@ -516,6 +562,7 @@ export function EditChurchClient({
                 onChange={handlePickMain}
               />
 
+              {canEditInfo && (
               <div className={styles.fileRow}>
                 <span className={styles.fileName}>
                   {mainFile ? mainFile.name : <em className={styles.muted}>sin cambios</em>}
@@ -535,6 +582,7 @@ export function EditChurchClient({
                   </button>
                 )}
               </div>
+              )}
             </div>
 
             <div className={styles.imageSlot}>
@@ -561,6 +609,7 @@ export function EditChurchClient({
                 onChange={handlePickCover}
               />
 
+              {canEditInfo && (
               <div className={styles.fileRow}>
                 <span className={styles.fileName}>
                   {coverFile ? coverFile.name : <em className={styles.muted}>sin cambios</em>}
@@ -580,34 +629,52 @@ export function EditChurchClient({
                   </button>
                 )}
               </div>
+              )}
             </div>
           </div>
 
-          <div className={styles.saveRow}>
-            <p className={styles.help}>
-              Las imágenes elegidas se suben al guardar. Si una foto muestra
-              personas, súbela solo con su autorización (con menores de edad, la
-              de sus padres o acudientes).
-            </p>
-            <button
-              type="button"
-              className={styles.primaryBtn}
-              onClick={onSave}
-              disabled={saving}
-            >
-              {saving ? 'Guardando…' : 'Guardar cambios'}
-            </button>
-          </div>
+          {canEditInfo && (
+            <div className={styles.saveRow}>
+              <p className={styles.help}>
+                Las imágenes elegidas se suben al guardar. Si una foto muestra
+                personas, súbela solo con su autorización (con menores de edad, la
+                de sus padres o acudientes).
+              </p>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                onClick={onSave}
+                disabled={saving}
+              >
+                {saving ? 'Guardando…' : 'Guardar cambios'}
+              </button>
+            </div>
+          )}
         </section>
+        </fieldset>
 
         {/* DIRECTORS */}
-        <DirectorsManager churchId={initialChurch.id} />
+        {canDirectors ? (
+          <DirectorsManager churchId={initialChurch.id} />
+        ) : (
+          <SinPermiso
+            titulo="Directivos"
+            permiso="Gestionar directores"
+          />
+        )}
 
-        {/* ANUNCIOS DE LA IGLESIA */}
-        <ChurchAnnouncementsManager churchId={initialChurch.id} />
-
-        {/* ESTUDIOS EN AUDIO */}
-        <ChurchStudiesManager churchId={initialChurch.id} />
+        {/* ANUNCIOS Y ESTUDIOS DE LA IGLESIA */}
+        {canAnnouncements ? (
+          <>
+            <ChurchAnnouncementsManager churchId={initialChurch.id} />
+            <ChurchStudiesManager churchId={initialChurch.id} />
+          </>
+        ) : (
+          <SinPermiso
+            titulo="Anuncios y estudios en audio"
+            permiso="Gestionar anuncios de la iglesia"
+          />
+        )}
 
         {/* DANGER */}
         {canDelete && (

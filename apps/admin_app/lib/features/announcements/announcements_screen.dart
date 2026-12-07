@@ -215,12 +215,24 @@ class _AnnouncementsScreenState extends State<AnnouncementsScreen>
       // indicamos dónde se gestionan los anuncios de cada iglesia.
       final sinIglesia =
           !isGlobal && Locator.authState.activeChurchId == null;
+      // Un admin sin iglesias asignadas no puede hacer nada desde Iglesias:
+      // mandarlo allá solo lo confundía. Quien ve todas las iglesias (la
+      // principal o el permiso general) sí puede seguir ese camino.
+      final cuenta = Locator.authState.account;
+      final ningunaAsignada =
+          sinIglesia &&
+          cuenta != null &&
+          !cuenta.gestionaTodasLasIglesias &&
+          cuenta.churchAssignments.isEmpty;
       return GemListMessage(
         icon: Icons.campaign_outlined,
         onRetry: _load,
         message: isGlobal
             ? 'Aún no hay anuncios globales publicados.'
-            : sinIglesia
+            : ningunaAsignada
+                ? 'Aún no tienes iglesias asignadas. La cuenta principal te '
+                    'las asigna.'
+                : sinIglesia
                 ? 'Tu cuenta no está asignada a una iglesia concreta.\n\n'
                     'Para publicar anuncios de una iglesia, entra a '
                     'Iglesias, ábrela y usa "Anuncios de la iglesia".'

@@ -72,6 +72,33 @@ class GemColors {
 
   bool get isDark => brightness == Brightness.dark;
 
+  /// La misma tonalidad con el amanecer de fondo encendido: el texto apagado
+  /// se afirma para pasar de 4,5:1 aun sobre el punto más difícil del cielo
+  /// (en claro, las dos cordilleras cruzadas; en oscuro, cerca del sol).
+  GemColors conAmanecer() => GemColors(
+    brightness: brightness,
+    sapphire: sapphire,
+    emerald: emerald,
+    topaz: topaz,
+    topazText: topazText,
+    amethyst: amethyst,
+    ruby: ruby,
+    background: background,
+    surface: surface,
+    surfaceElevated: surfaceElevated,
+    borderSoft: borderSoft,
+    chip: chip,
+    textPrimary: textPrimary,
+    textMuted: isDark ? const Color(0xFFCAD3DF) : const Color(0xFF3E4A61),
+    danger: danger,
+    primaryGradientColors: primaryGradientColors,
+    surfaceGradientColors: surfaceGradientColors,
+    welcomeGlow: welcomeGlow,
+    shadow: shadow,
+    snackBackground: snackBackground,
+    snackText: snackText,
+  );
+
   /// Modo claro: Nueva Jerusalén.
   static const light = GemColors(
     brightness: Brightness.light,

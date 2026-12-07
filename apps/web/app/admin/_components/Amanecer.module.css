@@ -1,0 +1,305 @@
+/*
+ * Amanecer de fondo del panel. Colores y tiempos medidos (ver
+ * docs/PANEL_AMANECER_Y_MONITOREO.md): con los textos afirmados en
+ * globals.css, todo lo que cae directo sobre el cielo queda por encima de
+ * 4,5:1 en los dos modos, salvo el disco del sol en modo oscuro (3,7:1), que
+ * es pequeño y va tenue a propósito.
+ */
+.amanecer {
+  /* Modo claro: alba lavanda, salida de durazno y mañana azul limpio */
+  --alba-1: #DCE5F3;
+  --alba-2: #E8E3F2;
+  --alba-3: #F6E7DE;
+  --salida-1: #CFE0F6;
+  --salida-2: #F7E6D8;
+  --salida-3: #FFD9AE;
+  --manana-1: #BFDAF7;
+  --manana-2: #E2EFFB;
+  --manana-3: #FFF6E4;
+  --sol: rgba(255, 243, 196, 0.9);
+  --halo: rgba(255, 210, 122, 0.55);
+  --halo-medio: rgba(255, 210, 122, 0.22);
+  --rayo: rgba(255, 214, 140, 0.28);
+  --nube: rgba(255, 255, 255, 0.35);
+  --lejana: rgba(185, 200, 224, 0.5);
+  --cercana: rgba(143, 166, 200, 0.45);
+  --cercana-pie: rgba(170, 190, 220, 0.2);
+  --nieve: rgba(255, 255, 255, 0.55);
+  --bruma: rgba(255, 255, 255, 0.28);
+
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 900ms ease, visibility 0s linear 900ms;
+}
+
+:global(html[data-theme='dark']) .amanecer {
+  /* Modo oscuro: noche índigo, alba violeta y mañana de zafiro */
+  --alba-1: #060C1A;
+  --alba-2: #0D1630;
+  --alba-3: #1D1838;
+  --salida-1: #0A1630;
+  --salida-2: #24204A;
+  --salida-3: #4A2C48;
+  --manana-1: #0C2142;
+  --manana-2: #13305A;
+  --manana-3: #1A3B5E;
+  --sol: rgba(255, 227, 160, 0.3);
+  --halo: rgba(232, 182, 90, 0.18);
+  --halo-medio: rgba(232, 182, 90, 0.07);
+  --rayo: rgba(232, 196, 107, 0.08);
+  --nube: rgba(143, 163, 200, 0.08);
+  --lejana: rgba(15, 30, 54, 0.8);
+  --cercana: rgba(10, 21, 40, 0.9);
+  --cercana-pie: rgba(5, 10, 22, 0.96);
+  --nieve: rgba(143, 163, 200, 0.14);
+  --bruma: rgba(29, 24, 56, 0.35);
+}
+
+:global(html[data-amanecer='on']) .amanecer {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 1200ms ease;
+}
+
+/* Apagado no gasta nada: todo queda quieto mientras se desvanece. */
+:global(html:not([data-amanecer='on'])) .amanecer * {
+  animation-play-state: paused;
+}
+
+/* ─────────── El cielo ─────────── */
+
+.cieloAlba,
+.cieloSalida,
+.cieloManana {
+  position: absolute;
+  inset: 0;
+}
+
+.cieloAlba {
+  background: linear-gradient(180deg, var(--alba-1) 0%, var(--alba-2) 50%, var(--alba-3) 80%);
+}
+
+.cieloSalida {
+  background: linear-gradient(180deg, var(--salida-1) 0%, var(--salida-2) 50%, var(--salida-3) 80%);
+  opacity: 0;
+  will-change: opacity;
+  animation: pesoSalida 48s ease-in-out infinite;
+}
+
+.cieloManana {
+  background: linear-gradient(180deg, var(--manana-1) 0%, var(--manana-2) 50%, var(--manana-3) 80%);
+  opacity: 0;
+  will-change: opacity;
+  animation: pesoManana 48s ease-in-out infinite;
+}
+
+@keyframes pesoSalida {
+  0% { opacity: 0; }
+  30% { opacity: 1; }
+  55% { opacity: 0; }
+  80% { opacity: 0; }
+  100% { opacity: 0; }
+}
+
+@keyframes pesoManana {
+  0% { opacity: 0; }
+  30% { opacity: 0; }
+  55% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* ─────────── El sol ─────────── */
+
+/* Un punto sin tamaño al 72 % del ancho que sube y baja: el halo, los rayos
+   y el disco se centran en él. */
+.astro {
+  position: absolute;
+  left: 72%;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform: translate3d(0, 104vh, 0);
+  will-change: transform;
+  animation: subida 48s ease-in-out infinite;
+}
+
+@keyframes subida {
+  0% { transform: translate3d(0, 104vh, 0); }
+  30% { transform: translate3d(0, 76vh, 0); }
+  55% { transform: translate3d(0, 54vh, 0); }
+  80% { transform: translate3d(0, 52vh, 0); }
+  100% { transform: translate3d(0, 104vh, 0); }
+}
+
+.halo,
+.rayos,
+.sol {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+}
+
+.halo {
+  width: 76vmax;
+  height: 76vmax;
+  margin: -38vmax 0 0 -38vmax;
+  background: radial-gradient(
+    circle closest-side,
+    var(--halo) 0%,
+    var(--halo-medio) 38%,
+    transparent 100%
+  );
+  opacity: 0.35;
+  will-change: opacity;
+  animation: brilloHalo 48s ease-in-out infinite;
+}
+
+@keyframes brilloHalo {
+  0% { opacity: 0.35; }
+  30% { opacity: 1; }
+  55% { opacity: 0.75; }
+  80% { opacity: 0.7; }
+  100% { opacity: 0.35; }
+}
+
+.rayos {
+  width: 0;
+  height: 0;
+  opacity: 0;
+  will-change: opacity;
+  animation: brilloRayos 48s ease-in-out infinite;
+}
+
+@keyframes brilloRayos {
+  0% { opacity: 0; }
+  30% { opacity: 0.9; }
+  55% { opacity: 0.5; }
+  80% { opacity: 0.4; }
+  100% { opacity: 0; }
+}
+
+.rayosGiro {
+  position: absolute;
+  width: 140vmax;
+  height: 140vmax;
+  margin: -70vmax 0 0 -70vmax;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    var(--rayo) 0deg 3.5deg,
+    transparent 3.5deg 15deg
+  );
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 6%, rgba(0, 0, 0, 0.55) 30%, transparent 70%);
+  mask-image: radial-gradient(circle closest-side, #000 6%, rgba(0, 0, 0, 0.55) 30%, transparent 70%);
+  will-change: transform;
+  animation: giro 160s linear infinite;
+}
+
+@keyframes giro {
+  to { transform: rotate(360deg); }
+}
+
+.sol {
+  width: 9vmin;
+  height: 9vmin;
+  margin: -4.5vmin 0 0 -4.5vmin;
+  background: radial-gradient(circle closest-side, var(--sol) 0 84%, transparent 100%);
+}
+
+/* ─────────── Nubes ─────────── */
+
+.nube {
+  position: absolute;
+  left: 0;
+  width: 42vw;
+  height: 6vh;
+  border-radius: 50%;
+  background: radial-gradient(ellipse closest-side, var(--nube) 0%, transparent 100%);
+  transform: translate3d(-45vw, 0, 0);
+  will-change: transform;
+  animation: cruce linear infinite;
+}
+
+.nubeAlta {
+  top: 12%;
+  animation-duration: 170s;
+  animation-delay: -40s;
+}
+
+.nubeMedia {
+  top: 26%;
+  width: 34vw;
+  animation-duration: 140s;
+  animation-delay: -95s;
+}
+
+.nubeBaja {
+  top: 40%;
+  width: 28vw;
+  height: 5vh;
+  animation-duration: 110s;
+  animation-delay: -20s;
+}
+
+@keyframes cruce {
+  from { transform: translate3d(-45vw, 0, 0); }
+  to { transform: translate3d(105vw, 0, 0); }
+}
+
+/* ─────────── Cordilleras ─────────── */
+
+.cordillera {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 36vh;
+  min-height: 180px;
+  display: block;
+}
+
+.lejana {
+  fill: var(--lejana);
+}
+
+.cercanaArriba {
+  stop-color: var(--cercana);
+}
+
+/* Hacia abajo la loma se aclara (claro) o se hunde (oscuro): nunca baja el
+   contraste respecto de la cima, que es el punto medido. */
+.cercanaAbajo {
+  stop-color: var(--cercana-pie);
+}
+
+.nieveArriba {
+  stop-color: var(--nieve);
+}
+
+.nieveAbajo {
+  stop-color: var(--nieve);
+  stop-opacity: 0;
+}
+
+.brumaArriba {
+  stop-color: var(--bruma);
+  stop-opacity: 0;
+}
+
+.brumaAbajo {
+  stop-color: var(--bruma);
+}
+
+/* Al imprimir, nada de fondo. */
+@media print {
+  .amanecer {
+    display: none;
+  }
+}

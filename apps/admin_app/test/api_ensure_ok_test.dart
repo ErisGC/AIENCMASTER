@@ -43,5 +43,22 @@ void main() {
       expect(e.message, isNot(contains('/app/dist')));
       expect(e.message, isNot(contains('anonymous')));
     });
+
+    test('la cuenta desactivada se explica en vez de "sin permisos"', () {
+      final e = ApiException.fromResponse(
+        respuesta(403, {
+          'statusCode': 403,
+          'message': 'La cuenta administrativa está desactivada',
+        }),
+      );
+      expect(e.statusCode, 403);
+      expect(e.message, contains('Tu cuenta está desactivada'));
+      expect(
+        ApiException.fromResponse(
+          respuesta(403, {'message': 'Forbidden resource'}),
+        ).message,
+        'No tienes permisos para esta acción.',
+      );
+    });
   });
 }

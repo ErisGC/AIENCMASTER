@@ -253,11 +253,20 @@ export function ReportForm({
   // Preseleccionar la iglesia activa del context cuando llegue la sesión
   // (multi-iglesia: usa el selector global del sidebar).
   useEffect(() => {
-    if (!churchId && !isRoot && activeChurchId) {
+    if (churchId || isRoot) return;
+    // La activa, si en ella puede subir informes; si no, la primera donde pueda.
+    const habilitadas = assignments
+      .filter((a) => (a.permissions ?? []).includes('SUBMIT_REPORTS'))
+      .map((a) => a.churchId);
+    const elegida =
+      activeChurchId && habilitadas.includes(activeChurchId)
+        ? activeChurchId
+        : habilitadas[0];
+    if (elegida) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setChurchId(activeChurchId);
+      setChurchId(elegida);
     }
-  }, [activeChurchId, churchId, isRoot]);
+  }, [activeChurchId, churchId, isRoot, assignments]);
 
   const data = useMemo(() => {
     switch (reportType) {
@@ -417,10 +426,13 @@ export function ReportForm({
         label: `${c.name} — ${c.city}`,
       }));
     }
-    return assignments.map((a) => ({
-      id: a.churchId,
-      label: a.churchName ?? a.churchId,
-    }));
+    // Solo donde puede subir informes: en las demás la API lo rechazaría.
+    return assignments
+      .filter((a) => (a.permissions ?? []).includes('SUBMIT_REPORTS'))
+      .map((a) => ({
+        id: a.churchId,
+        label: a.churchName ?? a.churchId,
+      }));
   }, [isRoot, churches, assignments]);
 
   return (

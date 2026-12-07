@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/services/local_auth_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/theme_toggle.dart';
 
@@ -265,10 +266,11 @@ class _LockScreenState extends State<LockScreen>
     return PopScope(
       // Atrás no salta el bloqueo.
       canPop: false,
-      child: Scaffold(
-        body: Container(
-          decoration: BoxDecoration(gradient: GemPalette.welcomeGradient),
-          child: SafeArea(
+      child: ConAmanecer(
+        apagado: BoxDecoration(gradient: GemPalette.welcomeGradient),
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) => SingleChildScrollView(
                 child: ConstrainedBox(

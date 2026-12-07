@@ -309,6 +309,79 @@ class AuthState extends ChangeNotifier {
     }
   }
 
+  /// Última vez que se pidió la sesión al volver a la app o al cambiar de
+  /// pestaña (ver [refrescarSesion]).
+  DateTime? _ultimoRefresco;
+
+  /// Intervalo mínimo entre dos consultas de [refrescarSesion].
+  static const intervaloRefresco = Duration(seconds: 60);
+
+  /// Sube cada vez que [refrescarSesion] trae permisos o iglesias distintos.
+  /// Las pestañas lo usan como llave para volver a cargarse con lo nuevo.
+  int _versionCuenta = 0;
+  int get versionCuenta => _versionCuenta;
+
+  /// Trae de nuevo la cuenta (permisos, iglesias asignadas) mientras se usa
+  /// el panel. Sin esto, si la principal le quitaba o daba un permiso a un
+  /// admin, la app lo seguía mostrando igual hasta cerrar sesión.
+  ///
+  /// Se llama al volver a la app y al cambiar de pestaña; como mucho una vez
+  /// por minuto. Sin red no hace nada. Si el servidor dice que la sesión ya
+  /// no vale (cuenta apagada, teléfono revocado o pausado), se trata como
+  /// una sesión vencida.
+  Future<void> refrescarSesion({DateTime? ahora}) async {
+    if (_phase != AuthPhase.authenticated || _account == null) return;
+    final t = ahora ?? DateTime.now();
+    final previo = _ultimoRefresco;
+    if (previo != null && t.difference(previo) < intervaloRefresco) return;
+    _ultimoRefresco = t;
+    final SessionResponse session;
+    try {
+      session = await _auth.getSession();
+    } catch (_) {
+      return;
+    }
+    // Pudo cerrarse la sesión o bloquearse mientras llegaba la respuesta.
+    if (_phase != AuthPhase.authenticated || _account == null) return;
+    final cuenta = session.account;
+    if (session.status != 'ACTIVE' || cuenta == null) {
+      await sessionExpired();
+      return;
+    }
+    final cambio =
+        _firma(cuenta) != _firma(_account!) ||
+        session.isRootDevice != _isRootDevice;
+    if (!cambio) return;
+    _versionCuenta++;
+    _account = cuenta;
+    _isRootDevice = session.isRootDevice;
+    final activa = _activeChurchId;
+    if (activa != null &&
+        !cuenta.gestionaTodasLasIglesias &&
+        !cuenta.churchAssignments.any((a) => a.churchId == activa)) {
+      _activeChurchId = null;
+    }
+    _selectDefaultChurch();
+    notifyListeners();
+  }
+
+  /// Resumen de lo que importa para comparar dos versiones de la cuenta.
+  static String _firma(AdminAccount a) {
+    final asignaciones = [
+      for (final x in a.churchAssignments)
+        '${x.churchId}:${(x.permissions.map((p) => p.name).toList()..sort()).join(',')}',
+    ]..sort();
+    final globales = a.globalPermissions.map((p) => p.name).toList()..sort();
+    return [
+      a.id,
+      a.displayName,
+      a.role,
+      a.isActive,
+      globales.join(','),
+      asignaciones.join('|'),
+    ].join('#');
+  }
+
   Future<void> lock() async {
     if (_account == null) return;
     _phase = AuthPhase.locked;

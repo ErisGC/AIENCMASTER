@@ -12,11 +12,11 @@ import { ALL_CHURCH_PERMISSIONS } from "./permissions/permission.enums";
  * (many-to-many con permisos por iglesia).
  *
  * Para cada admin no-ROOT que tenga `assignedChurchId`:
- *  - Si NO hay una asignación previa en `admin_church_assignments`,
+ *  - Si la cuenta NO tiene ninguna asignación en `admin_church_assignments`,
  *    crea una con TODOS los permisos de iglesia (equivalente al
  *    comportamiento previo: tenía acceso completo a su iglesia).
  *
- * Idempotente: si la asignación ya existe, no se duplica ni se pisa.
+ * Idempotente: una cuenta con asignaciones no se toca.
  */
 @Injectable()
 export class AdminAssignmentsMigratorService implements OnApplicationBootstrap {
@@ -42,13 +42,14 @@ export class AdminAssignmentsMigratorService implements OnApplicationBootstrap {
         if (account.role === AdminRole.ROOT) continue;
         if (!account.assignedChurchId) continue;
 
-        const existing = await this.assignmentRepo.findOne({
-          where: {
-            adminAccountId: account.id,
-            churchId: account.assignedChurchId,
-          },
+        // Solo las cuentas del modelo viejo, que nunca tuvieron asignaciones.
+        // Si la cuenta ya tiene alguna, la que falta es porque la cuenta
+        // principal la quitó: recrearla le devolvía la iglesia con todos los
+        // permisos en cada arranque.
+        const existing = await this.assignmentRepo.count({
+          where: { adminAccountId: account.id },
         });
-        if (existing) continue;
+        if (existing > 0) continue;
 
         await this.assignmentRepo.save(
           this.assignmentRepo.create({

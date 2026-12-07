@@ -43,6 +43,18 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
   final _avgAttendanceCtrl = TextEditingController();
   bool _isActive = true;
 
+  // Lo que puede hacer la cuenta en esta iglesia. El nombre y el estado
+  // (activa o inactiva) solo los cambian la principal y quien tiene el
+  // permiso general de iglesias: la API ignora esos campos para los demás.
+  AdminAccount? get _cuenta => Locator.authState.account;
+  bool get _gestionaTodas => _cuenta?.gestionaTodasLasIglesias ?? false;
+  bool _permiso(ChurchPermission p) =>
+      _cuenta?.hasChurchPermission(widget.churchId, p) ?? false;
+  bool get _puedeEditar => _permiso(ChurchPermission.EDIT_CHURCH_INFO);
+  bool get _puedeDirectivos => _permiso(ChurchPermission.MANAGE_DIRECTORS);
+  bool get _puedeContenido =>
+      _permiso(ChurchPermission.MANAGE_CHURCH_ANNOUNCEMENTS);
+
   // Imágenes seleccionadas localmente (pendientes de subir).
   File? _newMainImage;
   File? _newCoverImage;
@@ -233,11 +245,11 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
 
       final updated = await Locator.churches.update(
         widget.churchId,
-        name: name,
+        name: _gestionaTodas ? name : null,
         city: city,
         address: _addressCtrl.text.trim(),
         avgAttendance: avg,
-        isActive: _isActive,
+        isActive: _gestionaTodas ? _isActive : null,
         mapsLat: _point?.latitude,
         mapsLng: _point?.longitude,
         clearLocation: _locationCleared && _point == null,
@@ -308,7 +320,11 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: GemAppBar(title: Text(_initial?.name ?? 'Editar iglesia')),
+      appBar: GemAppBar(
+        title: Text(
+          _initial?.name ?? (_puedeEditar ? 'Editar iglesia' : 'Iglesia'),
+        ),
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : SafeArea(
@@ -320,34 +336,42 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
                     _buildDataCard(),
                     const SizedBox(height: 14),
                     _buildManageCard(),
-                    const SizedBox(height: 14),
-                    _buildImagesCard(),
-                    const SizedBox(height: 14),
-                    _buildMapCard(),
+                    // Imágenes y ubicación solo con permiso de editar la
+                    // ficha; sin él, la pantalla es de consulta.
+                    if (_puedeEditar) ...[
+                      const SizedBox(height: 14),
+                      _buildImagesCard(),
+                      const SizedBox(height: 14),
+                      _buildMapCard(),
+                    ],
                     if (_error != null) ...[
                       const SizedBox(height: 12),
                       GemErrorBanner(message: _error!),
                     ],
-                    const SizedBox(height: 16),
-                    GemPrimaryButton(
-                      label: 'Guardar cambios',
-                      loading: _saving,
-                      onPressed: _save,
-                    ),
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      icon: Icon(
-                        _isActive
-                            ? Icons.visibility_off_outlined
-                            : Icons.visibility_outlined,
+                    if (_puedeEditar) ...[
+                      const SizedBox(height: 16),
+                      GemPrimaryButton(
+                        label: 'Guardar cambios',
+                        loading: _saving,
+                        onPressed: _save,
                       ),
-                      label: Text(
-                        _isActive
-                            ? 'Marcar como inactiva'
-                            : 'Reactivar iglesia',
+                    ],
+                    if (_gestionaTodas) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        icon: Icon(
+                          _isActive
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined,
+                        ),
+                        label: Text(
+                          _isActive
+                              ? 'Marcar como inactiva'
+                              : 'Reactivar iglesia',
+                        ),
+                        onPressed: _toggling ? null : _toggle,
                       ),
-                      onPressed: _toggling ? null : _toggle,
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -376,58 +400,108 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
             ),
           ),
           const SizedBox(height: 6),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.groups_outlined, color: GemPalette.sapphire),
-            title: const Text('Representantes'),
-            subtitle: const Text('Nombre, cargo, celular, correo y foto'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => DirectorsScreen(
-                  churchId: widget.churchId,
-                  churchName: name,
+          if (!_puedeDirectivos && !_puedeContenido)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: _nota(
+                'No tienes permisos para los representantes, los anuncios ni '
+                'los estudios de esta iglesia. Si los necesitas, pídeselos a '
+                'la cuenta principal.',
+              ),
+            ),
+          if (_puedeDirectivos)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.groups_outlined, color: GemPalette.sapphire),
+              title: const Text('Representantes'),
+              subtitle: const Text('Nombre, cargo, celular, correo y foto'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => DirectorsScreen(
+                    churchId: widget.churchId,
+                    churchName: name,
+                  ),
                 ),
               ),
             ),
-          ),
-          const Divider(height: 8),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.campaign_outlined, color: GemPalette.emerald),
-            title: const Text('Anuncios de la iglesia'),
-            subtitle: const Text('Publica y edita los anuncios locales'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ChurchAnnouncementsScreen(
-                  churchId: widget.churchId,
-                  churchName: name,
+          if (_puedeDirectivos && _puedeContenido) const Divider(height: 8),
+          if (_puedeContenido) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.campaign_outlined, color: GemPalette.emerald),
+              title: const Text('Anuncios de la iglesia'),
+              subtitle: const Text('Publica y edita los anuncios locales'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ChurchAnnouncementsScreen(
+                    churchId: widget.churchId,
+                    churchName: name,
+                  ),
                 ),
               ),
             ),
-          ),
-          const Divider(height: 8),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(
-              Icons.audiotrack_outlined,
-              color: GemPalette.amethyst,
-            ),
-            title: const Text('Estudios en audio'),
-            subtitle: const Text('Sube mensajes con enseñador y tema'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    StudiesScreen(churchId: widget.churchId, churchName: name),
+            const Divider(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                Icons.audiotrack_outlined,
+                color: GemPalette.amethyst,
+              ),
+              title: const Text('Estudios en audio'),
+              subtitle: const Text('Sube mensajes con enseñador y tema'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => StudiesScreen(
+                    churchId: widget.churchId,
+                    churchName: name,
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
+          if (_puedeDirectivos != _puedeContenido)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: _nota(
+                _puedeDirectivos
+                    ? 'Los anuncios y los estudios de esta iglesia necesitan '
+                          'otro permiso que no tienes.'
+                    : 'Los representantes de esta iglesia necesitan otro '
+                          'permiso que no tienes.',
+              ),
+            ),
         ],
       ),
     );
   }
+
+  Widget _nota(String texto) => Container(
+    padding: const EdgeInsets.all(10),
+    decoration: BoxDecoration(
+      color: GemPalette.chip,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(Icons.info_outline, size: 17, color: GemPalette.textMuted),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            texto,
+            style: TextStyle(
+              color: GemPalette.textMuted,
+              fontSize: 12.5,
+              height: 1.4,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _buildDataCard() {
     return GemCard(
@@ -438,19 +512,34 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
             'Datos generales',
             style: Theme.of(context).textTheme.titleMedium,
           ),
+          if (!_puedeEditar) ...[
+            const SizedBox(height: 6),
+            _nota(
+              'Puedes consultar estos datos, pero cambiarlos requiere el '
+              'permiso de editar la información de la iglesia.',
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _nameCtrl,
-            decoration: const InputDecoration(labelText: 'Nombre'),
+            enabled: _puedeEditar && _gestionaTodas,
+            decoration: InputDecoration(
+              labelText: 'Nombre',
+              helperText: _puedeEditar && !_gestionaTodas
+                  ? 'El nombre lo cambia la cuenta principal.'
+                  : null,
+            ),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _cityCtrl,
+            enabled: _puedeEditar,
             decoration: const InputDecoration(labelText: 'Ciudad'),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _addressCtrl,
+            enabled: _puedeEditar,
             decoration: const InputDecoration(
               labelText: 'Dirección (opcional)',
             ),
@@ -458,6 +547,7 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
           const SizedBox(height: 10),
           TextField(
             controller: _avgAttendanceCtrl,
+            enabled: _puedeEditar,
             decoration: const InputDecoration(
               labelText: 'Asistencia promedio (opcional)',
               hintText: 'Ej: 120',
@@ -465,17 +555,42 @@ class _ChurchEditScreenState extends State<ChurchEditScreen> {
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
           ),
-          const SizedBox(height: 16),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            value: _isActive,
-            onChanged: (v) => setState(() => _isActive = v),
-            title: const Text('Iglesia activa'),
-            subtitle: Text(
-              'Si está inactiva no aparece en el listado público.',
-              style: TextStyle(color: GemPalette.textMuted, fontSize: 12),
+          if (_gestionaTodas) ...[
+            const SizedBox(height: 16),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              value: _isActive,
+              onChanged: (v) => setState(() => _isActive = v),
+              title: const Text('Iglesia activa'),
+              subtitle: Text(
+                'Si está inactiva no aparece en el listado público.',
+                style: TextStyle(color: GemPalette.textMuted, fontSize: 12),
+              ),
             ),
-          ),
+          ] else ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Icon(
+                  _isActive ? Icons.check_circle_outline : Icons.block,
+                  size: 18,
+                  color: _isActive ? GemPalette.emerald : GemPalette.danger,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _isActive
+                        ? 'Iglesia activa. Su estado lo cambia la cuenta principal.'
+                        : 'Iglesia inactiva. Su estado lo cambia la cuenta principal.',
+                    style: TextStyle(
+                      color: GemPalette.textMuted,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

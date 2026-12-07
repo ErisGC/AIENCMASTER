@@ -57,16 +57,12 @@ export const PERMISSION_CATALOG: PermissionDescriptor[] = [
     key: GlobalPermission.MANAGE_CHURCHES,
     label: "Gestionar iglesias",
     description:
-      "Crear nuevas iglesias, eliminarlas y editar cualquier iglesia del directorio.",
+      "Ver y editar todas las iglesias del directorio: nombre, datos, si está activa, sede y ficha reducida. Crear o borrar iglesias sigue siendo de la cuenta principal.",
     group: "global",
   },
-  {
-    key: GlobalPermission.MANAGE_ADMINS,
-    label: "Gestionar administradores",
-    description:
-      "Invitar nuevos administradores, asignar permisos, desactivar cuentas y eliminar.",
-    group: "global",
-  },
+  // "Gestionar administradores" (MANAGE_ADMINS) no se ofrece: invitar,
+  // asignar permisos y desactivar cuentas es solo de la cuenta principal
+  // desde su dispositivo principal, así que darlo no habilitaba nada.
   {
     key: GlobalPermission.VIEW_ALL_REPORTS,
     label: "Ver informes de todas las iglesias",
@@ -85,7 +81,7 @@ export const PERMISSION_CATALOG: PermissionDescriptor[] = [
     key: ChurchPermission.MANAGE_CHURCH_ANNOUNCEMENTS,
     label: "Gestionar anuncios de la iglesia",
     description:
-      "Publicar, editar y eliminar anuncios visibles en la página pública de esta iglesia.",
+      "Publicar, editar y eliminar los anuncios de esta iglesia en el portal, y sus estudios en audio.",
     group: "church",
   },
   {
@@ -99,14 +95,14 @@ export const PERMISSION_CATALOG: PermissionDescriptor[] = [
     key: ChurchPermission.EDIT_CHURCH_INFO,
     label: "Editar información de la iglesia",
     description:
-      "Modificar dirección, mapa, fotos, promedio de asistentes y representantes. El nombre nunca se puede modificar.",
+      "Modificar ciudad, dirección, mapa, fotos y promedio de asistentes. El nombre y si la iglesia está activa los cambia la cuenta principal.",
     group: "church",
   },
   {
     key: ChurchPermission.MANAGE_DIRECTORS,
     label: "Gestionar directores",
     description:
-      "Agregar, editar o eliminar a los directores encargados que aparecen en la iglesia.",
+      "Agregar, editar o quitar a los directivos (representantes) que aparecen en la ficha de la iglesia.",
     group: "church",
   },
   {
@@ -178,7 +174,7 @@ export const PERMISSION_TEMPLATES: PermissionTemplate[] = [
     key: "CUSTOM",
     name: "Personalizado",
     description:
-      "Marca cada permiso manualmente. Recomendado cuando el rol no coincide con los presets.",
+      "Marca cada permiso a mano (al menos uno). Recomendado cuando el rol no coincide con los anteriores.",
     globalPermissions: [],
     churchPermissions: [],
   },

@@ -44,8 +44,26 @@ class ThemeController extends ChangeNotifier {
     }
   }
 
+  /// Si el amanecer de fondo está encendido: los textos apagados se afirman
+  /// para seguir leyéndose sobre el cielo (lo maneja [AmanecerController]).
+  bool _amanecer = false;
+  bool get amanecer => _amanecer;
+
+  void usarAmanecer(bool encendido) {
+    if (encendido == _amanecer) return;
+    _amanecer = encendido;
+    _apply();
+    notifyListeners();
+  }
+
+  /// Colores de una tonalidad tal como se usan ahora (con o sin amanecer).
+  GemColors colores(Brightness brillo) {
+    final base = brillo == Brightness.dark ? GemColors.dark : GemColors.light;
+    return _amanecer ? base.conAmanecer() : base;
+  }
+
   void _apply() {
-    final colors = isDark ? GemColors.dark : GemColors.light;
+    final colors = colores(isDark ? Brightness.dark : Brightness.light);
     GemPalette.use(colors);
     // Íconos de la barra de estado y de navegación acordes al fondo.
     SystemChrome.setSystemUIOverlayStyle(overlayStyleFor(colors));

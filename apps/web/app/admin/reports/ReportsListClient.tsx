@@ -112,6 +112,22 @@ export function ReportsListClient() {
   const cargaVigente = useRef(0);
 
   const isRoot = session?.account?.role === 'ROOT';
+  // Quien puede leer los informes de todas las iglesias también filtra por
+  // iglesia. Nuevo, editar y borrar solo salen donde la cuenta tiene el
+  // permiso de subir informes: antes salían en todos y fallaban.
+  const verTodas =
+    isRoot || (session?.account?.globalPermissions ?? []).includes('VIEW_ALL_REPORTS');
+  const iglesiasConInformes = useMemo(
+    () =>
+      new Set(
+        (session?.account?.churchAssignments ?? [])
+          .filter((a) => a.permissions.includes('SUBMIT_REPORTS'))
+          .map((a) => a.churchId),
+      ),
+    [session],
+  );
+  const puedeEnviar = (churchId: string) => isRoot || iglesiasConInformes.has(churchId);
+  const puedeCrear = isRoot || iglesiasConInformes.size > 0;
 
   const query = useMemo<ReportsQuery>(() => {
     const q: ReportsQuery = { limit: PAGINA };
@@ -176,13 +192,13 @@ export function ReportsListClient() {
   }, []);
 
   useEffect(() => {
-    // Sólo cargar iglesias si es ROOT (los admins ven solo la suya)
-    if (session?.account?.role === 'ROOT') {
+    // Solo hace falta la lista para filtrar, y filtra quien ve todas.
+    if (verTodas) {
       void adminGetChurches()
         .then(setChurches)
         .catch(() => setChurches([]));
     }
-  }, [session]);
+  }, [verTodas]);
 
   useEffect(() => {
     void loadData();
@@ -256,9 +272,11 @@ export function ReportsListClient() {
             llenar con el formulario o entregar como documento.
           </p>
         </div>
-        <Link href="/admin/reports/new" className={styles.newBtn}>
-          + Nuevo informe
-        </Link>
+        {puedeCrear && (
+          <Link href="/admin/reports/new" className={styles.newBtn}>
+            + Nuevo informe
+          </Link>
+        )}
       </header>
 
       <section className={styles.filters}>
@@ -279,7 +297,7 @@ export function ReportsListClient() {
           </select>
         </div>
 
-        {isRoot && (
+        {verTodas && (
           <div className={styles.filterGroup}>
             <label>Iglesia</label>
             <select
@@ -432,6 +450,7 @@ export function ReportsListClient() {
                       )}
                     </div>
 
+                    {puedeEnviar(report.churchId) && (
                     <div className={styles.itemActions}>
                       <Link
                         href={`/admin/reports/${report.id}/edit`}
@@ -447,6 +466,7 @@ export function ReportsListClient() {
                         Eliminar
                       </button>
                     </div>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/api/api_client.dart';
 import '../../core/models/domain.dart';
 import '../../core/state/locator.dart';
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/gem_widgets.dart';
 import '../../core/widgets/version_chip.dart';
@@ -80,7 +81,7 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
       if (session.status != 'ACTIVE' || session.account == null) {
-        setState(() => _error = 'No se pudo iniciar sesión.');
+        setState(() => _error = _mensajeEstado(session.status));
         return;
       }
       await _entrar(session);
@@ -107,10 +108,12 @@ class _LoginScreenState extends State<LoginScreen> {
         } finally {
           if (mounted) setState(() => _submitting = false);
         }
-      } else if (s.status == 'REJECTED' || s.status == 'REVOKED') {
+      } else if (s.status == 'REJECTED' ||
+          s.status == 'REVOKED' ||
+          s.status == 'PAUSED') {
         setState(() {
           _pendiente = false;
-          _error = 'El administrador principal no aprobó este teléfono.';
+          _error = _mensajeEstado(s.status);
         });
       }
       // Otro estado (por ejemplo, la solicitud venció): queda el botón para
@@ -119,6 +122,18 @@ class _LoginScreenState extends State<LoginScreen> {
       // Red inestable: se vuelve a mirar en la próxima vuelta.
     }
   }
+
+  /// Dice qué pasó de verdad cuando la contraseña fue correcta pero el
+  /// teléfono no puede entrar. Antes todo caía en "No se pudo iniciar
+  /// sesión" y la persona no sabía a quién acudir.
+  static String _mensajeEstado(String status) => switch (status) {
+    'PAUSED' =>
+      'Esta sesión está pausada desde tu app. Reactívala allá para volver '
+          'a entrar.',
+    'REVOKED' => 'Este teléfono fue revocado por la cuenta principal.',
+    'REJECTED' => 'La cuenta principal rechazó este ingreso.',
+    _ => 'No se pudo iniciar sesión.',
+  };
 
   Future<void> _entrar(SessionResponse session) async {
     await Locator.authState.onLoginSuccess(
@@ -135,101 +150,106 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: GemAppBar(title: const Text('Iniciar sesión')),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GemCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Accede con tu cuenta',
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Usa el usuario y la contraseña que configuraste al '
-                      'aceptar tu invitación.',
-                      style: TextStyle(
-                        color: GemPalette.textMuted,
-                        height: 1.45,
+    return ConAmanecer(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: GemAppBar(title: const Text('Iniciar sesión')),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                GemCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Accede con tu cuenta',
+                        style: Theme.of(context).textTheme.headlineSmall,
                       ),
-                    ),
-                    const SizedBox(height: 18),
-                    AutofillGroup(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          TextField(
-                            controller: _usernameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Usuario',
-                              hintText: 'pastor.juan',
-                            ),
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            textCapitalization: TextCapitalization.none,
-                            textInputAction: TextInputAction.next,
-                            autofillHints: const [AutofillHints.username],
-                            onSubmitted: (_) => _passwordFocus.requestFocus(),
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _passwordCtrl,
-                            focusNode: _passwordFocus,
-                            decoration: InputDecoration(
-                              labelText: 'Contraseña',
-                              suffixIcon: IconButton(
-                                tooltip: _verClave
-                                    ? 'Ocultar contraseña'
-                                    : 'Mostrar contraseña',
-                                icon: Icon(
-                                  _verClave
-                                      ? Icons.visibility_off_outlined
-                                      : Icons.visibility_outlined,
-                                ),
-                                onPressed: () =>
-                                    setState(() => _verClave = !_verClave),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Usa el usuario y la contraseña que configuraste al '
+                        'aceptar tu invitación.',
+                        style: TextStyle(
+                          color: GemPalette.textMuted,
+                          height: 1.45,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      AutofillGroup(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: _usernameCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Usuario',
+                                hintText: 'pastor.juan',
                               ),
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              textCapitalization: TextCapitalization.none,
+                              textInputAction: TextInputAction.next,
+                              autofillHints: const [AutofillHints.username],
+                              onSubmitted: (_) => _passwordFocus.requestFocus(),
                             ),
-                            obscureText: !_verClave,
-                            textInputAction: TextInputAction.done,
-                            autofillHints: const [AutofillHints.password],
-                            onSubmitted: (_) => _submit(),
-                          ),
-                        ],
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _passwordCtrl,
+                              focusNode: _passwordFocus,
+                              decoration: InputDecoration(
+                                labelText: 'Contraseña',
+                                suffixIcon: IconButton(
+                                  tooltip: _verClave
+                                      ? 'Ocultar contraseña'
+                                      : 'Mostrar contraseña',
+                                  icon: Icon(
+                                    _verClave
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                  ),
+                                  onPressed: () =>
+                                      setState(() => _verClave = !_verClave),
+                                ),
+                              ),
+                              obscureText: !_verClave,
+                              textInputAction: TextInputAction.done,
+                              autofillHints: const [AutofillHints.password],
+                              onSubmitted: (_) => _submit(),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    if (_pendiente) ...[
-                      const SizedBox(height: 14),
-                      _AvisoPendiente(),
+                      if (_pendiente) ...[
+                        const SizedBox(height: 14),
+                        _AvisoPendiente(),
+                      ],
+                      if (_error != null) ...[
+                        const SizedBox(height: 14),
+                        GemErrorBanner(message: _error!),
+                      ],
+                      const SizedBox(height: 18),
+                      GemPrimaryButton(
+                        label: _pendiente
+                            ? 'Ya lo aprobaron, entrar'
+                            : 'Entrar',
+                        loading: _submitting,
+                        onPressed: _submit,
+                      ),
                     ],
-                    if (_error != null) ...[
-                      const SizedBox(height: 14),
-                      GemErrorBanner(message: _error!),
-                    ],
-                    const SizedBox(height: 18),
-                    GemPrimaryButton(
-                      label: _pendiente ? 'Ya lo aprobaron, entrar' : 'Entrar',
-                      loading: _submitting,
-                      onPressed: _submit,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              TextButton(
-                onPressed: () => context.push('/invite'),
-                child: const Text('Tengo una invitación nueva'),
-              ),
-              const SizedBox(height: 12),
-              const Center(child: VersionChip()),
-            ],
+                const SizedBox(height: 18),
+                TextButton(
+                  onPressed: () => context.push('/invite'),
+                  child: const Text('Tengo una invitación nueva'),
+                ),
+                const SizedBox(height: 12),
+                const Center(child: VersionChip()),
+              ],
+            ),
           ),
         ),
       ),

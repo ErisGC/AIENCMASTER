@@ -10,6 +10,7 @@ import '../../core/models/domain.dart';
 import '../../core/services/update_service.dart';
 import '../../core/state/auth_state.dart';
 import '../../core/state/locator.dart';
+import '../../core/theme/amanecer.dart';
 import '../../core/theme/gem_palette.dart';
 import '../../core/widgets/coach_card.dart';
 import '../dashboard/dashboard_screen.dart';
@@ -100,6 +101,8 @@ class _HomeShellState extends State<HomeShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Locator.authState.addListener(_alCambiarCuenta);
+    _versionVista = Locator.authState.versionCuenta;
     WidgetsBinding.instance.addPostFrameCallback((_) => _runStartupChecks());
     _vigia = Timer.periodic(_cadaCuanto, (_) => _revisarAprobaciones());
   }
@@ -108,6 +111,7 @@ class _HomeShellState extends State<HomeShell>
   void dispose() {
     _vigia?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    Locator.authState.removeListener(_alCambiarCuenta);
     _tabFade.dispose();
     super.dispose();
   }
@@ -194,9 +198,20 @@ class _HomeShellState extends State<HomeShell>
     }
   }
 
+  int _versionVista = 0;
+
+  void _alCambiarCuenta() {
+    final v = Locator.authState.versionCuenta;
+    if (v == _versionVista || !mounted) return;
+    setState(() => _versionVista = v);
+  }
+
   void _irA(int i) {
     if (i == _idx) return;
     setState(() => _idx = i);
+    // Si la principal le cambió permisos o iglesias, se nota al cambiar de
+    // pestaña sin tener que cerrar sesión.
+    Locator.authState.refrescarSesion();
     if (!(MediaQuery.maybeOf(context)?.disableAnimations ?? false)) {
       _tabFade.forward(from: 0.35);
     }
@@ -394,76 +409,93 @@ class _HomeShellState extends State<HomeShell>
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _irA(0);
       },
-      child: Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: FadeTransition(
-            opacity: CurvedAnimation(parent: _tabFade, curve: Curves.easeOut),
-            child: IndexedStack(
-              index: _idx,
-              children: tabs.map((t) => t.child).toList(),
-            ),
+      // El amanecer de fondo va detrás de todas las pestañas; el Scaffold
+      // queda transparente para que se vea entre las tarjetas.
+      child: Stack(
+        children: [
+          const Positioned.fill(child: AmanecerFondo()),
+          _scaffoldDePestanas(ctx, tabs, account, isRoot),
+        ],
+      ),
+    );
+  }
+
+  Widget _scaffoldDePestanas(
+    BuildContext ctx,
+    List<_NavTab> tabs,
+    dynamic account,
+    bool isRoot,
+  ) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        bottom: false,
+        child: FadeTransition(
+          opacity: CurvedAnimation(parent: _tabFade, curve: Curves.easeOut),
+          child: IndexedStack(
+            // Si la principal cambió los permisos o las iglesias de esta
+            // cuenta, las pestañas se montan de nuevo y cargan con lo nuevo.
+            key: ValueKey(Locator.authState.versionCuenta),
+            index: _idx,
+            children: tabs.map((t) => t.child).toList(),
           ),
         ),
-        bottomNavigationBar: Showcase.withWidget(
-          key: _navKey,
-          height: coachHeight(ctx),
-          width: coachWidth(ctx),
-          container: _navCoach(ctx, account, isRoot),
-          child: Container(
-            decoration: BoxDecoration(
-              color: GemPalette.surfaceElevated,
-              border: Border(top: BorderSide(color: GemPalette.borderSoft)),
-            ),
-            child: SafeArea(
-              top: false,
-              child: NavigationBarTheme(
-                data: NavigationBarThemeData(
-                  backgroundColor: Colors.transparent,
-                  indicatorColor: GemPalette.sapphire.withValues(alpha: 0.25),
-                  labelTextStyle: WidgetStateProperty.all(
-                    const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+      ),
+      bottomNavigationBar: Showcase.withWidget(
+        key: _navKey,
+        height: coachHeight(ctx),
+        width: coachWidth(ctx),
+        container: _navCoach(ctx, account, isRoot),
+        child: Container(
+          decoration: BoxDecoration(
+            color: GemPalette.surfaceElevated,
+            border: Border(top: BorderSide(color: GemPalette.borderSoft)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: NavigationBarTheme(
+              data: NavigationBarThemeData(
+                backgroundColor: Colors.transparent,
+                indicatorColor: GemPalette.sapphire.withValues(alpha: 0.25),
+                labelTextStyle: WidgetStateProperty.all(
+                  const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
                 ),
-                child: NavigationBar(
-                  selectedIndex: _idx < tabs.length ? _idx : 0,
-                  onDestinationSelected: _irA,
-                  destinations: [
-                    for (final t in tabs)
-                      NavigationDestination(
-                        icon: Badge.count(
-                          count: t.badge,
-                          isLabelVisible: t.badge > 0,
-                          backgroundColor: GemPalette.ruby,
-                          child: Icon(t.icon),
-                        ),
-                        selectedIcon: Badge.count(
-                          count: t.badge,
-                          isLabelVisible: t.badge > 0,
-                          backgroundColor: GemPalette.ruby,
-                          child: Icon(t.activeIcon),
-                        ),
-                        label: t.label,
+              ),
+              child: NavigationBar(
+                selectedIndex: _idx < tabs.length ? _idx : 0,
+                onDestinationSelected: _irA,
+                destinations: [
+                  for (final t in tabs)
+                    NavigationDestination(
+                      icon: Badge.count(
+                        count: t.badge,
+                        isLabelVisible: t.badge > 0,
+                        backgroundColor: GemPalette.ruby,
+                        child: Icon(t.icon),
                       ),
-                  ],
-                ),
+                      selectedIcon: Badge.count(
+                        count: t.badge,
+                        isLabelVisible: t.badge > 0,
+                        backgroundColor: GemPalette.ruby,
+                        child: Icon(t.activeIcon),
+                      ),
+                      label: t.label,
+                    ),
+                ],
               ),
             ),
           ),
         ),
-        floatingActionButton: _idx == _idxInformes && _puedeEnviarInformes
-            ? FloatingActionButton.extended(
-                backgroundColor: GemPalette.emerald,
-                foregroundColor: Colors.white,
-                icon: const Icon(Icons.add),
-                label: const Text('Nuevo informe'),
-                onPressed: () => context.push('/reports/new'),
-              )
-            : null,
       ),
+      floatingActionButton: _idx == _idxInformes && _puedeEnviarInformes
+          ? FloatingActionButton.extended(
+              backgroundColor: GemPalette.emerald,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.add),
+              label: const Text('Nuevo informe'),
+              onPressed: () => context.push('/reports/new'),
+            )
+          : null,
     );
   }
 
